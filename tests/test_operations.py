@@ -1,9 +1,10 @@
-"""The host keeps one record of the snippet operations started and not finished
-(RuntimeAgent::m_operationsInProgress), reports it in hello, and a module
-reads it through the host's header.
+"""The host keeps one record of the snippet operations that have started and
+not finished (RuntimeAgent::m_operationsInProgress) and reports it in hello,
+and a module can read the record through the host's header
+(agent/runtime_agent.h).
 
-A module built here answers its run and its release with that record as the
-host holds it while the module runs, in a private host built from this tree.
+In a private host built from this tree, a module built by this test answers its
+run and its release with the record as the host holds it while the module runs.
 """
 
 from __future__ import annotations
@@ -95,7 +96,8 @@ class OperationsInProgress(unittest.TestCase):
                                   "entry": entry, "executor": "gui"}, reported)
                 self.assertIsNone(reported["target"])
                 self.assertGreaterEqual(reported["runningMs"], 0)
-                # Finished, it is no longer there.
+                # After the operation has finished, hello reports an empty list
+                # of operations in progress.
                 self.assertEqual(self.host.ok("hello")["operationsInProgress"], [])
 
 

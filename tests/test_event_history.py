@@ -1,8 +1,9 @@
-"""The host keeps every event it publishes for the life of the process, and
-event.history answers any range of them by sequence number.
+"""The host keeps every published event for the life of the process, and
+event.history returns any range of them, selected by sequence number.
 
-A module built here publishes a burst of events, more than one answer holds by
-default, in a private host built from this tree.
+In a private host built from this tree, a module built by this test publishes a
+burst of events that is longer than the default limit of one event.history
+answer (256 events).
 """
 
 from __future__ import annotations
@@ -71,24 +72,27 @@ class EventHistory(unittest.TestCase):
         module = self.host.ok("snippet.load", path=str(self.emitter))["moduleId"]
         self.host.run(module, {"count": BURST})
         everything = self.host.ok("event.history", afterSequence="0", limit=10 * BURST)
-        # The first event the host published is still there, and sequence
-        # numbers rise; a gap is a number that went to agent.connected, which
-        # only the connecting client receives.
+        # The first event published by the host is still in the history, and
+        # the sequence numbers rise. A missing number belongs to an
+        # agent.connected event: the host sends that event only to the
+        # connecting client and does not keep it in the history.
         sequences = [int(e["sequence"]) for e in everything]
         self.assertEqual(sequences[0], 1)
         self.assertEqual(sequences, sorted(set(sequences)))
         burst = [e for e in everything if e["event"] == "test.burst"]
         self.assertEqual([e["data"]["index"] for e in burst], list(range(BURST)))
 
-        # Without a limit an answer holds 256; afterSequence reads on from any
-        # event, the first of all included.
+        # Without a limit, an answer holds 256 events, starting with the oldest
+        # event that matches. afterSequence continues the reading after any
+        # event.
         page = self.host.ok("event.history", prefixes=["test.burst"])
         self.assertEqual(len(page), 256)
         self.assertEqual(page[0]["data"]["index"], 0)
         later = self.host.ok("event.history", afterSequence=page[-1]["sequence"], prefixes=["test.burst"],
                              limit=5)
         self.assertEqual([e["data"]["index"] for e in later], [256, 257, 258, 259, 260])
-        # hello reports the history's size where the host's other facts are read.
+        # The hello reply reports the size of the history, beside the host's
+        # other facts.
         history = self.host.ok("hello")["eventHistory"]
         self.assertEqual((history["events"], history["firstSequence"]), (len(everything), "1"), history)
         self.assertGreaterEqual(int(history["lastSequence"]), int(everything[-1]["sequence"]))

@@ -1,12 +1,13 @@
-"""The agent's object registry finds and lists objects parented to the
-application object as well as those under its root, the main window, and
-leaves out the agent's own subtree.
+"""The agent's object registry finds and lists the objects whose parent is the
+application object as well as the objects under its root, the main window, and
+it leaves out the agent's own subtree.
 
 The discrete-event controller's endpoint (agent_snippet_des.so) creates the
-controller's port, qtraDes, as a child of the application object; a private
-host runs it, and object.describe by name and object.list then reach the port
-and its engine, while the agent and its server stay out of the list. A
-client on the socket sets the attributes of an element it declared.
+controller's port, qtraDes, as a child of the application object. After a
+private host runs the endpoint, object.describe finds the port and its engine
+by name and object.list lists them, and the list leaves out the agent and its
+server. A client on the socket sets the attributes of an element declared by
+that client.
 """
 
 from __future__ import annotations
@@ -49,10 +50,11 @@ class ApplicationChildren(unittest.TestCase):
         self.assertEqual(self.host.ok("object.describe", objectName="qtraDesEngine")["objectName"], "qtraDesEngine")
 
     def test_a_client_on_the_socket_sets_the_attributes_of_its_own_element(self) -> None:
-        # Only an element's owner says what its attributes are
-        # (include/agent/discrete_events.h); the endpoint carries the client's
-        # registrations' owner on every call, so the client that declared an
-        # element sets its attributes, and another client is refused.
+        # Only an element's owner may set its attributes
+        # (include/agent/discrete_events.h). The endpoint passes the client as
+        # the owner of its registrations on every call, so the client that
+        # declared an element can set its attributes, and the engine refuses
+        # the same call from another client.
         module = self.host.ok("snippet.load", path=str(BUILD / "agent_snippet_des.so"))["moduleId"]
 
         def call(verb: str, client: str, **arguments: object) -> dict:

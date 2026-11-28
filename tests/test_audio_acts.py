@@ -1,7 +1,9 @@
-"""Exercise audio-act changes on a private display while reading the live monitor.
+"""Switch the audio pulse module's acts while it captures the live monitor.
 
-The test does not change any playback stream or audio route. Its capture client
-reads the same monitor as the party visualizer, and its qtra window is private.
+The acts are the module's city, waterfall and ring styles. The test does not
+change any playback stream or audio route. The module's capture client reads
+the same monitor as the party visualizer, and the host's window is on a private
+display.
 """
 from __future__ import annotations
 

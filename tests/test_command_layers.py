@@ -1,10 +1,10 @@
-"""A module adds a protocol command, or puts a layer on one the host has, and
-help with {"detail": true} lists each layer with its owner (command_install,
-agent_abi.h).
+"""A module adds a protocol command or puts a layer on a command of the host,
+and help with {"detail": true} lists each layer with its owner (command_install
+in agent_abi.h).
 
-A module built here, in a private host built from this tree, adds layer.echo,
-puts a layer on hello that hands each request on to the host's own handler,
-and takes both away again.
+In a private host built from this tree, a module built by this test adds
+layer.echo, puts a layer on hello that hands each request on to the host's own
+handler, and removes both again.
 """
 
 from __future__ import annotations
@@ -100,7 +100,8 @@ class CommandLayers(unittest.TestCase):
     def test_a_module_adds_a_command_and_layers_one_the_host_has(self) -> None:
         module = self.host.ok("snippet.load", path=str(self.module_file))["moduleId"]
         installed = self.host.run(module, {})
-        # A name nothing has needs the list of what it reads.
+        # command_install refuses a new command without the list of its
+        # parameters, so layer.none gets -4.
         self.assertEqual((installed["echo"], installed["hello"], installed["unnamed"]), (0, 0, -4), installed)
 
         self.assertIn("layer.echo", self.host.ok("help"))

@@ -1,9 +1,11 @@
-"""The sample snippets follow the module conventions: snippets/inspect_cube.cpp
-and snippets/install_observer.cpp declare gui, snippets/render_probe.cpp
-declares render, and the observer, which connects something that stays, writes
-its installed entry and disconnects on release. A host built from this tree runs each where it
-declares, and agentctl's run_generation, which tools/smoke_test.py uses, finds
-the executor without being told."""
+"""The sample snippets follow the module conventions. snippets/inspect_cube.cpp
+and snippets/install_observer.cpp declare gui, and snippets/render_probe.cpp
+declares render. snippets/install_observer.cpp connects a frame observer that
+stays connected after the run returns, so the module writes its installed entry
+and disconnects the observer on release. A host built from this tree runs each
+snippet on the executor declared in its descriptor, and agentctl's
+run_generation (used by tools/smoke_test.py) finds that executor when the
+caller does not specify one."""
 
 from __future__ import annotations
 
@@ -51,7 +53,8 @@ class SampleSnippets(unittest.TestCase):
                 module = self.host.ok("snippet.load", path=str(BUILD / file))["moduleId"]
                 listed = self.listed(module)
                 self.assertEqual(listed["declaredExecutor"], executor, listed)
-                # A request that names no executor runs where the descriptor says.
+                # A request that does not specify an executor runs on the
+                # executor declared in the descriptor.
                 started = self.host.ok("snippet.run", moduleId=module, request={})
                 self.assertEqual(started["executor"], executor, started)
                 finished = self.host.client.wait_for_operation(started["operationId"], timeout=20)["data"]
@@ -78,8 +81,8 @@ class SampleSnippets(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             self.host.ok("stash.get", key=f"{name}/installed")
 
-        # Run again after its release, it connects again and writes the entry
-        # again.
+        # When the module runs again after its release, it connects again and
+        # writes the entry again.
         self.assertTrue(self.host.run(module, {})["installed"])
         self.assertEqual(str(self.host.ok("stash.get", key=f"{name}/installed")["moduleId"]), module)
 

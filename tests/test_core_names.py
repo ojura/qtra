@@ -1,15 +1,16 @@
-"""qtra's core names no application.
+"""qtra's core code does not mention any application.
 
 The core is the agent runtime (src/agent, include/agent) and the tools that
 work with any application (AGENTS.md, "Improve qtra core where it falls
-short"). The cube demo and the party (the DJ booth) are applications; core code reaches them
-through data an application supplies, such as a manifest. This test fails when
-a core file names either, so a change that adds a name is caught where it is
-made.
+short"). The cube demo and the party (the DJ booth) are applications, and core
+code reaches them through data supplied by an application, such as a manifest.
+This test fails when a core file mentions either of them, so it fails on the
+change that adds a mention.
 
-KNOWN lists the core files that still name an application, with what removing
-the name takes. Each entry fails the test once the file is clean, so the list
-only shrinks.
+KNOWN lists the core files that still mention an application, each with a
+description of the work needed to remove the mention. An entry makes the test
+fail once its file does not mention any application, so the change that cleans
+a file also has to remove its entry.
 """
 
 from __future__ import annotations

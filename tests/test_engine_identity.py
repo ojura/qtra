@@ -1,14 +1,16 @@
-"""The controller engine's identity comes from its code.
+"""The digest stated in discrete_events.h matches the controller engine's code.
 
 acquire() installs a module's engine only when its DesMachine::version is
-higher than the installed one, so a changed engine that kept its number would
-run against the installed engine in a live host without replacing it. The
-header states a digest of its engine code beside the version
-(DesMachine::codeDigest), and this test computes it again: when the code
-changed and the digest did not, it fails and says to raise the version and
-write the new digest. The digest is computed without comments and with
-whitespace collapsed (declarations_digest in tools/module_interface.py), so a
-comment edit in the engine does not ask for a new version.
+higher than the installed one. A module whose engine code changed while its
+version stayed the same therefore runs against the installed engine in a live
+host, and the port only records the mismatch in Des::engineMismatches. The
+header contains a digest of its engine code next to the version
+(DesMachine::codeDigest), and this test computes the digest again. When the
+code has changed and the stated digest has not, the test fails with a message
+that says to raise the version and write the new digest. The digest is
+computed without comments and with whitespace collapsed (declarations_digest
+in tools/module_interface.py), so a comment edit in the engine does not ask
+for a new version.
 """
 
 import pathlib
@@ -25,8 +27,8 @@ from module_interface import declarations_digest  # noqa: E402
 
 
 def engine_code(text: str) -> tuple[str, str]:
-    """The engine's code, from the top of the header to the end of DesMachine,
-    without the digest line, and the digest that line states."""
+    """Return the engine's code, from the top of the header to the end of
+    DesMachine without the digest line, and the digest stated on that line."""
     lines = text.splitlines(keepends=True)
     start = next(i for i, line in enumerate(lines) if line.startswith("class DesMachine "))
     end = next(i for i in range(start, len(lines)) if lines[i].startswith("};"))

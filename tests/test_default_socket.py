@@ -1,10 +1,11 @@
-"""The host's default socket and agentctl's agree.
+"""The host and agentctl use the same default socket.
 
-RuntimeAgent::defaultSocketName (src/agent/runtime_agent.cpp) gives the socket
-a host listens on when its application names none, and agentctl connects to
-default_socket_path() when no --socket is given. Both read
-QT_RUNTIME_AGENT_SOCKET first; this test reads the file name the C++ function
-builds and requires agentctl to build the same one in the same folder.
+RuntimeAgent::defaultSocketName (src/agent/runtime_agent.cpp) returns the
+socket path where a host listens when its application does not choose one, and
+agentctl connects to default_socket_path() when its command line does not
+include --socket. Both read QT_RUNTIME_AGENT_SOCKET first. This test reads the
+file name built by the C++ function and requires agentctl to build the same
+file name in the same folder.
 """
 
 from __future__ import annotations

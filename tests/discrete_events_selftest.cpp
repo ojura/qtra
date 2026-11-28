@@ -1,9 +1,9 @@
-// Checks the discrete-event controller without a display: the or/and
-// algebra, rules as text, the rule base and its start, release and output
-// vectors against the marking equation, conflicts over shared resources, the
-// kinds of input, jobs that give way, dispatching rules, circular waits, the
-// overlay and its file, what happens to the marking when a module leaves, an
-// engine that takes over a running one, and the status view.
+// This program checks the discrete-event controller without a display: the
+// or/and algebra, rules as text, the rule base and its start, release and
+// output vectors against the marking equation, conflicts over shared
+// resources, the kinds of input, jobs that give way, dispatching rules,
+// circular waits, the overlay and its file, what happens to the marking when a
+// module leaves, an engine that takes over a running one, and the status view.
 
 #include "agent/discrete_events.h"
 
@@ -25,7 +25,8 @@ using qtra::DesMirror;
 using qtra::DesToken;
 
 int failures = 0;
-// The reference whose verb table documentedVerbs() compares with the engine.
+// documentedVerbs() compares the verb table in this document with the verbs
+// reported by the engine.
 const char* const verbsDocument = QTRA_SOURCE_DIR "/docs/discrete-events.md";
 
 void check(const bool condition, const std::string& what)
@@ -46,7 +47,7 @@ void spin(int ms)
     QTimer::singleShot(ms, &loop, &QEventLoop::quit);
     loop.exec();
 }
-// A host of its own for each case, so every case starts from an empty model.
+// Each case gets a host of its own, so every case starts from an empty model.
 struct Rig {
     QObject host;
     Des* des = Des::acquire(&host);
@@ -55,8 +56,8 @@ struct Rig {
     QJsonObject status() { return des->status(); }
     int returned() { return status().value(q("returnedResources")).toInt(); }
 };
-// A module: a QObject that owns elements and remembers what the controller
-// started for it.
+// A module: a QObject that owns elements and records each job started for it
+// by the controller and each request to finish one.
 struct Module {
     QObject owner;
     QStringList started;
@@ -109,8 +110,8 @@ void ruleText()
           "a line that is neither a rule nor a set is reported, with its code and the line");
 }
 
-// One part through one job with one resource, checked against
-// m(k+1) = m(k) + (Sᵀ − F)ᵀ x.
+// One part goes through one job with one resource, and each step is checked
+// against m(k+1) = m(k) + (Sᵀ − F)ᵀ x.
 void singleFlow()
 {
     Rig s; Module m;
@@ -137,7 +138,8 @@ void singleFlow()
     check(s.status().value(q("strayReleases")).toInt() == 0 && s.returned() == 0, "the resource changed hands through r_s only");
 }
 
-// Two rules compete for one resource: the dispatcher grants one.
+// Two rules compete for one resource, and the dispatcher grants it to one of
+// them.
 void sharedResource()
 {
     Rig s; Module m;
@@ -156,7 +158,8 @@ void sharedResource()
     s.des->complete(q("second"), m.token[q("second")]);
     check(m.started == QStringList{q("second"), q("first")}, "the release lets the waiting rule fire in the same evaluation");
     s.des->complete(q("first"), m.token[q("first")]);
-    // Equal priority: the part that has waited longest.
+    // With equal priority, the dispatcher serves the part that has waited
+    // longest.
     m.started.clear();
     m.rules(s.des, "b.begin: b ⊗ band → second");
     s.des->post(q("a")); s.des->post(q("b")); s.des->post(q("a"));
@@ -167,7 +170,9 @@ void sharedResource()
     check(m.started.last() == q("first") && s.des->waiting(q("a")) == 0, "and then the next");
 }
 
-// The four kinds of input.
+// The four kinds of input: Queue events wait in turn, a newer Latest event
+// replaces the one that still waits, a Now event is refused unless a rule
+// takes it at once, and a Condition is a level that is set, not posted.
 void inputKinds()
 {
     Rig s; Module m;
@@ -199,8 +204,8 @@ void inputKinds()
     check(!s.des->post(q("nothing")).accepted, "an event on an input nobody registered is refused");
 }
 
-// A part that holds one resource while it waits for another, and the wait
-// relation that follows from it.
+// A part holds one resource while it waits for another, and the model reports
+// the wait relation that follows from it.
 void heldResourcesAndWaits()
 {
     Rig s; Module m;
@@ -226,9 +231,10 @@ void heldResourcesAndWaits()
     check(s.des->idle(q("robot")) && s.returned() == 0, "the robot is released by its last rule");
 }
 
-// A rule that would close a circular wait is left out, whichever
-// registration completes the circuit; so is the rule before it, which would
-// otherwise bring parts holding a resource into a job that nothing takes.
+// A rule that would close a circular wait is left out, whichever registration
+// completes the circuit. The rule before it is left out too, because it would
+// bring parts that hold a resource into a job whose completion is not taken by
+// any rule in force.
 void circularWait()
 {
     Rig s; Module a; auto* b = new Module;
@@ -255,7 +261,8 @@ void circularWait()
           "when the module with the offending flow leaves, its problems leave with it");
 }
 
-// A job that gives way, and a dispatching rule that chooses by element.
+// A job gives way when it is asked to finish, and a dispatching rule chooses
+// between rules by the job that each of them starts.
 void givingWayAndDispatchRule()
 {
     Rig s; Module m;
@@ -278,14 +285,15 @@ void givingWayAndDispatchRule()
     s.des->post(q("music"));
     check(m.started.last() == q("act.disco"), "the rotation continues after the wanted act");
     check(s.returned() == 0, "the floor changed hands through r_s every time");
-    // The rules can be renamed without touching the dispatching rule.
+    // The rules can be renamed without changing the dispatching rule.
     check(s.des->setOverlay(q("test"), {{q("rules"), QJsonObject{{q("kolo.on"), QJsonValue()}, {q("enter.kolo"), q("music ⊗ floor → act.kolo")}}}}).applied, "an overlay renames a rule");
     s.des->post(q("music"), {{q("act"), q("kolo")}});
     check(m.started.last() == q("act.kolo"), "the dispatching rule still finds the act, because it chooses by element and not by rule name");
 }
 
-// How a job ended decides what follows, an event posted from inside a job's
-// start is evaluated at once, and a rule can feed an event to another flow.
+// The way a job ended decides which rule takes its completion, an event posted
+// from inside a job's start is evaluated at once, and a rule can feed an event
+// to another flow.
 void outcomesAndFedEvents()
 {
     Rig s; Module m;
@@ -301,7 +309,9 @@ void outcomesAndFedEvents()
     s.des->post(q("countdown"), {{q("seconds"), 9}});
     s.des->post(q("countdown"), {{q("seconds"), 2}});
     check(m.started == QStringList{q("counting"), q("counting:asked")}, "a second countdown asks the running one to finish");
-    // The module's finish completed the job; without an outcome event no rule takes the completion.
+    // The module's finish callback completed the job. Both rules that take the
+    // completion also need an outcome event (zero or cut), so the completion
+    // waits.
     check(s.des->waiting(q("countdown")) == 1 && s.see().vc()[0] == 1, "the completion waits for the event that says how it ended");
     s.des->post(q("cut"));
     check(m.started.last() == q("counting") && s.des->active(q("finale")) == 0, "cut short: the dial is released without a finale, and the waiting countdown takes it");
@@ -314,7 +324,7 @@ void outcomesAndFedEvents()
     check(!s.des->idle(q("dial")) && !s.des->idle(q("cannons")), "the finale holds the dial; the volley holds the cannons");
     s.des->complete(q("finale"), m.token[q("finale")]); s.des->complete(q("volley"), m.token[q("volley")]);
     check(s.des->idle(q("dial")) && s.des->idle(q("cannons")) && s.returned() == 0, "both are released by their rules");
-    // Nested: a job that posts an event from inside its start.
+    // A nested case: a job posts an event from inside its start.
     Module n;
     s.des->addJob(&n.owner, {q("opener"), q("opener"), {}, [&](const DesToken& t) {
         n.started << q("opener");
@@ -326,8 +336,9 @@ void outcomesAndFedEvents()
     check(n.started == QStringList{q("opener")} && s.des->active(q("volley")) == 1 && s.des->active(q("opener")) == 0, "the nested event's job runs, and the outer job's completion is taken");
 }
 
-// A job that started under a condition is asked to finish when it drops; a
-// job that does not give way is not asked for a waiting part.
+// A job that started under a condition is asked to finish when the condition
+// drops. A job that does not give way is not asked to finish when another part
+// waits for its resource.
 void conditionsEndJobs()
 {
     Rig s; Module m;
@@ -350,8 +361,8 @@ void conditionsEndJobs()
     check(s.returned() == 0, "the centre changed hands through r_s");
 }
 
-// The overlay: rules added, replaced and switched off while parts are in
-// progress; a bad edit changes nothing.
+// An overlay adds, replaces and switches off rules while parts are in
+// progress, and an edit with an error leaves the rule base as it was.
 void overlay()
 {
     Rig s; Module m;
@@ -377,7 +388,9 @@ void overlay()
     edit = s.des->setOverlay(q("edits"), {});
     check(edit.applied && s.des->active(q("volley")) == 1, "taking the overlay away brings the module's rules back, and the waiting event is taken");
     s.des->complete(q("volley"), m.token[q("volley")]);
-    // Rules the engine leaves out.
+    // The engine leaves out two kinds of rule: a rule that reads neither a
+    // job's completion nor an event, and the newest of the rules whose events
+    // would feed one another without end.
     edit = s.des->setOverlay(q("edits"), {{q("rules"), QJsonObject{{q("idle"), q("awake ⊗ band → show")}}}});
     check(edit.applied && edit.notes.size() == 1 && edit.notes[0].text.contains(q("event")), "a rule without a job's completion or an event is left out");
     m.input(s.des, q("ping")); m.input(s.des, q("pong"));
@@ -385,13 +398,15 @@ void overlay()
     check(edit.applied && edit.notes.size() == 1 && edit.notes[0].text.contains(q("without end")), "rules whose events would feed one another without end: the newest is left out");
     s.des->post(q("ping"));
     check(s.des->waiting(q("pong")) == 1 && s.des->waiting(q("ping")) == 0, "the rule that remains fires once");
-    // Two sources apply in the order they were added.
+    // Overlays from two sources apply in turn, starting with the one added
+    // first.
     s.des->setOverlay(q("edits"), {{q("rules"), QJsonObject{{q("fire"), QJsonValue()}}}});
     s.des->setOverlay(q("agent"), {{q("sets"), QJsonObject{{q("X"), QJsonArray{q("confetti")}}}}, {q("rules"), QJsonObject{{q("fire"), q("{X} ⊗ cannons → volley")}}}});
     check(s.des->post(q("confetti")).started, "a later source's rule replaces what an earlier source switched off");
 }
 
-// The rule file: read when named, and again when it changes.
+// The engine reads the rule file when useRuleFile() sets its path, and again
+// whenever the file changes.
 void ruleFile()
 {
     Rig s; Module m;
@@ -420,7 +435,8 @@ void ruleFile()
     check(heard.size() == 5 && heard[4].applied && !s.des->post(q("extra")).started, "an empty file takes the overlay away");
 }
 
-// A module leaves with its jobs running, and comes back.
+// A module leaves while its job runs, and a new generation of the module comes
+// back.
 void moduleLifetime()
 {
     Rig s; Module front;
@@ -431,7 +447,8 @@ void moduleLifetime()
     music->rules(s.des, "fire: confetti ⊗ cannons → volley\nreload: volley → cannons");
     s.des->post(q("confetti"));
     check(!s.des->idle(q("cannons")) && s.des->active(q("volley")) == 1, "the other module's job holds this module's resource");
-    // The resource's own module registers it again: the holder keeps it.
+    // The module that owns the resource registers it again, and the part that
+    // holds the resource keeps it.
     front.resource(s.des, q("cannons"));
     check(!s.des->idle(q("cannons")), "a resource that is registered again keeps the unit another module's part holds");
     delete music;
@@ -450,8 +467,9 @@ void moduleLifetime()
           "a key names one element: a resource cannot take a job's key");
 }
 
-// A newer engine takes over a running one: the marking with a part in
-// progress and events waiting, the rule base, the overlay, the callbacks.
+// A newer engine takes over a running one and keeps the marking (with a part
+// in progress and events waiting), the rule base, the overlay and the
+// callbacks.
 void engineHandover()
 {
     Rig s; Module m;
@@ -486,8 +504,9 @@ void engineHandover()
     check(s.des->has(q("more")) && s.see().inputs().size() == 3, "modules register with the new engine through the same port");
 }
 
-// An engine of version 4: it states no digest, and its install, like engine
-// 4's, sets the port's engine and version and leaves every other property.
+// An engine of version 4. Its version reply does not include a digest. Engine
+// 4's install sets only the port's engine and version properties, and the test
+// installs this engine the same way.
 class OlderEngine final : public qtra::DesEngine {
 public:
     QJsonObject call(const QString& verb, const QJsonObject&, const qtra::DesHooks*) override
@@ -516,8 +535,8 @@ void engineDigestAfterAnOlderEngine()
           "a module carrying the newer engine installs it again, with no mismatch reported");
 }
 
-// Random walks over a small net: every step that fires obeys
-// m(k+1) = m(k) + (Sᵀ − F)ᵀ x for jobs and resources.
+// Random walks over a small net check that every step that fires obeys m(k+1)
+// = m(k) + (Sᵀ − F)ᵀ x for jobs and resources.
 void markingEquation()
 {
     Rig s; Module m;
@@ -566,8 +585,9 @@ void markingEquation()
     check(bounded && s.status().value(q("strayReleases")).toInt() == 0, "a resource is never released more often than it was taken");
 }
 
-// The status verb: each element with its declaration and its state in one
-// object; the model and marking verbs keep them apart for the mirror.
+// The status verb reports each element with its declaration and its state in
+// one object, and the model and marking verbs keep the declarations and the
+// state apart for the mirror.
 void statusView()
 {
     Rig s; Module m;
@@ -610,12 +630,13 @@ void statusView()
           "the model and marking verbs keep the declarations and the state apart");
 }
 
-// The registrations that were not made stay in the problems while their owner
-// is registered, whichever way they came: rule text that does not parse, a
-// rule given as data that fails its check, a declaration of a key that names
-// another kind of element, or of a kind that does not exist. The same owner
-// registering the same thing again replaces them, the owner leaving takes them
-// away, and an engine that takes over keeps them with their owners.
+// A registration that failed stays in the problems while its owner is
+// registered, whichever way it came: rule text that does not parse, a rule
+// given as data that fails its check, a declaration of a key that already
+// identifies an element of another kind, or a declaration of a kind that does
+// not exist. When the same owner registers the same thing again, the new
+// registration replaces the problem. When the owner leaves, its problems leave
+// with it, and an engine that takes over keeps every problem with its owner.
 void registrationProblems()
 {
     Rig s; auto* m = new Module; Module other;
@@ -656,11 +677,11 @@ void registrationProblems()
     check(problems().isEmpty() && s.des->has(q("show")) && s.des->has(q("g")), "declarations made again correctly clear their problems");
 }
 
-// Complete parts that no rule in force takes keep what they hold; the
-// problem list reports them, whatever took their rule away: an overlay that
-// switches the release off, or the module whose rule took them leaving. The
-// rule that would bring more parts in is left out meanwhile, so new events
-// wait instead of taking the resource.
+// A complete part keeps holding its resources while the rules in force do not
+// take it, and the problem list reports it, whatever took its rule away: an
+// overlay that switches the release off, or the departure of the module whose
+// rule took such parts. Meanwhile the rule that would bring more parts into
+// the job is left out, so new events wait and do not take the resource.
 void partsNoRuleTakes()
 {
     {
@@ -698,8 +719,9 @@ void partsNoRuleTakes()
     }
 }
 
-// What the controller answers about an input: whether an event would be
-// refused, what it lacks, why, and which jobs hold the busy resources.
+// lack() reports for an input whether an event would be refused and why, and
+// it lists the elements that are missing for the event and the jobs that hold
+// the busy resources.
 void lackAnswers()
 {
     Rig s; Module m;
@@ -726,7 +748,8 @@ void lackAnswers()
 }
 
 // A newer event that replaces a waiting one brings its own data and keeps the
-// older one's turn, so an event that arrived in between still comes after it.
+// older one's turn, so an event that arrived in between still comes after the
+// replacement.
 void replacementKeepsTheOlderTurn()
 {
     Rig s; Module m; QStringList shown;
@@ -794,9 +817,10 @@ void withdrawOnlyWaiting()
     check(s.des->idle(q("centre")) && s.des->active(q("showing")) == 0, "the withdrawn event does not start when the centre frees");
 }
 
-// What is wrong with the marking: a resource taken more or less often than
-// parts in jobs hold it, a part holding other than what its path into the job
-// passes on, a release without a holder, an evaluation cut short, a problem.
+// Returns what is wrong with the marking, or an empty string: a resource taken
+// more or less often than parts in jobs hold it, a part whose resources differ
+// from the ones passed on by its path into the job, a release without a
+// holder, an evaluation cut short, or a problem.
 QString markingProblem(Rig& s, const QHash<QString, QStringList>& carries)
 {
     const QJsonObject all = s.status();
@@ -824,11 +848,12 @@ QString markingProblem(Rig& s, const QHash<QString, QStringList>& carries)
     return {};
 }
 
-// An application's flows in small: captions on a band, two robots that share the
-// centre with photographs, a scene condition, and a music module with three
-// acts on a floor that leaves and returns. Random events, completions,
-// condition changes and module reloads; after every one of them the marking
-// holds. PARTY_DES_SEED adds a seed to the fixed ones.
+// A small model of an application's flows: captions on a band, two robots that
+// share the centre with photographs, a scene condition, and a music module
+// that has three acts on a floor and leaves and returns. The test applies
+// random events, completions, condition changes and module reloads, and
+// markingProblem() must return an empty string after each of them.
+// PARTY_DES_SEED adds a seed to the fixed ones.
 void randomEventsKeepTheMarking(unsigned seed)
 {
     Rig s;
@@ -894,7 +919,8 @@ void randomEventsKeepTheMarking(unsigned seed)
         }
         problem = markingProblem(s, carries);
     }
-    // The run exercises the flows: rules fired in hundreds of steps.
+    // The check requires more than 300 firing steps, so the run has exercised
+    // the flows.
     const qint64 steps = s.status().value(q("steps")).toInteger();
     check(problem.isEmpty() && steps > 300,
           q("seed %1: random events, completions, scene changes and reloads keep the marking (%2 at step %3, %4 firing steps)")
@@ -903,10 +929,10 @@ void randomEventsKeepTheMarking(unsigned seed)
 }
 
 // Of the rules that close a circular wait, the most recently changed one is
-// left out, wherever it stands in the rule base. An overlay that replaces an
-// early rule and closes a circuit with a module's later rule leaves its own
-// rule out, and its notes report every rule the edit caused to be left out,
-// whoever owns it.
+// left out, wherever it is in the rule base. An overlay that replaces an early
+// rule and closes a circuit with a module's later rule leaves its own rule
+// out, and its notes report every rule that is left out because of the edit,
+// whoever owns that rule.
 void newestChangeIsLeftOut()
 {
     Rig s; Module a; auto* b = new Module;
@@ -938,8 +964,8 @@ void newestChangeIsLeftOut()
     check(refused() == QStringList({q("b.take"), q("b.next")}), "a changed rule is the most recently changed, and it is the one left out");
 }
 
-// A caller built from an older header passes a smaller DesHooks; the engine
-// reads only the fields its size covers.
+// A caller built from an older header passes a smaller DesHooks, and the
+// engine reads only the fields covered by its size.
 void smallerHooks()
 {
     Rig s; Module m;
@@ -959,9 +985,10 @@ void smallerHooks()
     check(m.started == QStringList{q("show")}, "the callbacks within the size are taken");
 }
 
-// The verbs that docs/discrete-events.md lists in the table under "## Verbs",
-// by the first backticked word of each row, against what the version verb
-// returns. The document is part of the checkout, so a missing one fails.
+// documentedVerbs() compares the verbs listed in the table under "## Verbs" of
+// docs/discrete-events.md (the first backticked word of each row) with the
+// list returned by the version verb. The document is part of the checkout, so
+// the check fails when the document is missing.
 void documentedVerbs()
 {
     QFile file(q(verbsDocument));
@@ -988,7 +1015,7 @@ void ownerConflicts()
     Rig s;
     QObject stage, client;
     stage.setObjectName(q("stage"));
-    client.setObjectName(q("stage")); // Names do not grant ownership.
+    client.setObjectName(q("stage")); // The engine does not grant ownership by object name.
     qtra::DesHooks own, other;
     own.owner = &stage; other.owner = &client;
     const auto input = [&](const qtra::DesHooks& hooks, const char* label) {
@@ -1013,8 +1040,8 @@ void ownerConflicts()
           && status.value(q("problems")).toArray().size() == 2, "status shows the replacement and both conflicts, listing the rule conflict once");
 }
 
-// Every kind of problem the engine reports, with its code and the names
-// involved, as a program that words them in its own language reads them.
+// Every kind of problem reported by the engine has a code and the names
+// involved, so a program can word each problem in its own language.
 void problemCodes()
 {
     using qtra::DesProblem;
@@ -1042,7 +1069,8 @@ void problemCodes()
     check(!edit.applied && codes(edit.errors) == QStringList{q("notText")} && edit.errors[0].names == QStringList{q("w")}, "an overlay entry that is not text");
     const auto noted = s.des->setOverlay(q("x"), {{q("rules"), QJsonObject{{q("later"), q("i ⊗ lasers → j")}}}});
     check(noted.applied && has(noted.notes, "unregistered", {q("later"), q("lasers")}), "a rule that waits for an element nobody registered is noted");
-    // The circular wait and the parts no rule takes.
+    // A circular wait and complete parts that are not taken by any rule report
+    // their codes too.
     Rig w; Module a;
     a.job(w.des, q("a1")); a.job(w.des, q("a2")); a.job(w.des, q("b1")); a.job(w.des, q("b2")); a.input(w.des, q("ia")); a.input(w.des, q("ib"));
     a.resource(w.des, q("r1")); a.resource(w.des, q("r2"));
@@ -1055,7 +1083,7 @@ void problemCodes()
     w.des->setOverlay(q("y"), {{q("rules"), QJsonObject{{q("a.next"), QJsonValue()}}}});
     w.des->complete(q("a1"), a.token[q("a1")]);
     check(has(w.des->problemList(), "notTaken", {q("a1"), q("1"), q("r1")}), "complete parts that no rule takes: the job, how many, what they hold");
-    // The rule file.
+    // A rule file that is not JSON reports its code too.
     QTemporaryDir folder;
     QFile bad(folder.filePath(q("rules.json"))); bad.open(QIODevice::WriteOnly); bad.write("{ broken"); bad.close();
     w.des->useRuleFile(folder.filePath(q("rules.json")));
@@ -1065,13 +1093,14 @@ void problemCodes()
     check(std::all_of(file.begin(), file.end(), [](const DesProblem& p) { return !p.text.isEmpty(); }), "every problem keeps the engine's English sentence");
 }
 
-// While a module's guard says nothing may be evaluated, for example inside
-// the application's paint, the engine calls no module callback: it records
-// what arrives and evaluates from the event loop once the guard lets it. An
-// event that may wait waits; an event that may not wait is refused with the
-// guard's reason. A completion made meanwhile releases its resource at the
-// deferred evaluation, a condition dropped meanwhile asks its jobs then, and
-// a guard leaves with its owner. A takeover keeps the guard.
+// While a module's guard forbids evaluation, for example inside the
+// application's paint, the engine does not call any module callback. It
+// records what arrives and evaluates from the event loop once the guard allows
+// it. An event that may wait waits, and an event that may not wait is refused
+// with the guard's reason. A completion made meanwhile releases its resource
+// at the deferred evaluation, a condition dropped meanwhile asks its jobs to
+// finish at that evaluation, and a guard is removed when its owner leaves. A
+// takeover keeps the guard.
 void guards()
 {
     Rig s; Module m; auto* painter = new Module; bool painting = false;
@@ -1116,7 +1145,8 @@ void guards()
     painting = false;
     spin(60);
     check(s.des->idle(q("band")), "the deferred evaluation releases the resource");
-    // A condition dropped under the guard asks its jobs at the deferred evaluation.
+    // A condition dropped under the guard asks its jobs to finish at the
+    // deferred evaluation.
     s.des->setLevel(q("awake"), true);
     s.des->post(q("hint"));
     check(s.des->active(q("aside")) == 1, "a job started under the condition");
@@ -1126,7 +1156,8 @@ void guards()
     painting = false;
     spin(60);
     check(asked == QStringList{q("aside")} && s.des->active(q("aside")) == 0, "it is asked once the guard lets the evaluation run");
-    // The guard survives a takeover and leaves with its owner.
+    // An engine that takes over keeps the guard, and the guard is removed when
+    // its owner leaves.
     painting = true;
     qtra::DesMachine::install(s.des);
     spin(5);
@@ -1140,8 +1171,9 @@ void guards()
     check(s.des->refusal().isEmpty() && m.started.size() == 2, "a guard leaves with its owner, and the held-back event then starts");
 }
 
-// An owner replaces what it says about an element for a view; a reader of the
-// model sees the new attributes, and nobody else may change them.
+// An element's owner can replace the attributes that describe the element for
+// a view. A reader of the model sees the new attributes, and other modules may
+// not change them.
 void attributes()
 {
     Rig s; Module m, other;
@@ -1164,10 +1196,10 @@ void attributes()
 }
 
 // A takeover keeps every field of every element and of every part. The export
-// writes each element through the engine's field tables, so the check runs over
-// whatever fields the tables have. The case gives every field a value other
-// than a fresh registration's (for a part, other than empty), so a field the
-// takeover dropped would show.
+// writes each element through the engine's field tables, so the check covers
+// every field in the tables. The case gives every field a value that differs
+// from a fresh registration's value (for a part, a value that is not empty),
+// so a field dropped by the takeover would show up in the comparison.
 void takeoverKeepsEveryField()
 {
     const auto empty = [](const QJsonValue& v) {
@@ -1183,7 +1215,7 @@ void takeoverKeepsEveryField()
     QHash<QString, quint64> token;
     const auto job = [&](const QString& key, bool endsEarly, bool givesWay) {
         qtra::DesJob declaration{key, key, q("test"), [&token, key](const DesToken& t) { token[key] = t.id; }, {}, givesWay, {{q("tint"), q("#123456")}}};
-        if (endsEarly) declaration.finish = [](const DesToken&) {};   // asked to finish, it stays in progress
+        if (endsEarly) declaration.finish = [](const DesToken&) {};   // when asked to finish, the job stays in progress
         declaration.finishOnDrain = endsEarly;
         declaration.completionInputs = {q("cue2")};
         s.des->addJob(&m.owner, declaration);
@@ -1214,7 +1246,8 @@ void takeoverKeepsEveryField()
     s.des->setLevel(q("awake"), true);
     const QJsonObject before = s.des->call(q("export"));
 
-    // Every field has a value a dropped field would not keep.
+    // Every field must have a value that differs from a fresh registration's,
+    // because a dropped field would lose that value.
     QStringList unset;
     for (const char* kind : {"jobs", "resources", "inputs", "outputs"}) {
         const QJsonObject blankElement = defaults.value(QLatin1String(kind)).toArray().at(0).toObject();

@@ -1,12 +1,15 @@
-"""Every test in the repository's Python test files is one unittest runs.
+"""unittest runs every test in the repository's Python test files.
 
-unittest runs the methods named test_* of TestCase subclasses. A test_*
-function anywhere else never runs and never fails: one defined under an
-`if __name__ == "__main__"` block that ended up in the middle of a file sat
-there unnoticed. This parses every tracked test_*.py file of the repository and
-fails, naming the file and line, when a test_* function is not a method of a
-TestCase subclass, or when anything follows the `if __name__ == "__main__"`
-block, or follows the unittest.main() call inside it.
+unittest runs the methods of TestCase subclasses whose names start with test.
+It does not run a test_* function anywhere else, so such a function does not
+fail when the code under test breaks. A function under the
+`if __name__ == "__main__"` block is not even defined when ctest's
+`unittest discover` imports the file, and the code after unittest.main() does
+not run when the file runs as a script. This test parses every tracked
+test_*.py file of the repository and fails, with the file and line, when a
+test_* function is not a method of a TestCase subclass, when anything follows
+the `if __name__ == "__main__"` block, or when anything follows the
+unittest.main() call inside that block.
 """
 from __future__ import annotations
 
@@ -20,14 +23,15 @@ TEST_CASES = {"TestCase", "IsolatedAsyncioTestCase"}
 
 
 def tracked_test_files(root: Path = ROOT) -> list[Path]:
-    """The tracked Python test files, wherever they are in the repository."""
+    """Return the tracked Python test files, wherever they are in the
+    repository."""
     listed = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=True).stdout
     return sorted(root / name for name in listed.decode().split("\0")
                   if name.endswith(".py") and Path(name).name.startswith("test_") and (root / name).is_file())
 
 
 class Module:
-    """A parsed file with its classes and the names its imports bind."""
+    """A parsed file, with its classes and the names bound by its imports."""
 
     def __init__(self, path: Path, source: str):
         self.path, self.tree = path, ast.parse(source, str(path))
@@ -57,7 +61,8 @@ def is_unittest_main(node: ast.stmt) -> bool:
 
 
 def problems(sources: dict[Path, str], root: Path = ROOT) -> list[str]:
-    """What keeps a test from running, one line per place: "file:line: why"."""
+    """Return one line, "file:line: reason", for each place that keeps a test
+    from running."""
     modules = {path: Module(path, source) for path, source in sources.items()}
     by_name = {path.stem: module for path, module in modules.items()}
 
