@@ -287,6 +287,50 @@ def _word_at(data: bytes, table: list[Section], address: int) -> int:
     raise ElfError(f"no section of the file holds the address {address:#x}")
 
 
+def _rela_entries(data: bytes, section: Section) -> Iterator[tuple[int, int, int, int]]:
+    """Yield each entry of an SHT_RELA table as (offset, symbol index, type,
+    addend)."""
+    end = section.offset + section.size
+    for offset, info, addend in struct.iter_unpack("<QQq", data[section.offset:end - (end - section.offset) % 24]):
+        yield offset, info >> 32, info & 0xFFFFFFFF, addend
+
+
+# The relocation types written into DWARF sections, with the number of bytes
+# each writes: the symbol's value plus the addend.
+_DEBUG_RELOCATION_SIZES = {1: 8, 10: 4, 11: 4, 17: 8, 21: 4}   # 64, 32, 32S, DTPOFF64, DTPOFF32
+
+
+def relocated_debug_sections(data: bytes) -> bytes:
+    """Return the file's bytes with the relocations of its debug sections
+    (.debug_*) applied, so that a DWARF reader can read those sections without
+    relocating them. An object file's DWARF refers to strings, other debug
+    sections and code through these relocations. A linked file has none, and
+    its bytes are returned unchanged. A relocation of another type raises
+    ElfError."""
+    table = sections(data)
+    debug = [s for s in table if s.type == SHT_RELA and s.entry_size and 0 < s.info < len(table)
+             and table[s.info].name.startswith(".debug")]
+    if not debug:
+        return data
+    patched = bytearray(data)
+    values: dict[int, list[int]] = {}
+    for section in debug:
+        if section.link not in values:
+            linked = table[section.link]
+            values[section.link] = [0, *(symbol.value for symbol in _entries(data, table, linked))]
+        known = values[section.link]
+        target = table[section.info]
+        for offset, index, kind, addend in _rela_entries(data, section):
+            size = _DEBUG_RELOCATION_SIZES.get(kind)
+            if size is None:
+                raise ElfError(f"{section.name} has a relocation of type {RELOCATION_TYPES.get(kind, kind)}, "
+                               "which is not applied to debug sections")
+            value = (known[index] if index < len(known) else 0) + addend
+            struct.pack_into("<Q" if size == 8 else "<I", patched, target.offset + offset,
+                             value & (0xFFFFFFFFFFFFFFFF if size == 8 else 0xFFFFFFFF))
+    return bytes(patched)
+
+
 def relocations(data: bytes) -> list[Relocation]:
     """Return the relocations of every SHT_RELA and SHT_RELR table, table by
     table in file order. A packed relative relocation (SHT_RELR) is returned as
@@ -304,15 +348,13 @@ def relocations(data: bytes) -> list[Relocation]:
                            if linked is not None and linked.type in (SHT_SYMTAB, SHT_DYNSYM) and linked.entry_size
                            else [None])
                 symbol_tables[section.link] = entries
-            for at in range(section.offset, section.offset + section.size, section.entry_size):
-                offset, info, addend = struct.unpack_from("<QQq", data, at)
-                index = info >> 32
+            for offset, index, kind, addend in _rela_entries(data, section):
                 symbol = entries[index] if 0 < index < len(entries) else None
                 name = ""
                 if symbol is not None:
                     name = (table[symbol.section].name if symbol.kind == "SECTION" and symbol.section < len(table)
                             else symbol.name)
-                found.append(Relocation(section.name, section.info, offset, info & 0xFFFFFFFF, symbol, name, addend))
+                found.append(Relocation(section.name, section.info, offset, kind, symbol, name, addend))
         elif section.type == SHT_RELR:
             for address in _relr_addresses(section_contents(data, section)):
                 found.append(Relocation(section.name, 0, address, R_X86_64_RELATIVE, None, "",

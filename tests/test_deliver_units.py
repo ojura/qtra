@@ -17,12 +17,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import deliver_units  # noqa: E402
+import elf_file  # noqa: E402
 from inline_set import Use  # noqa: E402
 
 BASE = r"""
@@ -85,6 +87,51 @@ class TwoBuilds(unittest.TestCase):
         difference = deliver_units.layout_difference("Holder", base, tree)
         self.assertIsNotNone(difference)
         self.assertIn("Holder", difference)
+
+    def test_debug_information_is_read_without_readelf(self) -> None:
+        # The reader parses the object's DWARF itself, so it needs no program
+        # on PATH. The static variable is found through its DW_OP_addr
+        # location, and an array's type name shows the subrange's upper bound.
+        text = """
+struct Cell { int values[3]; const char* label; };
+int counted(int x) { static Cell cell{}; cell.values[0] += x; return cell.values[0]; }
+"""
+        obj = compile_object(self.directory, "cell", text, *deliver_units.LAYOUT_OPTIONS)
+        evidence = deliver_units.LocalEvidence()
+        with patch.dict(os.environ, {"PATH": ""}):
+            layouts = deliver_units.layouts_in(obj, locals=evidence)
+        self.assertEqual(layouts["Cell"].size, 24)
+        self.assertEqual(layouts["Cell"].members, [("values", 0, "int[2]"), ("label", 16, "const char*")])
+        self.assertIn(("cell", {"Cell"}), evidence.statics)
+        self.assertIn("_Z7countedi", evidence.functions)
+
+    def test_split_dwarf_is_refused(self) -> None:
+        # pyelftools reads only complete DWARF: in a split-DWARF object it
+        # sees a skeleton unit, and in a .dwo file no unit at all. The reader
+        # refuses both instead of returning no layouts.
+        obj = compile_object(self.directory, "split", "struct Kept { int a; }; int f(Kept k) { return k.a; }\n",
+                             "-g", "-gsplit-dwarf")
+        for path, reason in ((obj, "split DWARF: the object has only a skeleton unit"),
+                             (obj.with_suffix(".dwo"), "split-DWARF .dwo file")):
+            with self.subTest(file=path.name):
+                with self.assertRaises(deliver_units.PatchRefused) as refused:
+                    deliver_units.layouts_in(path)
+                self.assertIn(reason, refused.exception.reasons[0]["reason"])
+                self.assertIn("-gno-split-dwarf", refused.exception.reasons[0]["remedy"])
+
+    def test_a_unit_with_a_thread_local_variable_is_read(self) -> None:
+        # The DWARF of a thread-local variable is relocated by
+        # R_X86_64_DTPOFF32, a type pyelftools does not apply.
+        text = "struct Counter { long n; };\nthread_local Counter counter;\nlong bump() { return ++counter.n; }\n"
+        obj = compile_object(self.directory, "tls", text, *deliver_units.LAYOUT_OPTIONS)
+        data = elf_file.read(obj)
+        sections = elf_file.sections(data)
+        self.assertIn("R_X86_64_DTPOFF32", {r.type_name for r in elf_file.relocations(data)
+                                            if sections[r.applies_to].name.startswith(".debug")})
+        evidence = deliver_units.LocalEvidence()
+        layouts = deliver_units.layouts_in(obj, locals=evidence)
+        self.assertEqual(layouts["Counter"].members, [("n", 0, "long int")])
+        self.assertIn("_Z4bumpv", evidence.functions)
 
     def test_bit_field_width_and_position_in_a_held_class(self) -> None:
         text = """

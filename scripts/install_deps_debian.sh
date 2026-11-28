@@ -13,6 +13,7 @@ apt-get install -y --no-install-recommends \
   cmake \
   ninja-build \
   python3 \
+  python3-pyelftools \
   qt6-base-dev \
   qt6-base-dev-tools \
   libqt6opengl6-dev \

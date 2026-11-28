@@ -316,7 +316,7 @@ It runs this package command:
 
 ```bash
 apt-get install -y --no-install-recommends \
-  build-essential cmake ninja-build python3 \
+  build-essential cmake ninja-build python3 python3-pyelftools \
   qt6-base-dev qt6-base-dev-tools libqt6opengl6-dev \
   libgl1-mesa-dri mesa-utils xvfb xauth
 ```
@@ -1775,9 +1775,12 @@ of the types would close that gap: for every class read by a module through
 `-fno-access-control`, the record would hold the class's size, alignment and
 member offsets, taken from the DWARF of each translation unit (the build
 already writes it, split into `.dwo` files), and the host would compare them
-for the types used by both. That needs a DWARF reader in
-`tools/module_interface.py` (pyelftools, or `llvm-dwarfdump --debug-info`
-output), a host record a few hundred kilobytes larger, and a comparison in
+for the types used by both. `tools/deliver_units.py` already reads such
+layouts (`layouts_in`, with pyelftools), but only from an object compiled with
+`-gno-split-dwarf`, and it refuses split DWARF. So the record step would
+compile each unit again without split DWARF, or read the `.dwo` files with
+another reader such as `llvm-dwarfdump --debug-info`. It also needs
+a host record a few hundred kilobytes larger, and a comparison in
 `src/agent/module_interface.cpp` keyed by type name. The text digest would
 remain for inline functions and constants, because a layout comparison does
 not detect changes to them.

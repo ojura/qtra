@@ -36,6 +36,7 @@ from __future__ import annotations
 import dataclasses
 from contextlib import ExitStack
 import hashlib
+import io
 import json
 import os
 import pathlib
@@ -45,6 +46,10 @@ import subprocess
 import sys
 import tempfile
 from typing import Any, Iterable
+
+from elftools.construct import ConstructError
+from elftools.dwarf.dwarf_expr import DW_OP_opcode2name, DWARFExprParser
+from elftools.elf.elffile import ELFFile
 
 # When this file runs as a script, it registers itself as the module
 # deliver_units, so a module that imports deliver_units gets this module and
@@ -178,6 +183,78 @@ class LocalEvidence:
     unowned: bool = False
 
 
+class _Reference(int):
+    """The section offset of the debug information entry that an attribute
+    refers to."""
+
+
+_REFERENCE_FORMS = ("DW_FORM_ref1", "DW_FORM_ref2", "DW_FORM_ref4", "DW_FORM_ref8", "DW_FORM_ref_udata")
+_EXPRESSION_FORMS = ("DW_FORM_exprloc", "DW_FORM_block", "DW_FORM_block1", "DW_FORM_block2", "DW_FORM_block4")
+
+
+def debug_entries(obj: pathlib.Path) -> tuple[dict[int, dict[str, Any]], list[int]]:
+    """Return the debug information entries of an object by section offset,
+    with their offsets in file order. Each entry has its tag, the offset of its
+    parent, its attributes and the offsets of its children. An attribute that
+    refers to another entry holds a _Reference to that entry's offset, a string
+    is decoded, a location (DW_AT_location) given as an expression is the
+    tuple of its operations' names, another block is the tuple of its bytes,
+    and every other value is the number or flag read by pyelftools."""
+    dies: dict[int, dict[str, Any]] = {}
+    order: list[int] = []
+    data = elf_file.read(obj)
+    if any(section.name == ".debug_info.dwo" for section in elf_file.sections(data)):
+        raise refuse(str(obj), "it is a split-DWARF .dwo file, and its types are read only from the object "
+                     "compiled with complete DWARF", "compile the unit with LAYOUT_OPTIONS, which include "
+                     "-gno-split-dwarf, and read that object")
+    # pyelftools refuses to apply some relocation types found in DWARF
+    # sections, such as the R_X86_64_DTPOFF32 of a thread-local variable. So
+    # elf_file applies the debug sections' relocations, and pyelftools reads
+    # the result without relocating it.
+    elf = ELFFile(io.BytesIO(elf_file.relocated_debug_sections(data)))
+    if elf.has_dwarf_info():
+        for unit in elf.get_dwarf_info(relocate_dwarf_sections=False).iter_CUs():
+            top = unit.get_top_DIE()
+            if top.tag == "DW_TAG_skeleton_unit" or {"DW_AT_dwo_name", "DW_AT_GNU_dwo_name"} & top.attributes.keys():
+                raise refuse(str(obj), "its debug information is split DWARF: the object has only a skeleton "
+                             "unit, and the types are in a .dwo file", "compile the unit with LAYOUT_OPTIONS, "
+                             "which include -gno-split-dwarf")
+            expressions = DWARFExprParser(unit.structs)
+
+            def value(name: str, form: str, attribute: Any) -> Any:
+                if form in _REFERENCE_FORMS:
+                    return _Reference(unit.cu_offset + attribute.raw_value)
+                if form == "DW_FORM_ref_addr":
+                    return _Reference(attribute.raw_value)
+                if form in _EXPRESSION_FORMS:
+                    if name != "DW_AT_location":
+                        return tuple(attribute.value)
+                    try:
+                        return tuple(operation.op_name for operation in expressions.parse_expr(attribute.value))
+                    except (KeyError, ValueError, ConstructError):
+                        # An operation whose operands pyelftools cannot
+                        # parse: the first operation is still known.
+                        return (DW_OP_opcode2name.get(attribute.value[0], "unknown"),) if attribute.value else ()
+                if form == "DW_FORM_data16":
+                    return int.from_bytes(bytes(attribute.value), "little")
+                if isinstance(attribute.value, bytes):
+                    return attribute.value.decode("utf-8", "replace")
+                return attribute.value
+
+            pending = [(unit.get_top_DIE(), None)]
+            while pending:
+                die, parent = pending.pop()
+                entry = {"tag": die.tag, "parent": parent, "children": [],
+                         "attrs": {name: value(name, attribute.form, attribute)
+                                   for name, attribute in die.attributes.items()}}
+                dies[die.offset] = entry
+                order.append(die.offset)
+                if parent is not None:
+                    dies[parent]["children"].append(die.offset)
+                pending.extend((child, die.offset) for child in reversed(list(die.iter_children())))
+    return dies, order
+
+
 def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[str, Layout]:
     """Return every complete class, struct, union and enum defined in an
     object's debug information, by qualified name: its size, and each data
@@ -185,44 +262,20 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
     or each enumerator's name and value. With `locals`, the function also
     reads static variables and the types of local variables, parameters and
     return values in concrete subprograms."""
-    text = subprocess.run(["readelf", "--debug-dump=info", "-W", str(obj)], capture_output=True,
-                          text=True, check=False).stdout
-    dies: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
-    stack: list[tuple[int, str]] = []
-    head = re.compile(r"^\s*<(\d+)><([0-9a-f]+)>: Abbrev Number: \d+ \((DW_TAG_\w+)\)")
-    attribute = re.compile(r"^\s*<[0-9a-f]+>\s+(DW_AT_\w+)\s*:\s*(.*)$")
-    current: dict[str, Any] | None = None
-    for line in text.splitlines():
-        match = head.match(line)
-        if match:
-            depth, offset, tag = int(match.group(1)), match.group(2), match.group(3)
-            while stack and stack[-1][0] >= depth:
-                stack.pop()
-            parent = stack[-1][1] if stack else None
-            current = {"tag": tag, "parent": parent, "attrs": {}, "children": []}
-            dies[offset] = current
-            order.append(offset)
-            if parent is not None:
-                dies[parent]["children"].append(offset)
-            stack.append((depth, offset))
-            continue
-        match = attribute.match(line)
-        if match and current is not None:
-            value = match.group(2).strip()
-            # readelf prints values in the forms "(indirect string, offset:
-            # 0x..): name", "(data1) 8" and "<0x1234>".
-            if "):" in value and value.startswith("("):
-                value = value.split("):", 1)[1].strip()
-            elif value.startswith("("):
-                value = re.sub(r"^\([^)]*\)\s*", "", value)
-            current["attrs"][match.group(1)] = value
+    dies, order = debug_entries(obj)
 
-    def ref(value: str | None) -> str | None:
-        found = re.search(r"<0x([0-9a-f]+)>", value or "")
-        return found.group(1) if found else None
+    def ref(value: Any) -> int | None:
+        return value if isinstance(value, _Reference) else None
 
-    def qualified(offset: str) -> str:
+    def shown(value: Any) -> str:
+        """The text of a bound or a bit-field attribute: a number in decimal, a
+        reference as <0x...> with the entry's offset, and "?" when it is
+        missing."""
+        if isinstance(value, _Reference):
+            return f"<0x{value:x}>"
+        return str(value) if isinstance(value, int) and not isinstance(value, bool) else "?"
+
+    def qualified(offset: int) -> str:
         die = dies[offset]
         # An unnamed namespace is spelled as the demangler spells it.
         own = die["attrs"].get("DW_AT_name", "(anonymous namespace)" if die["tag"] == "DW_TAG_namespace" else "")
@@ -234,7 +287,7 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
             return own
         return f"{qualified(parent)}::{own}"
 
-    def type_name(offset: str | None, depth: int = 0) -> str:
+    def type_name(offset: int | None, depth: int = 0) -> str:
         if offset is None or offset not in dies or depth > 8:
             return "void"
         die = dies[offset]
@@ -249,7 +302,7 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
         if tag == "DW_TAG_volatile_type":
             return "volatile " + type_name(inner, depth + 1)
         if tag == "DW_TAG_array_type":
-            bounds = [dies[c]["attrs"].get("DW_AT_upper_bound", dies[c]["attrs"].get("DW_AT_count", "?"))
+            bounds = [shown(dies[c]["attrs"].get("DW_AT_upper_bound", dies[c]["attrs"].get("DW_AT_count")))
                       for c in die["children"] if dies[c]["tag"] == "DW_TAG_subrange_type"]
             return type_name(inner, depth + 1) + "".join(f"[{b}]" for b in bounds)
         if tag in ("DW_TAG_structure_type", "DW_TAG_class_type", "DW_TAG_union_type", "DW_TAG_enumeration_type",
@@ -258,7 +311,7 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
         return die["attrs"].get("DW_AT_name", tag)
 
     if locals is not None:
-        def resolved_attrs(offset: str, seen: set[str] | None = None) -> dict[str, str]:
+        def resolved_attrs(offset: int, seen: set[int] | None = None) -> dict[str, Any]:
             seen = set() if seen is None else seen
             if offset in seen or offset not in dies:
                 return {}
@@ -270,7 +323,7 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
                     inherited.update(resolved_attrs(origin, seen))
             return inherited | attrs
 
-        def value_types(offset: str | None, seen: set[str], found: set[str]) -> bool:
+        def value_types(offset: int | None, seen: set[int], found: set[str]) -> bool:
             if offset is None or offset not in dies:
                 return False
             if offset in seen:
@@ -318,7 +371,9 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
             owner = die["parent"]
             while owner is not None and dies[owner]["tag"] != "DW_TAG_subprogram":
                 owner = dies[owner]["parent"]
-            static = die["tag"] == "DW_TAG_variable" and "DW_OP_addr" in die["attrs"].get("DW_AT_location", "")
+            location = die["attrs"].get("DW_AT_location")
+            static = (die["tag"] == "DW_TAG_variable" and isinstance(location, tuple)
+                      and any(operation in ("DW_OP_addr", "DW_OP_addrx") for operation in location))
             if "DW_AT_declaration" in die["attrs"] or (owner not in concrete and not static):
                 continue
             attrs = resolved_attrs(offset)
@@ -334,8 +389,8 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
             if kind is None and die["tag"] == "DW_TAG_formal_parameter":
                 locals.opaque_parameters.add(function)
 
-    def number(value: str | None) -> int | None:
-        return int(value, 0) if value and re.fullmatch(r"-?(0x)?[0-9a-f]+", value) else None
+    def number(value: Any) -> int | None:
+        return value if isinstance(value, int) and not isinstance(value, (bool, _Reference)) else None
 
     result: dict[str, Layout] = {}
     for offset in order:
@@ -360,11 +415,11 @@ def layouts_in(obj: pathlib.Path, locals: LocalEvidence | None = None) -> dict[s
             if "DW_AT_external" in member["attrs"] or "DW_AT_declaration" in member["attrs"]:
                 continue   # a static data member is stored outside the object
             attrs = member["attrs"]
-            bit = {key: attrs[key] for key in ("DW_AT_bit_size", "DW_AT_data_bit_offset", "DW_AT_bit_offset")
+            bit = {key: shown(attrs[key]) for key in ("DW_AT_bit_size", "DW_AT_data_bit_offset", "DW_AT_bit_offset")
                    if key in attrs}
             if bit:
                 if "DW_AT_bit_offset" in bit and "DW_AT_byte_size" in attrs:
-                    bit["DW_AT_byte_size"] = attrs["DW_AT_byte_size"]
+                    bit["DW_AT_byte_size"] = shown(attrs["DW_AT_byte_size"])
                 bit_fields[len(members)] = bit
             members.append((attrs.get("DW_AT_name", "(base)"), number(attrs.get("DW_AT_data_member_location")),
                             type_name(ref(attrs.get("DW_AT_type")))))
