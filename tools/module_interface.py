@@ -938,14 +938,21 @@ def same_code(installed: Path, built: Path) -> dict:
             return {"same": False, "identical": False, "differs": [f"{which} is not an ELF object: {error}"],
                     "deciding": [f"{which} is not an ELF object: {error}"]}
     differs: list[str] = []
-    mapped = lambda data: {s.name: s for s in elf_file.sections(data) if s.flags & elf_file.SHF_ALLOC}
     contents = elf_file.section_contents
-    def shape(section: elf_file.Section) -> tuple:
-        return section.type, section.flags, section.address, section.size
+
+    def mapped(data: bytes) -> dict[str, list[tuple]]:
+        # The linker can retain several allocated sections with the same name.
+        # Compare each one at the address where the loader maps it.
+        by_name: dict[str, list[tuple]] = {}
+        for section in elf_file.sections(data):
+            if section.flags & elf_file.SHF_ALLOC:
+                by_name.setdefault(section.name, []).append((section.address, section.size, section.type,
+                                                            section.flags, contents(data, section)))
+        return {name: sorted(entries) for name, entries in by_name.items()}
+
     ma, mb = mapped(a), mapped(b)
     for name in sorted(set(ma) | set(mb)):
-        sa, sb = ma.get(name), mb.get(name)
-        if sa is None or sb is None or shape(sa) != shape(sb) or contents(a, sa) != contents(b, sb):
+        if ma.get(name) != mb.get(name):
             differs.append("build ID" if name == BUILD_ID_NOTE else f"mapped section {name}")
     tables = lambda data: [(s.name, contents(data, s)) for s in elf_file.sections(data) if s.name in (".symtab", ".strtab")]
     if tables(a) != tables(b):

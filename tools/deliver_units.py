@@ -90,7 +90,6 @@ from inline_patch import (  # noqa: E402
     run_module,
     split_scope,
     split_signature,
-    object_constant,
     object_file,
 )
 from inline_set import HostImage, HostSymbol, compute_set, entry_refusals, host_evidence  # noqa: E402
@@ -129,7 +128,9 @@ class Defined:
     kind: str      # FUNC, OBJECT, TLS
     binding: str   # LOCAL, GLOBAL, WEAK
     size: int
-    section: str   # the object file's section that holds it; an alias is in its target's
+    section: str   # the name used by objdump
+    section_index: int
+    value: int
 
 
 def defined_in(obj: pathlib.Path) -> dict[str, Defined]:
@@ -142,7 +143,10 @@ def defined_in(obj: pathlib.Path) -> dict[str, Defined]:
                 or symbol.kind not in ("FUNC", "OBJECT", "TLS") or not symbol.name):
             continue
         section = sections[symbol.section].name if symbol.section < len(sections) else ""
-        found.setdefault(symbol.name, Defined(symbol.name, symbol.kind, symbol.binding, symbol.size, section))
+        definition = Defined(symbol.name, symbol.kind, symbol.binding, symbol.size, section, symbol.section, symbol.value)
+        if found.setdefault(symbol.name, definition) != definition:
+            raise refuse(symbol.name, f"several definitions in {obj} have this name",
+                         "identify the definition by its section index and offset")
     return found
 
 
@@ -583,34 +587,33 @@ def object_content(path: pathlib.Path, defined: Defined) -> tuple[bytes, list[tu
     the object, its kind and its target (a constant made by the compiler by
     its value, and any other target by name and addend)."""
     obj = object_file(path)
-    index = next((s.index for s in obj.sections if s.name == defined.section), None)
-    if index is None:
-        return b"", []
+    index = defined.section_index
+    if not 0 < index < len(obj.sections):
+        raise refuse(defined.name, "the symbol does not identify a section in the object",
+                     "provide an object with the definition in a section")
     section = obj.sections[index]
-    value = obj.labels.get(defined.name, (index, 0))[1]
-    raw = bytearray(defined.size if section.type == 8 else
-                    obj.data[section.offset + value:section.offset + value + defined.size])
+    start = defined.value
+    raw = bytearray(defined.size if section.type == elf_file.SHT_NOBITS else
+                    obj.data[section.offset + start:section.offset + start + defined.size])
     fields = []
-    for at, (kind, target, addend) in sorted(obj.relocations.get(index, {}).items()):
-        if not value <= at < value + defined.size:
-            continue
-        width = 8 if kind in ("R_X86_64_64", "R_X86_64_PC64") else 4
-        raw[at - value:at - value + width] = bytes(width)
-        if target.startswith(".LC") or target.startswith(".rodata"):
-            reached = object_constant(obj, target, addend)
-            fields.append((at - value, kind, "constant", repr(reached)))
+    for at, _width, kind, target, addend in obj.masked_fields(index, start, raw):
+        if obj.spelling(target).startswith((".LC", ".rodata")):
+            fields.append((at, kind, "constant", obj.constant_key(target, addend)))
+        elif isinstance(target, int):
+            fields.append((at, kind, obj.named_at(target, addend) or (obj.section_key(target), addend)))
         else:
-            fields.append((at - value, kind, target, addend))
+            fields.append((at, kind, (target, addend)))
     return bytes(raw), fields
 
 
 def read_only(path: pathlib.Path, defined: Defined) -> bool:
-    """Return whether the program only reads an object: the object is in a
-    section that is not writable, or in relocated read-only data
-    (.data.rel.ro), written by the loader alone."""
+    """Read the section flags of this definition. The loader also makes
+    .data.rel.ro read-only after applying its relocations."""
     obj = object_file(path)
-    section = next((s for s in obj.sections if s.name == defined.section), None)
-    return section is None or not section.flags & elf_file.SHF_WRITE or defined.section.startswith(".data.rel.ro")
+    index = defined.section_index
+    return (0 < index < len(obj.sections) and (not obj.sections[index].flags & elf_file.SHF_WRITE
+                                               or defined.section.startswith(".data.rel.ro")))
+
 
 
 _LOADABLE: dict[str, set[str]] = {}

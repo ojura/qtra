@@ -893,7 +893,7 @@ class Listing:
     instruction at each address."""
     instructions: list[Instruction]
     pointed: list[int | None]
-    constants: list[tuple[str, int] | None]
+    constants: list[tuple[str | int, int] | None]
     index_at: dict[int, int]
 
 
@@ -902,7 +902,7 @@ def _parse(image: HostImage, text: str) -> tuple[list[Instruction], list[int | N
     return listing.instructions, listing.pointed
 
 
-def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> Listing:
+def _listing(image: HostImage, text: str, obj: ObjectFile | None = None, section: str | None = None) -> Listing:
     """Return objdump's instructions as (mnemonic, operands, the referenced
     name and the offset into it, the relocation), with the addresses taken
     out, so code linked at two addresses compares equal; and beside each
@@ -916,8 +916,10 @@ def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> List
     the address of obj+8 therefore have the same offset."""
     result: list[Instruction] = []
     pointed: list[int | None] = []
-    constants: list[tuple[str, int] | None] = []
+    constants: list[tuple[str | int, int] | None] = []
     lines = _code_lines(text)
+    start = obj.position(section) if obj is not None and section is not None else None
+    relocated = obj.relocations.get(start[0], {}) if start is not None else {}
     # A branch to an instruction of the same listing is compared by the index
     # of its target instruction, because padding moves the bytes between them.
     index_at = {int(match.group(1), 16): index for index, (match, _following) in enumerate(lines)}
@@ -943,9 +945,19 @@ def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> List
             reference = (named, offset)
         operands = re.sub(r"-?0x[0-9a-f]+\(%rip\)", "X(%rip)", operands)
         if reloc:
-            name = _relocated(image, reloc_symbol)
-            sign = re.search(r"([+-])0x([0-9a-f]+)$", reloc_symbol)
-            addend = (int(sign.group(2), 16) * (-1 if sign.group(1) == "-" else 1)) if sign else 0
+            if obj is not None:
+                field = relocated.get(int(reloc_at, 16))
+                if field is None:
+                    raise PatchRefused([{"name": section or "object", "reason": f"the listing has a relocation at "
+                                         f"{reloc_at} without a corresponding ELF symbol",
+                                         "remedy": "use the matching object and its relocation table"}])
+                reloc, label, addend = field
+                spelling = obj.spelling(label)
+            else:
+                label = spelling = re.split(r"[+-]0x", reloc_symbol)[0]
+                sign = re.search(r"([+-])0x([0-9a-f]+)$", reloc_symbol)
+                addend = (int(sign.group(2), 16) * (-1 if sign.group(1) == "-" else 1)) if sign else 0
+            name = _relocated(image, spelling)
             if reloc in PC_RELATIVE and reloc_at and following is not None:
                 addend += following - int(reloc_at, 16)
             elif reloc in PC_RELATIVE and "$" not in operands:
@@ -953,11 +965,10 @@ def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> List
                 # end, and without an immediate after the 32-bit field, the
                 # field ends the instruction.
                 addend += 4
-            label = re.split(r"[+-]0x", reloc_symbol)[0]
             # A complete cold function and a split-out cold part both use an
             # unlikely section. The symbol table, not the section prefix,
             # identifies the function and the offset reached by the relocation.
-            if obj is not None and label.startswith(".text."):
+            if obj is not None and spelling.startswith(".text."):
                 named = obj.named_at(label, addend)
                 if named is not None:
                     name, addend = named
@@ -992,21 +1003,65 @@ class ObjectFile:
     """The parts of an object file needed to read the constants referenced by
     its code."""
     data: bytes
-    sections: list
-    labels: dict[str, tuple[int, int]]
-    relocations: dict[int, dict[int, tuple[str, str, int]]]
+    sections: list[elf_file.Section]
+    labels: dict[str, tuple[int, int] | None]
+    # A relocation against a section symbol keeps its section index. Several
+    # sections of one object can have exactly the same name.
+    relocations: dict[int, dict[int, tuple[str, str | int, int]]]
     # The named objects and functions of each section, by start: (start, size,
     # name). A compiler writes a relocation against a section for a local
     # object, and such a relocation reaches the named entry that covers its
     # offset.
     named: dict[int, list[tuple[int, int, str]]] = dataclasses.field(default_factory=dict)
 
-    def named_at(self, label: str, offset: int) -> tuple[str, int] | None:
+    def position(self, label: str | int) -> tuple[int, int] | None:
+        if isinstance(label, int):
+            return label, 0
+        if label in self.labels and self.labels[label] is None:
+            raise PatchRefused([{"name": label, "reason": "the name refers to several positions in the object",
+                                 "remedy": "identify the reference by its section index and offset"}])
+        return self.labels.get(label)
+
+    def spelling(self, label: str | int) -> str:
+        return self.sections[label].name if isinstance(label, int) else label
+
+    def section_key(self, section: int) -> tuple[str, int]:
+        name = self.sections[section].name
+        return name, sum(s.name == name for s in self.sections[:section])
+
+    def masked_fields(self, index: int, start: int, raw: bytearray) -> list:
+        """Zero the relocated fields in these bytes and return their references."""
+        fields = []
+        for position, (kind, target, addend) in sorted(self.relocations.get(index, {}).items()):
+            at = position - start
+            if 0 <= at < len(raw):
+                width = 8 if kind in ("R_X86_64_64", "R_X86_64_PC64") else 4
+                if at + width > len(raw):
+                    raise PatchRefused([{"name": self.sections[index].name, "reason": "a relocation extends beyond "
+                                         "the bytes being compared", "remedy": "compare the complete field"}])
+                raw[at:at + width] = bytes(width)
+                fields.append((at, width, kind, target, addend))
+        return fields
+
+    def constant_key(self, label: str | int, offset: int) -> tuple | None:
+        """Describe an unnamed constant across builds, where a section's index can change."""
+        def stable(target: str | int) -> str | tuple:
+            return self.section_key(target) if isinstance(target, int) else target
+        value = object_constant(self, label, offset)
+        if value and value[0] == "table":
+            return "table", [(stable(target), addend) for target, addend in value[1]]
+        if value and value[0] == "data":
+            return "data", value[1], [(at, width, kind, stable(target), addend)
+                                      for at, width, kind, target, addend in value[2]]
+        return value
+
+    def named_at(self, label: str | int, offset: int) -> tuple[str, int] | None:
         """Return the named object reached by a reference to label+offset, and
         the offset into it, or None."""
-        if label not in self.labels:
+        location = self.position(label)
+        if location is None:
             return None
-        index, value = self.labels[label]
+        index, value = location
         at = value + offset
         for start, size, name in self.named.get(index, []):
             if not name.startswith(".L") and start <= at < start + max(size, 1):
@@ -1014,35 +1069,52 @@ class ObjectFile:
         return None
 
 
-_OBJECTS: dict[str, ObjectFile] = {}
+_OBJECTS: dict[pathlib.Path, tuple[tuple[int, ...], ObjectFile]] = {}
 _HOST_FILES: dict[str, bytes] = {}
 
 
 def object_file(path: pathlib.Path) -> ObjectFile:
     """Return an object file's sections, their flags, its labels (local ones
     such as .LC5 included) and its relocations by section and offset. Each
-    file is read once."""
-    key = str(path)
-    if key in _OBJECTS:
-        return _OBJECTS[key]
-    data = elf_file.read(path)
+    unchanged file is read once, even when many functions refer to it."""
+    with path.open("rb") as stream:
+        def identity() -> tuple[int, ...]:
+            stat = os.fstat(stream.fileno())
+            return stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns
+        stamp = identity()
+        if (cached := _OBJECTS.get(path)) is not None and cached[0] == stamp:
+            return cached[1]
+        data = stream.read()
+        if identity() != stamp:
+            raise elf_file.MappingChanged(f"{path} changed while its object code was being read")
     sections = elf_file.sections(data)
-    labels = {section.name: (section.index, 0) for section in sections if section.name}
+    labels: dict[str, tuple[int, int] | None] = {}
+
+    def record(name: str, position: tuple[int, int]) -> None:
+        if labels.setdefault(name, position) != position:
+            labels[name] = None
+
+    for section in sections:
+        if section.name:
+            record(section.name, (section.index, 0))
     named: dict[int, list[tuple[int, int, str]]] = {}
     for symbol in elf_file.symbols(data):
-        labels.setdefault(symbol.name, (symbol.section, symbol.value))
         if symbol.name:
+            record(symbol.name, (symbol.section, symbol.value))
             named.setdefault(symbol.section, []).append((symbol.value, symbol.size, symbol.name))
-    relocations: dict[int, dict[int, tuple[str, str, int]]] = {}
+    relocations: dict[int, dict[int, tuple[str, str | int, int]]] = {}
     for relocation in elf_file.relocations(data):
-        if relocation.symbol_name:
-            relocations.setdefault(relocation.applies_to, {})[relocation.offset] = (
-                relocation.type_name, relocation.symbol_name, relocation.addend)
-    _OBJECTS[key] = ObjectFile(data, sections, labels, relocations, named)
-    return _OBJECTS[key]
+        symbol = relocation.symbol
+        if symbol is not None:
+            label = symbol.section if symbol.kind == "SECTION" else symbol.name
+            addend = relocation.addend + (symbol.value if symbol.kind == "SECTION" else 0)
+            relocations.setdefault(relocation.applies_to, {})[relocation.offset] = relocation.type_name, label, addend
+    result = ObjectFile(data, sections, labels, relocations, named)
+    _OBJECTS[path] = stamp, result
+    return result
 
 
-def object_constant(obj: ObjectFile, label: str, offset: int) -> tuple[str, Any] | None:
+def object_constant(obj: ObjectFile, label: str | int, offset: int) -> tuple[str, Any] | None:
     """Return the target of a reference to label+offset in an object:
     ("table", [(section, offset) reached by each entry]) for a jump table,
     whose entries are relocations relative to the table against code;
@@ -1053,23 +1125,24 @@ def object_constant(obj: ObjectFile, label: str, offset: int) -> tuple[str, Any]
     section, the relocated fields) for other data, with each relocated field
     zeroed in the bytes. Return None when the label does not belong to the
     object."""
-    if label not in obj.labels:
+    location = obj.position(label)
+    if location is None:
         return None
-    index, value = obj.labels[label]
+    index, value = location
     section = obj.sections[index]
     at = value + offset
     relocated = obj.relocations.get(index, {})
-    if relocated.get(at, ("",))[0] == "R_X86_64_PC32" and relocated[at][1].startswith(".text"):
+    if relocated.get(at, ("",))[0] == "R_X86_64_PC32" and obj.spelling(relocated[at][1]).startswith(".text"):
         entries = []
         position = at
-        while relocated.get(position, ("",))[0] == "R_X86_64_PC32" and relocated[position][1].startswith(".text"):
+        while relocated.get(position, ("",))[0] == "R_X86_64_PC32" and obj.spelling(relocated[position][1]).startswith(".text"):
             _kind, target, addend = relocated[position]
             # An entry holds target - table, so the relocation's addend is the
             # target's offset plus the entry's distance from the table's start.
             entries.append((target, addend - (position - at)))
             position += 4
         return ("table", entries)
-    if section.type == 8:   # SHT_NOBITS: zero-filled, without bytes in the file
+    if section.type == elf_file.SHT_NOBITS:
         return ("bytes", b"")
     start = section.offset + at
     end = section.offset + section.size
@@ -1089,12 +1162,7 @@ def object_constant(obj: ObjectFile, label: str, offset: int) -> tuple[str, Any]
     following = [first for first, _size, name in obj.named.get(index, []) if first > at and not name.startswith(".L")]
     stop = section.offset + min(following) if following else end
     raw = bytearray(obj.data[start:stop])
-    fields = []
-    for position, (kind, target, addend) in sorted(relocated.items()):
-        if at <= position < at + len(raw):
-            width = 8 if kind in ("R_X86_64_64", "R_X86_64_PC64") else 4
-            raw[position - at:position - at + width] = bytes(width)
-            fields.append((position - at, width, kind, target, addend))
+    fields = obj.masked_fields(index, at, raw)
     return ("data", bytes(raw), fields)
 
 
@@ -1116,7 +1184,7 @@ def host_relocations(image: HostImage) -> dict[int, tuple[str, Any]]:
 
 
 def same_data(image: HostImage, obj: ObjectFile, at: int, raw: bytes,
-              fields: list[tuple[int, int, str, str, int]]) -> bool:
+              fields: list[tuple[int, int, str, str | int, int]]) -> bool:
     """Return whether the host's file contains, at the link-time address `at`,
     the same data as the object: the same bytes outside the relocated fields,
     and each field relocated to the same place (the object's target, a named
@@ -1136,7 +1204,7 @@ def same_data(image: HostImage, obj: ObjectFile, at: int, raw: bytes,
         found = relocations.get(at + offset)
         if found is None:
             return False
-        named = (target, addend) if not target.startswith(".") else obj.named_at(target, addend)
+        named = (target, addend) if isinstance(target, str) and not target.startswith(".") else obj.named_at(target, addend)
         if found[0] == "symbol":
             if named is None or found[1] != named[0] or named[1] != 0:
                 return False
@@ -1152,9 +1220,9 @@ def same_data(image: HostImage, obj: ObjectFile, at: int, raw: bytes,
     return True
 
 
-def _string_width(obj: ObjectFile, label: tuple[str, int]) -> int:
+def _string_width(obj: ObjectFile, label: tuple[str | int, int]) -> int:
     """Return the character width of the strings in a label's section."""
-    index = obj.labels.get(label[0], (None, 0))[0]
+    index = (obj.position(label[0]) or (None, 0))[0]
     return max(obj.sections[index].entry_size, 1) if index is not None else 1
 
 
@@ -1221,7 +1289,7 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
     as a local branch is. Without object_path, such a reference is not
     compared."""
     obj = object_file(object_path) if object_path is not None else None
-    mine = _listing(image, object_text, obj)
+    mine = _listing(image, object_text, obj, what)
     host = _listing(image, host_text)
     ours, theirs, pointed = mine.instructions, host.instructions, host.pointed
     if not ours:
@@ -1264,11 +1332,11 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
             if raw is None:
                 return False
             target = at + int.from_bytes(raw, "little", signed=True)
-            if section == what:
+            if obj.spelling(section) == what:
                 if mine.index_at.get(offset) is None or host.index_at.get(target) != mine.index_at.get(offset):
                     return False
             else:
-                name = _relocated(image, section)
+                name = _relocated(image, obj.spelling(section))
                 if name is None or target not in {s.address + offset for s in image.lookup(name)}:
                     return False
         return True
@@ -1314,7 +1382,8 @@ def compare_objects(image: HostImage, base_text: str, tree_text: str, base_objec
     the same contents: a string or a number the same bytes, and a jump table
     entries that reach the same instructions."""
     base_file, tree_file = object_file(base_object), object_file(tree_object)
-    base, tree = _listing(image, base_text, base_file), _listing(image, tree_text, tree_file)
+    base = _listing(image, base_text, base_file, base_section)
+    tree = _listing(image, tree_text, tree_file, tree_section)
     if base.instructions != tree.instructions:
         for index, (a, b) in enumerate(zip(base.instructions, tree.instructions)):
             if a != b:
@@ -1334,17 +1403,20 @@ def compare_objects(image: HostImage, base_text: str, tree_text: str, base_objec
         if left is None or right is None or left[0] != right[0]:
             return f"instruction {index} refers to {a} in the base and {b} in the tree"
         if left[0] == "table":
-            reach_a = [base.index_at.get(o) if s == base_section else (s, o) for s, o in left[1]]
-            reach_b = [tree.index_at.get(o) if s == tree_section else (s, o) for s, o in right[1]]
+            def table_targets(obj: ObjectFile, listing: Listing, section: str, entries: list) -> list:
+                return [listing.index_at.get(o) if obj.spelling(s) == section else
+                        (obj.section_key(s) if isinstance(s, int) else s, o) for s, o in entries]
+            reach_a = table_targets(base_file, base, base_section, left[1])
+            reach_b = table_targets(tree_file, tree, tree_section, right[1])
             if reach_a != reach_b:
                 return f"the jump table at instruction {index} reaches other instructions in the tree"
         elif left[0] == "data":
             def reached(obj: ObjectFile, fields: list) -> list:
                 result = []
                 for offset, width, kind, target, addend in fields:
-                    named = (target, addend) if not target.startswith(".") else obj.named_at(target, addend)
+                    named = (target, addend) if isinstance(target, str) and not target.startswith(".") else obj.named_at(target, addend)
                     result.append((offset, width, kind, named if named is not None
-                                   else repr(object_constant(obj, target, addend))))
+                                   else obj.constant_key(target, addend)))
                 return result
             if left[1] != right[1] or reached(base_file, left[2]) != reached(tree_file, right[2]):
                 return f"the data instruction {index} refers to differs between the base and the tree"
