@@ -466,13 +466,13 @@ def move_to_background(pid: int | None = None) -> dict[str, Any]:
     pid = os.getpid() if pid is None else pid
     before = cgroup(pid)
     owner = _scope_owners.get(unit_of(before))
-    if owner is not None and owner == _start_time(pid):
+    if owner is not None and owner == process_start_time(pid):
         moved: dict[str, Any] = {"moved": False}
     else:
         moved = move_into_scope([pid], role="test", slice_=BACKGROUND_SLICE, weight=BACKGROUND_SCOPE_CPU_WEIGHT)
         if moved["moved"]:
             moved["from"] = before
-            _scope_owners[moved["unit"]] = _start_time(pid)
+            _scope_owners[moved["unit"]] = process_start_time(pid)
             end_with(pid, moved["unit"])
     set_cpus(pid, background_cpus())
     return {**placement(pid), **moved}
@@ -487,7 +487,7 @@ _scope_owners: dict[str | None, str | None] = {}
 END_GRACE_SECONDS = .5
 
 
-def _start_time(pid: int) -> str | None:
+def process_start_time(pid: int) -> str | None:
     """Return a process's start time in clock ticks after boot
     (/proc/<pid>/stat, field 22). The start time tells the process apart from
     a later process with the same PID."""
@@ -504,7 +504,7 @@ def end_with(pid: int, unit: str) -> None:
     session of its own and is not a child of the process, so it keeps running
     however the process ends."""
     subprocess.run(["setsid", "--fork", sys.executable, str(Path(__file__).resolve()), "end-with",
-                    str(pid), str(_start_time(pid)), unit],
+                    str(pid), str(process_start_time(pid)), unit],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
@@ -518,10 +518,10 @@ def _end_scope_with(pid: int, start: str, unit: str) -> None:
         handle = os.pidfd_open(pid)
     except OSError:
         handle = None
-    if handle is not None and _start_time(pid) == start:
+    if handle is not None and process_start_time(pid) == start:
         select.select([handle], [], [])
     else:
-        while _start_time(pid) == start:
+        while process_start_time(pid) == start:
             time.sleep(.1)
     folder = Path("/sys/fs/cgroup", str(path).lstrip("/"))
 

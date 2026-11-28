@@ -296,14 +296,11 @@ def test_host_root() -> Path:
 
 def process_name(pid: int) -> str | None:
     """Return the name of a running process's copy folder: its PID and its
-    start time in clock ticks after boot (/proc/<pid>/stat, field 22), so a
-    later process with the same PID gets a different name. Return None when
-    the PID does not belong to a running process."""
-    try:
-        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    except (OSError, IndexError):
-        return None
-    return f"{pid}-{fields[19]}"
+    start time (cpu_weight.process_start_time), so a later process with the
+    same PID gets a different name. Return None when the PID does not belong
+    to a running process."""
+    start = cpu_weight.process_start_time(pid)
+    return None if start is None else f"{pid}-{start}"
 
 
 def _mapped(folders: list[Path]) -> set[Path]:
