@@ -124,7 +124,7 @@ quiescence policy that cannot account for every thread refuses the write.
 | compile a source file and run it in one step | `agentctl.py snippet SOURCE` | [Project-aware on-demand compilation](#project-aware-on-demand-compilation) |
 | load an edited snippet into the running process without restarting it | `agentctl.py reload` | [Editing a loaded snippet without restarting](#editing-a-loaded-snippet-without-restarting) |
 | change the behavior of an existing function | a patch module | [Replacing a function](#replacing-a-function) |
-| do that from inside a snippet | `patch_bind` on the host ABI | [What a snippet does](#what-a-snippet-does) |
+| do that from inside a snippet | `patch_bind` on the host ABI | [Binding a replacement from a snippet](#binding-a-replacement-from-a-snippet) |
 | read or write arbitrary process memory | `--unsafe-agent` | [Unsafe memory and symbols](#unsafe-memory-and-symbols) |
 
 ## Assumptions and limits
@@ -249,8 +249,8 @@ them against its own binary, and among them are:
 
 For each configuration, the build oracle then derives a fresh `-O3`
 shared-object command from that build's `compile_commands.json`, compiles
-`patches/wobble_patch.cpp` with it, and puts the result through the same
-redirect and rollback.
+`patches/wobble_patch.cpp` with it, and runs the same redirect and rollback
+test on the result.
 
 Every run calls the optimized built-in function, installs an x86-64 entry
 redirect, checks the replacement behavior, rolls back by storing the
@@ -695,7 +695,8 @@ is already installed and does not install another. Either id works as
 ### Tuning the jack's spring
 
 The jack's head is a mass on a spring, pulled toward a target that rises from 0
-to 1 as the open side turns toward the camera and falls back as it turns away:
+to 1 as the open side turns toward the camera and decreases again as it turns
+away:
 
 ```text
 x'' = k (r - x) - c x'
@@ -2249,7 +2250,7 @@ target, `single-thread` checks that claim by counting threads, and `refusing`
 refuses when some threads cannot be accounted for, because a thread that
 executes code while several of its bytes change can crash.
 
-### What a snippet does
+### Binding a replacement from a snippet
 
 A snippet can ask the host, through `patch_bind`, to replace any host
 function; the step function is one example:
