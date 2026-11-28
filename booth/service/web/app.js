@@ -306,7 +306,8 @@
       row.append(textNode('span', 'queue-position', String(index + 1).padStart(2, '0')));
       const info = textNode('div', 'track-info', '');
       info.append(textNode('span', 'track-title', track.title || 'Tražimo tvoju pjesmu…'));
-      // The artist, then whom the song is for in the accent colour.
+      // Show the artist and then, in the accent colour, "za" with the name of
+      // the guest who requested the song.
       if (track.artist || track.requestedBy) {
         const description = textNode('div', 'track-artist', track.artist || '');
         if (track.requestedBy) description.append(textNode('span', 'track-requester', 'za ' + track.requestedBy));
@@ -371,9 +372,10 @@
     elements['book-source'].hidden = !sourceUrl;
     if (sourceUrl) elements['book-source'].href = sourceUrl;
   }
-  // How long a field may be is the service's: it publishes what it takes from
-  // a guest in its state (limits.guestInput, from booth/service/limits.py),
-  // and each field's length follows that.
+  // The service decides how long each field may be. It publishes the bounds
+  // on guest input in its state (limits.guestInput, from
+  // booth/service/limits.py), and applyGuestInput sets each field's maxLength
+  // from them.
   const boundedFields = [['search', 'query'], ['dedication', 'dedication'],
     ['request-name', 'name'], ['chat-name', 'name']];
   function applyGuestInput(bounds) {
@@ -462,7 +464,8 @@
     elements['chat-new'].hidden = true;
     elements['chat-unread'].hidden = true;
   }
-  // The read receipt, then the DJ's work on the message in its state's colour.
+  // Show the read receipt, then the state of the DJ's work on the message in
+  // the colour of that state.
   function paintDelivery(entry) {
     const work = entry.message.work;
     const labels = { active: 'DJ radi na ovome', waiting: 'Na čekanju', blocked: 'Rad je blokiran',
@@ -496,8 +499,8 @@
       const testing = message.isTest || message.role === 'test';
       const bubble = textNode('article', 'chat-bubble ' + (assistant ? 'chat-dj' : 'chat-guest'), '');
       const meta = textNode('div', 'chat-meta', '');
-      // A test message keeps its sender's name, says "proba" after it, and
-      // has a dashed outline.
+      // A test message shows its sender's name followed by "proba", and its
+      // bubble has a dashed outline.
       const sender = textNode('strong', '', assistant ? (message.name || 'Tvoj DJ') : (message.name || 'Gost'));
       if (testing) { sender.append(textNode('span', 'chat-test', 'proba')); bubble.classList.add('chat-trial'); }
       meta.append(sender);
@@ -531,8 +534,9 @@
         if (entry) { entry.message.work = work; paintDelivery(entry); }
       }
     }
-    // Availability comes from an explicit agent lease. Watcher and work records
-    // keep their own lifetimes and cannot renew it.
+    // The page shows the DJ as available only while an agent's presence lease
+    // (dj.llm) is valid. The watcher and the work records have lifetimes of
+    // their own and do not extend that lease.
     presenceConnection = 'connected';
     presenceAvailable = false;
     const lease = dj?.llm;
@@ -546,8 +550,9 @@
         && Number.isFinite(lease.remainingMs) && lease.remainingMs > 0
         && lease.remainingMs <= lease.expiresAt - lease.lastSeen) {
       let deadline = monotonic + Math.min(lease.remainingMs, lease.expiresAt - wall);
-      // Re-reading a lease with the same wall deadline must not extend its
-      // monotonic deadline, including when another active session leaves.
+      // Reading a lease again with the same wall-clock deadline must not
+      // extend its monotonic deadline, also when another active session
+      // leaves.
       if (presenceLease?.expiresAt === lease.expiresAt) deadline = Math.min(deadline, presenceLease.deadline);
       presenceLease = { lastSeen: lease.lastSeen, expiresAt: lease.expiresAt, deadline };
       presenceAvailable = true;

@@ -1,14 +1,16 @@
 (async () => {
-  // A page keeps the bridge it has while its version matches, so a change to
-  // this file takes effect in a running Spotify only with a new number here.
+  // A page that already has a bridge of this version keeps it, so a change to
+  // this file takes effect in a running Spotify only after bridgeVersion
+  // changes.
   const bridgeVersion = 18;
   if (window.__laricsDJ?.version === bridgeVersion) return {ready: true};
   if (!/spotify\.com$/.test(location.hostname) && !location.hostname.includes('xpui')) {
     return {ready: false, error: 'Waiting for the Spotify client.'};
   }
 
-  // Spotify provides its services through a React context registry. Read the
-  // actual provider in this running version, rather than module numbers.
+  // Spotify provides its services through a React context registry. The
+  // bridge finds the provider in the running page's React fiber tree, because
+  // module numbers differ between Spotify versions.
   let platform;
   const element = [...document.querySelectorAll('div')].find(node =>
     Object.keys(node).some(key => key.startsWith('__reactFiber$')));
@@ -44,12 +46,12 @@
   }
   const harmony = player._harmony;
   const connectDevices = resolve('ConnectDevicesAPI');
-  // The desktop client's page is xpui.app.spotify.com; only the web player
-  // (such as open.spotify.com) is a browser controller.
+  // The desktop client's page is xpui.app.spotify.com, and only the web
+  // player (such as open.spotify.com) is a browser controller.
   const browserController = /spotify\.com$/.test(location.hostname) && !location.hostname.includes('xpui');
-  // The desktop client has no Harmony controller. Its PlayerAPI drives the
-  // client's own player, so explicit transport there is targeted only while
-  // that local player is the active device.
+  // The desktop client does not have a Harmony controller, and its PlayerAPI
+  // controls the client's own player. A transport command there is sent only
+  // while that local player is the active device (localTarget).
   const desktopTransport = !browserController && !harmony;
 
   const number = (...values) => values.find(value => typeof value === 'number' && Number.isFinite(value));
@@ -57,8 +59,9 @@
     isLocal: !!(device.isLocal ?? device.local)} : null;
 
   function ensureActualState() {
-    // Harmony can claim synthetic state by transferring to its local streamer.
-    // A transport-only command must never enter that path.
+    // Harmony can show synthetic local state (_hasFakeState) after it
+    // transfers playback to its local streamer. A command that only controls
+    // playback must not act on that state, so it fails here.
     if (harmony?._hasFakeState) throw new Error('Spotify is showing synthetic local state; reconnect to the active player first.');
   }
 
@@ -111,8 +114,10 @@
       const props = fiber.memoizedProps;
       if (fiber.key === query && matches(props?.ariaLabel) && Array.isArray(props?.tracks)) tracks = props.tracks;
       if (!tracks?.length) continue;
-      // The all-songs component owns a separate query from the top search holder.
-      // Bind its committed result to this exact query and the rendered row items.
+      // The component that lists all songs runs a query of its own, separate
+      // from the top search results. Its committed result is accepted only
+      // when it belongs to this exact query and holds the same items as the
+      // rendered rows.
       let hook = fiber.memoizedState, matchingQuery = false;
       const results = [];
       for (let j = 0; hook && j < 40; ++j, hook = hook.next) {
@@ -147,8 +152,8 @@
           || orderedQueuedUids.some(id => !expectedQueuedUids.includes(id))) {
         throw new Error('The desired queue order must be an exact permutation of unique explicit occurrence UIDs.');
       }
-      // Snapshot caller inputs before the first await; a pending operation must
-      // keep the preconditions that were validated at entry.
+      // Copy the caller's arrays before the first await, so a pending
+      // operation keeps the preconditions that were validated at entry.
       expectedQueuedUids = expectedQueuedUids.slice();
       orderedQueuedUids = orderedQueuedUids.slice();
       if (resultFields.action === 'reorderQueue') {
@@ -204,8 +209,10 @@
           || !same(explicit(next).map(item => item.uid), expectedQueuedUids)) {
         throw new Error('The explicit Spotify queue changed; observe its current order before reordering it.');
       }
-      // Uniqueness belongs to explicit occurrences. Repeated context items and
-      // delimiters stay intact and are never reconstructed from status.queue.
+      // Only the explicitly queued occurrences have to be unique. The new
+      // order replaces just those items in next_items, so repeated context
+      // items and delimiters keep their places and are not rebuilt from
+      // status.queue.
       const byUid = new Map();
       for (const id of expectedQueuedUids) {
         const matches = next.filter(item => item.provider === 'queue' && item.uid === id);
@@ -249,8 +256,10 @@
         }
         return {ok: true, ...resultFields, moved: false, device: target, status};
       }
-      // Use the awaitable manager behind the UI: the public reorder wrapper
-      // drops this promise. Keep the server revision check and explicit target.
+      // Call the queue manager behind the UI directly, because the public
+      // reorder wrapper does not return the manager's promise. The call keeps
+      // the server's revision check (ignoreRevision: false) and sends the
+      // change to the active device by its ID.
       dispatched = true;
       const accepted = await manager.setInternalPlayerQueue({revision, next_items: next, previous_items: previous},
         target.id, {ignoreRevision: false});
@@ -284,12 +293,13 @@
   const operations = window.__laricsDJ?.operations || new Map();
   let searchJob = null;
   let legacySearchSequence = 0;
-  // The route the player shows now. The desktop app routes inside one page
-  // whose address stays /index.html, so its router's location is the route; a
-  // browser tab's address follows the router, and is read when the router
-  // gives no location. The router keeps the path decoded and the address keeps
-  // it encoded, so both sides are compared decoded, and a path that does not
-  // decode (a literal "%") is compared as it is.
+  // currentRoute returns the player's current route. The desktop app routes
+  // inside one page whose address stays /index.html, so the route is its
+  // router's location. In a browser tab the address follows the router, and
+  // the address is read when the router does not report a location. The
+  // router keeps the path decoded and the address keeps it encoded, so both
+  // are decoded before they are compared, and a path that fails to decode
+  // (one with a literal "%") is compared as it is.
   const currentRoute = () => {
     const routed = platform.getHistory?.()?.location?.pathname;
     return typeof routed === 'string' ? routed : location.pathname;
@@ -335,15 +345,19 @@
         : state.isPaused === true || state.isBuffering === true;
       const validAnchor = !!item && positionAnchor !== undefined && positionAnchor >= 0
         && (held || (timestampAnchor !== undefined && timestampAnchor > 0 && timestampAnchor <= stamp + 1000));
-      // Preserve the existing numeric fields for callers while exposing whether
-      // they came from a real anchor; a default zero/now is never a valid clock.
+      // Callers still receive the numeric fields when an anchor is missing,
+      // with the position defaulting to 0 and the timestamp to now, and
+      // clockValid tells them whether real anchors were read. A clock built
+      // from these defaults is not valid: validAnchor requires a position
+      // anchor, and a timestamp anchor too unless playback is held.
       const position = Math.max(0, number(positionAnchor, 0));
       const sourceTimestamp = number(timestampAnchor, stamp);
       const speed = number(useRaw ? raw.playback_speed : null, normalizedClock.speed, 1);
       const elapsed = playing && sourceTimestamp > 0 ? Math.max(0, stamp - sourceTimestamp) * Math.max(0, speed) : 0;
       const progress = Math.max(0, position + elapsed);
-      // Harmony can advance its cached position and timestamp on each read.
-      // A playing clock stops being confirmed at a known end; held positions remain valid.
+      // Harmony can advance its cached position and timestamp on each read,
+      // so a playing clock counts as valid only until its progress reaches a
+      // known duration. A held position stays valid.
       const clockValid = validAnchor && (!playing || duration <= 0 || progress < duration);
       const device = typeof connectDevices?.getActiveDevice === 'function' ? await connectDevices.getActiveDevice() : null;
       return {
@@ -380,8 +394,9 @@
         searchJob = null;
         throw error;
       }
-      // No in-page wait, click or playback call is started. The client can
-      // observe the player or dispatch an explicit command before the next poll.
+      // beginSearch only changes the route and returns; it does not start a
+      // wait, a click or a playback call in the page. The client can observe
+      // the player or send an explicit command before its next poll.
       return {searchId, state: 'pending'};
     },
     pollSearch(searchId) {
@@ -413,8 +428,9 @@
       return {searchId, state: 'cancelled', cancelled};
     },
     async search(query) {
-      // Compatibility for existing callers. SpotifyClient uses the short
-      // methods above so waiting never occupies its shared transport lock.
+      // bridge.track still calls this waiting search. SpotifyClient calls
+      // beginSearch and pollSearch instead, so its shared transport lock is not
+      // held while a search waits.
       const searchId = `legacy-${Date.now()}-${++legacySearchSequence}`;
       bridge.beginSearch(query, searchId);
       try {
@@ -487,8 +503,9 @@
         const previousUids = new Set(before.queued.map(t => t.uid));
         previousUids.add(initialCurrentUid);
         try {
-          // The public wrapper drops the manager's promise and omits its device.
-          // Await the actual command and bind it to the observed playback device.
+          // The public wrapper does not return the manager's promise and does
+          // not pass a device. Await the manager's command and send it to the
+          // observed playback device.
           const accepted = await manager.addToQueue([uri], target.id);
           if (accepted === false) throw new Error('Spotify did not acknowledge the queue addition; inspect its actual queue.');
           const deadline = Date.now() + 6000;
@@ -571,16 +588,18 @@
           return playback;
         };
         const checkCurrent = () => {
-          // This synchronous final guard covers a track change while the last
-          // active-device read was awaiting its result.
+          // This last check runs synchronously, so it catches a track change
+          // that happened while the last read of the active device was waiting
+          // for its result.
           const current = desktop ? player.getState()?.item : player._queue.getInternalQueue()?.current_track;
           if (current?.uid !== expectedCurrentUid || current.uri !== uri) {
             throw new Error('The current Spotify occurrence changed before playback control could be confirmed.');
           }
         };
         checkStatus(await bridge.status(), true);
-        // Resample even for a no-op: publish the actual latest clock and pause
-        // state, while retaining the caller's exact occurrence/device guards.
+        // Read the status again even when the pause state already matches, so
+        // the result contains the latest clock and pause state. checkStatus
+        // still requires the caller's exact occurrence and device.
         const latest = await bridge.status();
         const playback = checkStatus(latest, true);
         if ((await readTarget()).id !== expectedDeviceId) throw new Error('The active Spotify device changed before playback dispatch.');
@@ -596,8 +615,9 @@
           }
         }
         dispatched = true;
-        // The desktop PlayerAPI emits its cancellable UI event and then drives
-        // its own player; only actual state below confirms the change.
+        // The desktop PlayerAPI emits its cancellable UI event and then
+        // controls its own player, so only the state read in the loop below
+        // confirms the change.
         const accepted = desktop ? await player[action]() : await harmony[action](target.id, {forceRemoteAction: true});
         if (accepted === false) throw new Error(`Spotify did not accept ${action} for the active device.`);
         const deadline = Date.now() + 8000;
@@ -667,8 +687,9 @@
         const opening = checkStatus(first, true);
         uri = opening.uri;
         if (desktop) {
-          // The desktop player's own restrictions, with the same rule as
-          // Harmony's: previous needs either seeking (a restart) or skipping back.
+          // Check the desktop player's own restrictions with the rule used for
+          // Harmony's: a skip to the previous song needs either seeking, to
+          // restart a song that has played for 3 s or more, or skipping back.
           const state = player.getState();
           const restrictions = state?.restrictions || {};
           if (state?.item?.uid !== expectedCurrentUid || state.item.uri !== uri) {
@@ -702,9 +723,10 @@
           positionMs: initial.progressMs, observedAt: latest.observedAt, clockValid: true, buffering: false};
         const dispatchedAt = Date.now();
         dispatched = true;
-        // Keep Spotify's own previous behavior: smartPreviousTrack (and the
-        // desktop skipToPrevious) either goes to the previous item or seeks this
-        // one to zero at the player's own threshold.
+        // Spotify's own behavior for a skip back applies: smartPreviousTrack
+        // (and skipToPrevious in the desktop client) either goes to the
+        // previous item or seeks the current one to zero, depending on the
+        // player's own threshold.
         const accepted = desktop ? await player[method]() : await harmony[method](target.id, {forceRemoteAction: true});
         if (accepted === false) throw new Error(`Spotify did not accept ${direction} for the active device.`);
         const deadline = Date.now() + 8000;
@@ -726,8 +748,8 @@
                 && observed.progressMs <= Math.max(0, status.observedAt - dispatchedAt) + 1000) {
               outcome = 'restarted';
             }
-            // transport names the state the outcome was confirmed against:
-            // Harmony's, or the desktop client's own player.
+            // transport identifies the state against which the outcome was
+            // confirmed: Harmony's, or that of the desktop client's own player.
             if (outcome) return {ok: true, action: 'skip', direction, changed: true, outcome,
               fromUid: expectedCurrentUid, toUid: observed.uid, device: target, before, dispatchedAt, status,
               transport: desktop ? 'desktop' : 'harmony'};
@@ -755,8 +777,9 @@
         }
         if ((await activeTarget()).id !== target.id) throw new Error('The active Spotify device changed before transport dispatch.');
         ensureActualState();
-        // The page-level wrappers emit cancellable UI actions. Dispatch through
-        // the existing Connect controller for the explicitly selected device.
+        // The page-level wrappers emit UI actions that can be cancelled, so
+        // the command goes through the Connect controller (Harmony) to the
+        // device selected by activeTarget.
         const accepted = await harmony[action](target.id, {forceRemoteAction: true});
         if (accepted === false) throw new Error(`Spotify did not accept ${action} for the active device.`);
       } else {

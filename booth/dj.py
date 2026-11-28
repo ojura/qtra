@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run qtra's reusable DJ desk from this nonexclusive collection."""
+"""Run the DJ desk (booth/service/desk.py) from the top of the booth folder."""
 from pathlib import Path
 import sys
 

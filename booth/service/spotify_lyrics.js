@@ -1,6 +1,7 @@
 (() => {
-  // Source: installed Spotify 1.2.95, modules 88971/60518/52388. Only the
-  // existing RequestBuilder and read-only current-player APIs are used here.
+  // These calls follow the code of the installed Spotify client 1.2.95 (its
+  // modules 88971, 60518 and 52388). The script uses only the client's
+  // existing RequestBuilder and its read-only APIs for the current player.
   const own = (object, key) => {
     if (!object || !['object', 'function'].includes(typeof object)) return undefined;
     const descriptor = Object.getOwnPropertyDescriptor(object, key);
@@ -44,12 +45,15 @@
     } catch {}
     return null;
   };
-  // Never resolve a registration or establish a session as a side effect.
+  // instance() only reads objects that the registry already holds, so these
+  // lookups do not resolve a registration or open a session as a side effect.
   const builder = instance('RequestBuilder'), player = instance('PlayerAPI');
   const devices = instance('ConnectDevicesAPI'), harmony = player?._harmony;
-  // The desktop client has no Harmony; its PlayerAPI state is the client's own
-  // player. The service passes desktopClient only over Spotify's own debugging
-  // connection, so the web player still needs Harmony.
+  // The desktop client does not have Harmony, and the state of its PlayerAPI
+  // is that of the client's own player. The service sets desktopClient only
+  // when it reaches the desktop client through that client's own debugging
+  // connection (the native mode), so in the web player the script still
+  // requires Harmony.
   const options = typeof laricsLyricsOptions === 'object' && laricsLyricsOptions ? laricsLyricsOptions : {};
   const desktop = options.desktopClient === true && !harmony && typeof player?.getState === 'function';
   if (typeof builder?.build !== 'function' || (!desktop && typeof harmony?.getCurrentState !== 'function')
@@ -60,9 +64,11 @@
   window.__laricsLyrics?.dispose?.();
   const jobs = new Map(), pending = new Set();
   const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(value);
-  // A target is an occurrence, {uid, uri, deviceId}, the song playing on
-  // that device, checked before and after the read; or a recording, {uri},
-  // a track read before it plays, whose answer names only the recording.
+  // A target is either an occurrence or a recording. An occurrence,
+  // {uid, uri, deviceId}, is the song playing on that device, and the script
+  // checks before and after the read that it still plays there. A recording,
+  // {uri}, is a track read before it plays, and the answer identifies only
+  // the recording.
   const validUri = value => typeof value === 'string' && /^spotify:track:[A-Za-z0-9]{22}$/.test(value);
   const validOccurrence = value => value && Object.keys(value).length === 3
     && typeof value.uid === 'string' && !!value.uid.trim() && value.uid.length <= 512
