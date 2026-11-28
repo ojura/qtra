@@ -802,7 +802,7 @@ Origin: Laptop; 17/11/2026, 03:36:50 Europe/Zagreb; event 279; requestId `31534b
 
 > piše da su gore brkovi!!
 
-Outcome: The failed performance was out of sync, showed the wrong application and mishandled performer order. Antonio was first. Repeated announcements did not produce a successful turn;141 cancelled the attempt. See [decision](#karaoke-and-spoken-dedications).
+Outcome: The failed performance was out of sync, showed the wrong application and called the performers in the wrong order; Antonio's turn was first. Repeated announcements did not produce a successful turn, and chat 141 cancelled the attempt. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 122
 
@@ -810,7 +810,7 @@ Origin: Laptop; 17/11/2026, 03:37:07 Europe/Zagreb; event 280; requestId `06d2e6
 
 > i polij se pepelom za potpuno promašeno izvršenje ovog proziva
 
-Outcome: The failed performance was out of sync, showed the wrong application and mishandled performer order. Antonio was first. Repeated announcements did not produce a successful turn;141 cancelled the attempt. See [decision](#karaoke-and-spoken-dedications).
+Outcome: The failed performance was out of sync, showed the wrong application and called the performers in the wrong order; Antonio's turn was first. Repeated announcements did not produce a successful turn, and chat 141 cancelled the attempt. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 123
 
@@ -818,7 +818,7 @@ Origin: Laptop; 17/11/2026, 03:37:15 Europe/Zagreb; event 281; requestId `a38cc8
 
 > pa prozovi arijana ponovno
 
-Outcome: Cancelled by 141 after unsuccessful live karaoke/dedication delivery. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Chat 141 cancelled this request after the live karaoke and dedication attempts had failed. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 124
 
@@ -826,7 +826,7 @@ Origin: Laptop; 17/11/2026, 03:37:21 Europe/Zagreb; event 282; requestId `4f322f
 
 > uostalom, prvo je bio antonio na redu!!!
 
-Outcome: The failed performance was out of sync, showed the wrong application and mishandled performer order. Antonio was first. Repeated announcements did not produce a successful turn;141 cancelled the attempt. See [decision](#karaoke-and-spoken-dedications).
+Outcome: The failed performance was out of sync, showed the wrong application and called the performers in the wrong order; Antonio's turn was first. Repeated announcements did not produce a successful turn, and chat 141 cancelled the attempt. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 127
 
@@ -834,7 +834,7 @@ Origin: Laptop; 17/11/2026, 03:41:41 Europe/Zagreb; event 286; requestId `74ef4b
 
 > ubuduće: tijesna koordinacija što spotify pušta prije nego išta brljaš po njemu
 
-Outcome: Fresh active-device and occurrence observations are required before writes. Verified pause/resume state is applied immediately; a skip acknowledgement alone is insufficient. See [decision](#spotify-observation-and-transport).
+Outcome: Before any write, the service needs a fresh observation of the active device and of the occurrence. A verified pause or resume state is applied immediately, and the acknowledgement of a skip does not confirm the skip on its own. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 128
 
@@ -842,7 +842,7 @@ Origin: Laptop; 17/11/2026, 03:42:19 Europe/Zagreb; event 287; requestId `1999b4
 
 > + tab za promijeniti iz tebe u full screen spotify i nazad
 
-Outcome: Tab switching between qtra and standalone Spotify was deployed and verified in both directions.202 separately reports missing F11 behaviour in Spotify. See [decision](#native-interface).
+Outcome: Switching between qtra and standalone Spotify with Tab was deployed and verified in both directions. Chat 202 separately reports that F11 did not work in Spotify. See [Native interface](#native-interface).
 
 ### Chat 130
 
@@ -850,7 +850,7 @@ Origin: Laptop; 17/11/2026, 03:44:30 Europe/Zagreb; event 290; requestId `1f1896
 
 > netko pušta preko youtubea u pozadini. apsolutna zabrana, osim eksplicitno koordinirano
 
-Outcome: Spotify is primary. Uncoordinated background YouTube is forbidden.172 allows genuinely exceptional, explicitly coordinated provider use and says tonight did not justify it. See [decision](#spotify-observation-and-transport).
+Outcome: Spotify is the primary player, and YouTube playing in the background without coordination is forbidden. Chat 172 allows another provider in a genuinely exceptional case with explicit coordination, and it says that the party night did not offer such a case. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 131
 
@@ -858,7 +858,7 @@ Origin: Laptop; 17/11/2026, 03:44:37 Europe/Zagreb; event 291; requestId `bf5f0b
 
 > spotify je glavni
 
-Outcome: Spotify is primary. Uncoordinated background YouTube is forbidden.172 allows genuinely exceptional, explicitly coordinated provider use and says tonight did not justify it. See [decision](#spotify-observation-and-transport).
+Outcome: Spotify is the primary player, and YouTube playing in the background without coordination is forbidden. Chat 172 allows another provider in a genuinely exceptional case with explicit coordination, and it says that the party night did not offer such a case. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 133
 
@@ -866,7 +866,7 @@ Origin: Laptop; 17/11/2026, 03:46:57 Europe/Zagreb; event 294; requestId `86fa38
 
 > + okrenuli smo na vatrogasce, prati ritam
 
-Outcome: These requests required an active, energetic front and later a Dino-rich block without interrupting the current song. Guarded occurrence moves were implemented, but170 records that musical continuity and speed still fell short. See [decision](#music-and-audience-signals).
+Outcome: Chats 133, 134, 139, 149 and 155 asked for an active, energetic front of the queue and later for a block rich in Dino songs, without interrupting the current song. Guarded moves of queue occurrences were implemented, but chat 170 records that the musical continuity and the speed of the DJ's response still fell short. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 134
 
@@ -874,7 +874,7 @@ Origin: Laptop; 17/11/2026, 03:47:06 Europe/Zagreb; event 295; requestId `83f1ac
 
 > jel ti ništa ne queuaš? ti si dj, da podsjetim
 
-Outcome: These requests required an active, energetic front and later a Dino-rich block without interrupting the current song. Guarded occurrence moves were implemented, but170 records that musical continuity and speed still fell short. See [decision](#music-and-audience-signals).
+Outcome: Chats 133, 134, 139, 149 and 155 asked for an active, energetic front of the queue and later for a block rich in Dino songs, without interrupting the current song. Guarded moves of queue occurrences were implemented, but chat 170 records that the musical continuity and the speed of the DJ's response still fell short. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 135
 
@@ -882,7 +882,7 @@ Origin: Laptop; 17/11/2026, 03:47:59 Europe/Zagreb; event 296; requestId `5269e6
 
 > ti manipuliraš queuom, ne prekidaš pjesme s youtubeom na random
 
-Outcome: Spotify is primary. Uncoordinated background YouTube is forbidden.172 allows genuinely exceptional, explicitly coordinated provider use and says tonight did not justify it. See [decision](#spotify-observation-and-transport).
+Outcome: Spotify is the primary player, and YouTube playing in the background without coordination is forbidden. Chat 172 allows another provider in a genuinely exceptional case with explicit coordination, and it says that the party night did not offer such a case. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 139
 
@@ -890,7 +890,7 @@ Origin: Laptop; 17/11/2026, 03:55:25 Europe/Zagreb; event 305; requestId `b32338
 
 > periodički gledaj queue, uberi atmosferu
 
-Outcome: These requests required an active, energetic front and later a Dino-rich block without interrupting the current song. Guarded occurrence moves were implemented, but170 records that musical continuity and speed still fell short. See [decision](#music-and-audience-signals).
+Outcome: Chats 133, 134, 139, 149 and 155 asked for an active, energetic front of the queue and later for a block rich in Dino songs, without interrupting the current song. Guarded moves of queue occurrences were implemented, but chat 170 records that the musical continuity and the speed of the DJ's response still fell short. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 141
 
@@ -898,7 +898,7 @@ Origin: Laptop; 17/11/2026, 04:02:30 Europe/Zagreb; event 310; requestId `f796db
 
 > s ovim botchanim izvršenjima si failao, tako da ih nemoj ponovno pokušavati. održavaj atmosferu queanjem
 
-Outcome: Completed: further attempts at those cancelled live turns stopped, speech remained disabled, and the task returned to the requested queue curation. See [decision](#karaoke-and-spoken-dedications).
+Outcome: Completed. The DJ stopped further attempts at the cancelled live turns, speech remained disabled, and the work returned to the requested queue curation. See [Karaoke and spoken dedications](#karaoke-and-spoken-dedications).
 
 ### Chat 145
 
@@ -906,7 +906,7 @@ Origin: Laptop; 17/11/2026, 04:22:42 Europe/Zagreb; event 331; requestId `bba175
 
 > večeras naša fešta: isfurano
 
-Outcome: Rejected Večeras je naša fešta as overplayed. Record the session exclusion and avoid repeats through alternate versions. See [decision](#music-and-audience-signals).
+Outcome: The sender rejected Večeras je naša fešta as overplayed. Record the song as excluded for this session, and do not repeat it in an alternate version. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 147
 
@@ -914,7 +914,7 @@ Origin: Laptop; 17/11/2026, 04:23:53 Europe/Zagreb; event 333; requestId `5b3d2a
 
 > napravi monitor koji triggera čim bude promjena u queueu, jer će se njime manipulirati mimo tebe
 
-Outcome: Ordered queue occurrence changes now emit queue_changed events through the existing long poll, including manual edits. No additional watcher is required. See [decision](#listener-and-queue-events).
+Outcome: Every observed change in the queue's occurrences or in their order, a manual edit included, emits a queue_changed event through the existing long poll. An additional watcher is therefore not needed. See [Listener and queue events](#listener-and-queue-events).
 
 ### Chat 149
 
@@ -922,7 +922,7 @@ Origin: Laptop; 17/11/2026, 04:25:40 Europe/Zagreb; event 338; requestId `2dd470
 
 > prati emocionalne ebbove i flowove. sad ide dreletronic, tako da idemo držati front queuea u takvom štihu prije ovih mirnijih koje su queane poslije
 
-Outcome: These requests required an active, energetic front and later a Dino-rich block without interrupting the current song. Guarded occurrence moves were implemented, but170 records that musical continuity and speed still fell short. See [decision](#music-and-audience-signals).
+Outcome: Chats 133, 134, 139, 149 and 155 asked for an active, energetic front of the queue and later for a block rich in Dino songs, without interrupting the current song. Guarded moves of queue occurrences were implemented, but chat 170 records that the musical continuity and the speed of the DJ's response still fell short. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 151
 
@@ -932,7 +932,7 @@ Origin: Laptop; 17/11/2026, 04:26:41 Europe/Zagreb; event 341; requestId `fbccd7
 >
 > istovremeno, tim za vizuale treba svakih 10 minuta šaltati slike i imati nešto svježe
 
-Outcome: The permanent Tab hint and persisted10-minute act cadence were deployed.153 superseded the photo component; larger per-song motifs followed159/166. See [decision](#visuals-and-photographs).
+Outcome: A Tab hint that stays visible and a 10-minute act cadence that persists across module replacement were deployed. Chat 153 replaced the photo part of this request, and larger motifs for each song followed chats 159 and 166. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 153
 
@@ -940,7 +940,7 @@ Origin: Laptop; 17/11/2026, 04:32:15 Europe/Zagreb; event 344; requestId `712fe0
 
 > sad makni vizuale slika, dosta je. vrijeme je za dinu, party, i increasingly zabavnija sranja svakih 10 min
 
-Outcome: Photos were disabled in both automatic and manual paths, with bookMoment cleared. Procedural disco, streamers, conga and stadium acts replaced them. See [decision](#visuals-and-photographs).
+Outcome: Photos were disabled on both the automatic and the manual path, and bookMoment was cleared. Procedural disco, streamers, conga and stadium acts replaced them. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 155
 
@@ -948,7 +948,7 @@ Origin: Laptop; 17/11/2026, 04:34:07 Europe/Zagreb; event 347; requestId `74f7da
 
 > to znači da držiš front queua bogat dinom. ništa ne prekidaš
 
-Outcome: These requests required an active, energetic front and later a Dino-rich block without interrupting the current song. Guarded occurrence moves were implemented, but170 records that musical continuity and speed still fell short. See [decision](#music-and-audience-signals).
+Outcome: Chats 133, 134, 139, 149 and 155 asked for an active, energetic front of the queue and later for a block rich in Dino songs, without interrupting the current song. Guarded moves of queue occurrences were implemented, but chat 170 records that the musical continuity and the speed of the DJ's response still fell short. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 159
 
@@ -956,7 +956,7 @@ Origin: Laptop; 17/11/2026, 05:15:03 Europe/Zagreb; event 387; requestId `229f52
 
 > uz svaku pjesmu vizual. sad ide vuco volim piti, pa su roboti trebali imati boce. inače fora ideja za kolo. šibaj dalje,
 
-Outcome: Dance module 14 added large song-related props and larger robots for distance viewing. Live visible paint counters and an actual song-theme change were observed; stadium is one reusable act. See [decision](#visuals-and-photographs).
+Outcome: Dance module 14 added large props related to each song and made the robots larger, so that both can be seen from a distance. In the live host, the counters of visible paints advanced, and an actual change of the song theme was observed. The stadium act is one of the reusable acts from this work. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 160
 
@@ -964,7 +964,7 @@ Origin: Laptop; 17/11/2026, 05:15:21 Europe/Zagreb; event 388; requestId `95c9b1
 
 > prilagodi vizuale da budu vidljivi iz daljeg na 15"
 
-Outcome: Dance module 14 added large song-related props and larger robots for distance viewing. Live visible paint counters and an actual song-theme change were observed; stadium is one reusable act. See [decision](#visuals-and-photographs).
+Outcome: Dance module 14 added large props related to each song and made the robots larger, so that both can be seen from a distance. In the live host, the counters of visible paints advanced, and an actual change of the song theme was observed. The stadium act is one of the reusable acts from this work. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 161
 
@@ -972,7 +972,7 @@ Origin: Laptop; 17/11/2026, 05:18:24 Europe/Zagreb; event 400; requestId `495ece
 
 > ovako, ne idemo dalje od ovog u cajke što je. tvrdo pravilo.
 
-Outcome: Set a hard boundary against going further into cajke. This session rule overrides adjacent seed directions; it is not imposed as a permanent rule for unrelated future parties. See [decision](#music-and-audience-signals).
+Outcome: The sender set a hard rule against going further into cajke. The rule holds for this session and overrides the neighbouring directions in the seed, but it does not apply to unrelated future parties. See [Music and audience signals](#music-and-audience-signals).
 
 ### Chat 165
 
@@ -980,7 +980,7 @@ Origin: Laptop; 17/11/2026, 05:42:50 Europe/Zagreb; event 431; requestId `e62256
 
 > pa gdje su ovima čaše
 
-Outcome: Dance module 14 added large song-related props and larger robots for distance viewing. Live visible paint counters and an actual song-theme change were observed; stadium is one reusable act. See [decision](#visuals-and-photographs).
+Outcome: Dance module 14 added large props related to each song and made the robots larger, so that both can be seen from a distance. In the live host, the counters of visible paints advanced, and an actual change of the song theme was observed. The stadium act is one of the reusable acts from this work. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 166
 
@@ -988,7 +988,7 @@ Origin: Laptop; 17/11/2026, 05:43:06 Europe/Zagreb; event 432; requestId `0e1343
 
 > i bio je vizual po pjesmi
 
-Outcome: Dance module 14 added large song-related props and larger robots for distance viewing. Live visible paint counters and an actual song-theme change were observed; stadium is one reusable act. See [decision](#visuals-and-photographs).
+Outcome: Dance module 14 added large props related to each song and made the robots larger, so that both can be seen from a distance. In the live host, the counters of visible paints advanced, and an actual change of the song theme was observed. The stadium act is one of the reusable acts from this work. See [Visuals and photographs](#visuals-and-photographs).
 
 ### Chat 170
 
@@ -1008,7 +1008,7 @@ Origin: Laptop; 17/11/2026, 05:54:41 Europe/Zagreb; event 448; requestId `232cf0
 >
 > sve to si išao reasonati iz nule i zato je dugo trajalo. sad kad je masu toga uspostavljeno, to treba sistematično složiti i omogućiti da se ide brže, više, jače idući put
 
-Outcome: Completed: the reusable operator tools, audience-led procedures, nonexclusive seed and implementation references are integrated and pushed in the main repository. See [decision](#post-party-consolidation).
+Outcome: Completed. The reusable operator tools, the procedures that follow the audience's signals, the nonexclusive seed and the implementation references are integrated into the main repository and pushed. See [Post-party consolidation](#post-party-consolidation).
 
 ### Chat 171
 
@@ -1016,7 +1016,7 @@ Origin: Laptop; 17/11/2026, 05:57:54 Europe/Zagreb; event 449; requestId `766b8c
 
 > uspostavi unutar qtrae virtualni dj direktorij koji će biti NEEKSKLUZIVNI (seed) zbir dokumentacije, pluginova, razrađenog materijala, uhodanih bitnih postupaka (mijenjanje play queua, iznimno ako baš treba preskakanje/zaustavljanje); proza treba istaknuti važnost praćenja signala publike
 
-Outcome: Completed: the reusable operator tools, audience-led procedures, nonexclusive seed and implementation references are integrated and pushed in the main repository. See [decision](#post-party-consolidation).
+Outcome: Completed. The reusable operator tools, the procedures that follow the audience's signals, the nonexclusive seed and the implementation references are integrated into the main repository and pushed. See [Post-party consolidation](#post-party-consolidation).
 
 ### Chat 172
 
@@ -1024,7 +1024,7 @@ Origin: Laptop; 17/11/2026, 05:58:32 Europe/Zagreb; event 450; requestId `0e5516
 
 > ako baš treba, može se iznimno pustiti nešto s youtubea, ali stvarno jako jako iznimno. takvu prigodu nismo imali večerasž
 
-Outcome: Spotify is primary. Uncoordinated background YouTube is forbidden.172 allows genuinely exceptional, explicitly coordinated provider use and says tonight did not justify it. See [decision](#spotify-observation-and-transport).
+Outcome: Spotify is the primary player, and YouTube playing in the background without coordination is forbidden. Chat 172 allows another provider in a genuinely exceptional case with explicit coordination, and it says that the party night did not offer such a case. See [Spotify observation and transport](#spotify-observation-and-transport).
 
 ### Chat 175
 
@@ -1032,7 +1032,7 @@ Origin: Laptop; 17/11/2026, 06:01:01 Europe/Zagreb; event 455; requestId `2a2c7d
 
 > ux nit: pjesme search space je mrvicu malen. podrži i semantički opis za pretragu osim egzaktnog (npr ona bebekova iz kafane gdje nije sklopio oka zbog ljubavi, itd)
 
-Outcome: Completed and deployed: larger results, independent immediate exact search, descriptive candidates with track.match evidence, and the same explicit selection/dedication flow. The Bebek example was offered without enqueueing. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. The result area is larger, and exact search runs immediately and separately from descriptive search. A descriptive search offers candidates, and each candidate's track.match records the evidence for the match. A guest selects a candidate and adds an optional dedication in the same explicit steps as for an exact result. The Bebek example from chat 175 was offered without being added to the queue. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 176
 
@@ -1040,7 +1040,7 @@ Origin: Laptop; 17/11/2026, 06:02:28 Europe/Zagreb; event 456; requestId `5ae837
 
 > zadnju poruku koja još nije poslana u obradu bi se trebalo moći poništiti  s esc i vratiti nazad u ovaj composer na doradu
 
-Outcome: Completed and deployed: Escape and × recall the latest own unaccepted message while preserving drafts. Read-only receipts remain eligible; accepted or durably owned work is protected. Private race/draft checks passed. See [decision](#post-party-interface-work).
+Outcome: Completed and deployed. Escape and the × button recall the latest message sent from the composer as long as it has not been accepted, and another draft is kept. A message that only has a read receipt can still be recalled; a recall is refused once the message has been accepted or has a durable work record. The private race and draft checks passed. See [Post-party interface work](#post-party-interface-work).
 
 ### Chat 177
 
@@ -1048,7 +1048,7 @@ Origin: Laptop; 17/11/2026, 06:02:40 Europe/Zagreb; event 457; requestId `02095b
 
 > zadnju poruku koja još nije poslana u obradu bi se trebalo moći poništiti  s esc i vratiti nazad u ovaj composer na doradu
 
-Outcome: Cancelled: 178 explicitly withdrew this duplicate of 176; the original request remained authoritative. See [decision](#withdrawn-and-disputed-input).
+Outcome: Cancelled. Chat 178 explicitly withdrew this duplicate of 176, and the original request 176 remained in effect. See [Withdrawn and disputed input](#withdrawn-and-disputed-input).
 
 ### Chat 178
 
