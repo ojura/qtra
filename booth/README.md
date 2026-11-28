@@ -467,11 +467,12 @@ sheet.
 
 ## Karaoke
 
-The native karaoke layer consumes a timed syllable sheet through `state.karaoke`.
-Load a UTF-8 JSON sheet with the DJ token; a sheet can be up to 256 KiB. Text
-fragments include their own spaces, so highlighting never changes the text layout.
-All cue intervals are absolute milliseconds from the beginning of the recording.
-Use the lyrics and timing file supplied for the selected performance.
+The stage's karaoke layer reads a sheet of timed syllables from
+`state.karaoke`. Load the sheet as UTF-8 JSON with the DJ's admin token; a sheet
+can be up to 256 KiB. Each syllable's text includes its own spaces, so
+highlighting a syllable does not change the layout of the text. Every cue's
+start and end are in milliseconds from the beginning of the recording. Use the
+lyrics and timing file that belongs to the chosen performance.
 
 ```sh
 python3 booth/service/djctl.py karaoke --file /path/to/timed-song.json
@@ -479,7 +480,7 @@ python3 booth/service/djctl.py karaoke --json '{"command":"offset","offsetMs":25
 python3 booth/service/djctl.py karaoke --json '{"command":"stop"}'
 ```
 
-A short original fixture illustrates the format:
+A short sheet with original words shows the format:
 
 ```json
 {
@@ -498,102 +499,119 @@ A short original fixture illustrates the format:
 }
 ```
 
-For Spotify, set `source:"spotify"`, `trackUri` to the exact selected recording,
-and `durationMs` to its duration. The sheet waits for that recording, follows
-Spotify's play/pause and seek position, and returns to waiting when another song
-starts. Loading during the song binds its queue occurrence, including catalogue
-relinking. A preloaded request can match the service's `requestedUri`. A positive
-`offsetMs` advances the lyric cues; a negative value delays them.
+For a Spotify recording, set `source:"spotify"`, set `trackUri` to the exact
+recording chosen, and set `durationMs` to its duration. The sheet waits for that
+recording, follows Spotify's play, pause and seek position, and waits again when
+another song starts. A sheet loaded while its song plays is bound to that queue
+occurrence, also when Spotify has relinked the song to another catalogue URI. A
+sheet loaded before its song plays also matches an occurrence whose
+`requestedUri` in the service's state is the sheet's `trackUri`, and the sheet
+is bound to the first occurrence that matches. A positive `offsetMs` moves the
+lyric cues earlier, and a negative value moves them later.
 
-For an external recording, `source:"manual"` provides `start`, `pause`, `resume`
-and `seek` commands; `seek` takes `positionMs`. It starts paused unless
-`autoplay:true` is supplied. Sheets and transport anchors persist in SQLite.
-An invalid replacement leaves the loaded sheet intact.
+For a recording played outside Spotify, `source:"manual"` gives the sheet the
+commands `start`, `pause`, `resume` and `seek`, and `seek` takes `positionMs`. A
+manual sheet starts paused unless the load includes `autoplay:true`. The service
+stores the sheet and its playback position in SQLite. A replacement sheet that
+fails validation leaves the loaded sheet as it is.
 
 The renderer receives `status`, `positionMs`, `sampledAt`, `clockState` and
-`clockValidUntil`. Position already includes the offset; interpolate only while
-status is `playing`, capping elapsed time at the source observation's fixed
-ten-second deadline. Repeated snapshot reads never extend that deadline.
-The position anchor can be negative before a delayed lyric start; clamp to the
-display range only after interpolation, so the note holds until that start.
-`waiting`, `paused`, `held` and `finished` hold the note. Cue text and bounds stay fixed
-while the note and highlight progress through each syllable.
+`clockValidUntil`. `positionMs` already includes the offset. Move the position
+forward with the elapsed time only while `status` is `playing`, and only up to
+`clockValidUntil`, ten seconds after the source's observation. Reading the
+snapshot again does not move that deadline. Before a delayed lyric start the
+position can be negative; clamp it to the displayed range only after moving it
+forward, so the note stays where it is until that start. While the status is
+`waiting`, `paused`, `held` or `finished`, the note stays where it is. The cue
+text and its bounds stay fixed while the note and the highlight move through
+each syllable.
 
 ### External karaoke tracks
 
 Every track can show its source lyrics ([Current-track lyrics](#current-track-lyrics)).
-An external karaoke track is one sung from a timing file an agent prepares and
-loads, as above. Declare it as soon as a guest asks for it, before the file
-exists:
+An external karaoke track is sung from a timing file prepared and loaded by an
+agent, as described above. Declare it as soon as a guest asks for it, before the
+file exists:
 
 ```sh
 python3 booth/service/djctl.py karaoke --json '{"command":"external","trackUri":"spotify:track:…","title":"Rasputin"}'
 python3 booth/service/djctl.py karaoke --json '{"command":"release","trackUri":"spotify:track:…"}'
 ```
 
-A declared track, and the track a loaded Spotify timing file belongs to, may enter
-the Spotify queue or start only when the timing file for that exact recording
-(and occurrence, once bound) is loaded and the stage reports showing its karaoke.
-Until then the service keeps its request pending while later requests go on, and
-refuses at once a next, skip, previous or resume that would start it: HTTP 409
-with `dispatched:false` and the missing conditions, `timing` and `stage`. A pause
-is never held. A declared track is released once it has played, or with `release`.
+The service lets a declared track, or the track of a loaded Spotify timing
+file, enter the Spotify queue or start only when the timing file for that exact
+recording is loaded (and for its occurrence, once the file is bound to one), and
+when the stage reports that it shows the track's karaoke. Until then, the
+service keeps a request for the track pending, and the requests after it go
+into the queue. The service also refuses at once a next, skip, previous or
+resume command that would start the track: the answer is HTTP 409 with
+`dispatched:false`, and `karaoke.missing` lists the conditions that are not met,
+`timing`, `stage` or both. The service does not hold back a pause, because a
+pause does not start a track. A declaration ends when the track has played, or
+with `release`.
 
-`state.externalKaraoke` publishes the gate: `next`, `current` and `previous` (the
-tracks those commands would start, each with `external`, `ready` and `missing`),
-`tracks` (the external karaoke tracks with their held requests) and `stage` (the
-stage's last report and whether it still counts). The stage reports with
-`{"command":"stage","active":true,"trackUri":…}` at least every 10 seconds while
-it shows a timing file, and `active:false` when it stops; a report older than 30
-seconds does not count.
+`state.externalKaraoke` publishes these conditions. `next`, `current` and
+`previous` give the track that would start after a next, a resume and a
+previous command, each with `external`, `ready` and `missing`. `tracks` lists
+the external karaoke tracks with their held requests, and `stage` gives the
+stage's last report and whether it still counts. While the stage shows a timing file, it reports
+`{"command":"stage","active":true,"trackUri":…}` at least every 10 seconds, and
+it reports `active:false` when it stops. A report older than 30 seconds does not
+count.
 
 ## State and recovery
 
-Runtime data lives in `~/.local/state/larics-dj/`:
+The service and the stage keep their data in `~/.local/state/larics-dj/`:
 
 | File | Purpose |
 | --- | --- |
-| `state.json` | Atomically replaced state for the native stage |
-| `party.sqlite3` | Requests, chat, events and settings |
-| `speech-history.json`, `speech/` | Spoken occurrence history and prepared voice files |
-| `admin-token` | Local DJ control token; `booth/service/state_dir.py` names it, and `state.json` gives its path as `adminTokenFile` |
-| `request-qr.png` | Generated guest URL QR |
-| `server.pid`, `server.log` | Request service process and diagnostics |
-| `qtra.pid`, `qtra-host.json`, `qtra.log` | The native host the stage runs in, its socket and its output |
-| `qtra-stash.json` | The host's persisted stash entries, the stage modules' handovers among them, which a host started after a crash takes back |
-| `book/cards.json` | Source-linked photographs and page previews |
+| `state.json` | The state that the stage reads; the service replaces the file atomically each time it publishes the state |
+| `party.sqlite3` | The requests, the chat, the events, the settings, the work records and the song descriptions |
+| `speech-history.json`, `speech/` | The history of spoken occurrences, and the prepared voice files |
+| `admin-token` | The DJ's local admin token; `booth/service/state_dir.py` defines the file's name, and `state.json` gives its path as `adminTokenFile` |
+| `request-qr.png` | The QR code of the guest URL |
+| `server.pid`, `server.log` | The request service's process ID and its log |
+| `qtra.pid`, `qtra-host.json`, `qtra.log` | The process ID of the qtra host that runs the stage, the record of that host (its PID, socket and build directory) and the host's output |
+| `qtra-stash.json` | The host's stash entries saved to disk, including the stage modules' handovers; a host started after a crash reads them back |
+| `book/cards.json` | The catalog of the photographs and page previews, with links to their sources |
 
-Requests move from `pending` to `sending` to `queued`, then `playing` and
-`played`. The stored Spotify queue UID follows that same occurrence if Spotify
-substitutes another catalogue URI during playback; the guest page also receives
-the original requested URI. A failure known to occur before dispatch returns the request to
-`pending`. A connection loss during a write produces `uncertain`; the service
-reconciles it against the actual Spotify queue instead of dispatching it twice.
-An item removed in Spotify is released after repeated complete queue observations
-and a ten-second grace period. It can then be requested again. If Spotify later
-shows that exact stored queue UID again, the original request returns to `queued`
-or `playing` and emits `queue_restored`; no new copy is dispatched. A matching song
-URI with a different or missing UID does not restore a removed request.
+A request goes from `pending` to `sending` to `queued`, then to `playing` and
+`played`. The service stores the request's Spotify queue UID, and the UID keeps
+identifying the same occurrence when Spotify plays it under another catalogue
+URI; the guest page also receives the URI that was requested. When a failure is
+known to have happened before the command was sent, the request returns to
+`pending`. When the connection is lost during a write, the request becomes
+`uncertain`, and the service compares it with Spotify's queue as observed, so
+it does not send the request twice. When Spotify's complete queue has been
+observed without a queued request at least twice, and ten seconds have passed
+since it was first missing, the service marks the request `removed`, and the
+song can then be requested again. When Spotify later shows the exact stored queue
+UID again, the original request returns to `queued` or `playing`, the service
+records a `queue_restored` event, and it does not send a new copy. An entry with
+the same song URI but another UID, or without a UID, does not restore a removed
+request.
 
-If an uncertain item remains absent, inspect the native Spotify queue and the
-service log. The interface keeps its checking status so the DJ can resolve the
-actual outcome before attempting another addition. Restarting does not erase
-this state.
+When an uncertain request stays absent from the queue, inspect Spotify's queue
+and the service log. The service keeps the request `uncertain`, and the guest
+page shows it as **Provjeravam Spotify…**, so the DJ can find out what happened
+before anyone tries to add it again. A restart keeps this state.
 
-The request server listens on the local network. The intended deployment is the
-party laptop and its guest network. The browser controller and qtra socket use
-loopback and the user's runtime directory respectively.
+The request service listens on the local network: it binds `0.0.0.0` by
+default. It is meant to run on the party laptop and to serve the guests'
+network. The service reaches the browser controller over loopback, and the qtra
+socket is in the user's runtime directory.
 
-If Spotify control disconnects, the service clears the observed current track
-and external queue until a fresh observation arrives. It preserves guest requests
-for reconciliation. Guest chat rejects a message longer than the service's bound
-without silently truncating it. The service states what it takes from a guest
-once, in `booth/service/limits.py` (message, description, name, dedication and
-search lengths), enforces it, and publishes it in its state as
-`limits.guestInput`; the native desk and the guest page take their bounds from
-there and keep none of their own.
+When the connection to Spotify is lost, the service clears the observed current
+track and Spotify's queue from its state until a fresh observation arrives. It
+keeps the guests' requests, so it can reconcile them with the queue later. The
+chat refuses a message that is longer than its limit, with an error, and does
+not shorten it. The limits on guest input are defined once, in
+`booth/service/limits.py`: the lengths of a message, a song description, a
+name, a dedication and a search. The service enforces them and publishes them
+in its state as `limits.guestInput`. The stage's desk and the guest page read
+their limits there and do not define their own.
 
-## Verification and source context
+## Tests and sources
 
 ```sh
 ctest --test-dir build/release -R booth-service-tests --output-on-failure
@@ -602,16 +620,20 @@ node --check booth/service/web/app.js
 node --check booth/service/spotify_bridge.js
 ```
 
-Backend tests exercise request idempotency, concurrent metadata lookup, dispatch
-recovery, queue removal, and chat deduplication. Native integration tests exercise
-actual Qt widgets, caption timing, scene changes and state recovery. Guest
-browser checks covered real search artwork, a real Spotify queue addition,
-two-way chat, stale-response handling and the phone layout.
+The service's tests cover idempotent requests, concurrent metadata lookups,
+recovery of a dispatch, removal from the queue and deduplication of chat
+messages. The stage's integration tests run real Qt widgets and cover caption
+timing, scene changes and recovery of the state. The guest page was checked in a
+browser with real search results and their artwork, a real addition to
+Spotify's queue, chat in both directions, the handling of stale responses and
+the phone layout.
 
-[BOOK.md](BOOK.md) records the fully ingested Spomenar edition, source links,
-page mapping, selected photographs and music cues. The procedural robot motion
-comes from the Spomenar viewer in `overleaf-workshop` at 7038b0c, especially
+[BOOK.md](BOOK.md) describes the Spomenar edition that was read in full, with
+its source links, the mapping of printed pages to PDF pages, the selected
+photographs and the music cues. The procedural motion of the robots is taken
+from the Spomenar viewer in `overleaf-workshop` at commit 7038b0c, mainly from
 `views/pdf-viewer/src/common/prefetch-robots.ts`, `robot-dialogue.ts`,
-`robot-screen-scale.ts` and `robot-structure.ts`. The native timing and comic
-direction also draw on qtra's `soliloquy_intermission.cpp` and the original
-Claude session 7041d14e-f0f1-4ff8-8ea6-47f6e1c84d75, including its dramaturg review.
+`robot-screen-scale.ts` and `robot-structure.ts`. The stage's timing and its
+comic direction also follow qtra's `snippets/soliloquy_intermission.cpp` and the
+Claude session 7041d14e-f0f1-4ff8-8ea6-47f6e1c84d75, including the dramaturg's
+review in that session.
