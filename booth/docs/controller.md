@@ -172,8 +172,9 @@ against the conditions and flags from the same state:
   for a reason other than a command in progress: while Spotify is disconnected,
   its observation is stale, the track is buffering, the track's position or
   pause state is unconfirmed, the track or the device is unknown, or the stage
-  has no local DJ control. The resource's reason is the text shown by the
-  playback button in the same case;
+  does not have local DJ control (the service's address is not a loopback
+  address, or the admin token file is missing). The resource's reason is the
+  text shown by the playback button in the same case;
 - `voice` is in service only while the state file says that speech is available
   and switched on.
 
@@ -251,8 +252,8 @@ widget is the cube: the render executor runs inside the cube's paint.
 `drawingWidget()` reads Qt's own marks of a drawing in progress
 (`include/agent/painting.h`). It returns the cube inside every `paintGL()`,
 including a `paintGL()` forced by the cube through `grabFramebuffer()` while its
-window gets no frames, and returns null again as soon as `paintGL()` has
-returned. While the guard refuses, the engine holds evaluations back as
+window does not receive frames, and returns null again as soon as `paintGL()`
+has returned. While the guard refuses, the engine holds evaluations back as
 described in [Guards](../../docs/discrete-events.md#guards). The host keeps the
 modules' run and release off the render executor, because the descriptors of
 both modules declare the executor `gui`. The controller's model lists the two
@@ -312,7 +313,7 @@ The fed event enters `confetti` with the data `{"cause": "count.zero", "part":
 <the countdown's part>}`, and the dance's `fire` rule takes the event together
 with the cannons in the same evaluation, so the cannons fire with the finale
 word. A volley answers a console run only when `/konfeti` asked for it; a volley
-fed by a rule, such as the countdown's finale, has no run to answer. While the
+fed by a rule, such as the countdown's finale, does not belong to a run. While the
 dance module is not loaded, `confetti` is not registered: `count.zero` still
 fires and the finale shows, and the model lists `confetti` among the rule's
 `missing`.
