@@ -57,6 +57,12 @@ if("wayland" IN_LIST BOOTH_QT_GUI_FEATURES AND TARGET Qt6::GuiPrivate AND TARGET
         COMMAND ${BOOTH_WAYLAND_SCANNER} client-header ${BOOTH_PRESENTATION_XML} ${BOOTH_PRESENTATION_HEADER}
         DEPENDS ${BOOTH_PRESENTATION_XML} VERBATIM)
     target_sources(agent_snippet_party_stage PRIVATE ${BOOTH_PRESENTATION_SOURCE} ${BOOTH_PRESENTATION_HEADER})
+    # The generated files hold only the protocol's C code and do not declare
+    # any Qt class, so AUTOMOC skips them. That also keeps their generation
+    # out of the stage's autogen step, so the build oracle can run that step
+    # alone (ninja_autogen_command in tools/compile_snippet.py).
+    set_source_files_properties(${BOOTH_PRESENTATION_SOURCE} ${BOOTH_PRESENTATION_HEADER}
+        PROPERTIES SKIP_AUTOGEN ON)
     target_link_libraries(agent_snippet_party_stage PRIVATE Qt6::GuiPrivate PkgConfig::BOOTH_WAYLAND)
     target_compile_definitions(agent_snippet_party_stage PRIVATE QTRA_WAYLAND_PRESENTATION)
 endif()

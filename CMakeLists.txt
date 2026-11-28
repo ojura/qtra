@@ -425,10 +425,16 @@ endfunction()
 
 # Set up a module loaded by the agent: limit its exports to the agent's entry
 # points, record its interface, and write a link record for the build oracle.
+# The oracle runs a module's autogen step alone (ninja_autogen_command in
+# tools/compile_snippet.py), and moc reads only the module's own sources, so
+# the step does not wait for the module's target dependencies
+# (AUTOGEN_ORIGIN_DEPENDS). tests/test_compile_snippet.py checks the step of
+# every module.
 function(agent_module target)
     limit_module_exports(${target})
     write_module_link_record(${target})
     record_module_interface(${target})
+    set_target_properties(${target} PROPERTIES AUTOGEN_ORIGIN_DEPENDS OFF)
 endfunction()
 
 # The step-function patches read CubeStepInput and CubeStepOutput, so they are
