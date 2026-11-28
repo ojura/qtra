@@ -407,7 +407,8 @@ class Image:
             with _parsing(st.name):
                 tab = self._elf.get_section(index)
                 ext = self._elf.get_section(extended[0].index) if extended else None
-                self._symbol_tables[index] = [None, *(self._symbol(tab.get_symbol(i), st.name, i,
+                label = '.symtab' if st.type == SHT_SYMTAB else '.dynsym'
+                self._symbol_tables[index] = [None, *(self._symbol(tab.get_symbol(i), label, i,
                                                                    strings.offset, strings.size, ext)
                                                        for i in range(1, n))]
         return self._symbol_tables[index]
@@ -494,10 +495,6 @@ class Image:
                 raise ElfError(f"{s.name}: implicit-addend REL relocations are not implemented for x86-64 objects")
         return found
 
-    def debug_info(self):
-        """DWARF from these bytes, with references resolved using this image's symbols."""
-        return _debug_info(self)
-
     def loader_relocations(self) -> list[Relocation]:
         """Read just the tables listed by PT_DYNAMIC. Retained relocations
         from the static link can describe the same address and do not run again."""
@@ -578,6 +575,102 @@ class Image:
         return found
 
 
+    def _check_debug_format(self) -> None:
+        self._require_x64()
+        names = [s.name for s in self.sections]
+        if any(n in {'.debug_info.dwo', '.zdebug_info.dwo', '.debug_types.dwo', '.debug_cu_index', '.debug_tu_index'}
+               for n in names):
+            raise ElfError("split-DWARF .dwo file or package: the layout reader needs the unit with complete DWARF")
+        if any(n.startswith('.zdebug') for n in names):
+            # GNU compression can mix .zdebug_* and ordinary .debug_* sections.
+            # A reader selecting just the prefix of .debug_info loses some tables.
+            raise ElfError("GNU .zdebug sections need decompression (objcopy --decompress-debug-sections)")
+        if '.debug_types' in names or names.count('.debug_info') > 1:
+            raise ElfError("separate DWARF type units need signature and section-group resolution; "
+                           "compile with -fno-debug-types-section")
+        if not any(s.name == '.debug_info' and s.size for s in self.sections):
+            raise ElfError("the file does not contain .debug_info with any entries; compile the unit with complete DWARF")
+        if '.debug_sup' in names or '.gnu_debugaltlink' in names:
+            raise ElfError("the unit refers to supplementary debug information; provide self-contained DWARF")
+
+
+    def _apply_debug_table(self, table: Section, target: Section, dest, size: int) -> None:
+        """Apply ET_REL debug relocations within the *logical* target section.
+
+        Resolving symbols once per table matters here: a unit can have hundreds
+        of thousands of debug relocations, most referring to the same sections.
+        DTPOFF relocations encode a TLS offset, not a process address. In an
+        unlinked unit the offset is relative to the symbol's TLS section.
+        """
+        if table.type != SHT_RELA:
+            raise ElfError(f"{table.name}: expected explicit-addend ELF64 RELA relocations")
+        syms = self._symbol_table(table.link)
+        for at, info, addend in self._rela(table.offset, table.size, table.entry_size, table.name):
+            idx, kind = info >> 32, info & 0xffffffff
+            name = _X64_NAMES.get(kind)
+            if name == 'R_X86_64_NONE':
+                continue
+            if name not in ('R_X86_64_64', 'R_X86_64_32', 'R_X86_64_32S', 'R_X86_64_DTPOFF32', 'R_X86_64_DTPOFF64',
+                            'R_X86_64_PC32', 'R_X86_64_PC64'):
+                raise ElfError(f"{table.name} has an unsupported DWARF relocation {name or kind}")
+            width = relocation_width(name)
+            _range(at, width, size, table.name)
+            value = addend + (self._resolve(syms, idx).value if idx else 0)
+            if name in ('R_X86_64_PC32', 'R_X86_64_PC64'):
+                value -= target.address + at
+            bits = value % (1 << 64)
+            if name == 'R_X86_64_32' and bits >= (1 << 32):
+                raise ElfError(f"{table.name}: {value} does not fit an unsigned 32-bit field")
+            if name in ('R_X86_64_32S', 'R_X86_64_PC32') and (1 << 31) <= bits < (1 << 64) - (1 << 31):
+                raise ElfError(f"{table.name}: {value} does not fit a signed 32-bit field")
+            struct.pack_into('<Q' if width == 8 else '<I', dest, at, value % (1 << (8 * width)))
+
+
+    def debug_info(self):
+        """Return self-contained DWARF with its section references resolved.
+
+        pyelftools decodes ELF compression and supplies a stream for each logical
+        DWARF section. Relocation offsets refer to that stream, not to offsets in
+        the compressed file. sh_info selects the exact target section.
+        """
+        self._check_debug_format()
+        with _parsing('DWARF section data'):
+            dwarf = self._elf.get_dwarf_info(relocate_dwarf_sections=False, follow_links=False)
+            seen = set()
+            for s in self.sections:
+                if getattr(dwarf, s.name[1:] + '_sec', None) is not None and s.name.startswith(('.debug_', '.eh_frame')):
+                    if s.name in seen:
+                        raise ElfError(f"several sections named {s.name} need section-group resolution")
+                    seen.add(s.name)
+            for t in self.sections:
+                if self._elf['e_type'] != 'ET_REL' or t.type not in (SHT_RELA, SHT_REL):
+                    continue  # retained relocations in a linked file were already applied
+                target = self.sections[t.info]
+                if target.name not in seen:
+                    continue  # this section is not part of the returned DWARFInfo
+                descriptor = getattr(dwarf, target.name[1:] + '_sec')
+                stream = descriptor.stream
+                if isinstance(stream, BytesIO):
+                    with stream.getbuffer() as buf:
+                        self._apply_debug_table(t, target, buf, len(buf))
+                else:
+                    stream.seek(0)
+                    buf = bytearray(stream.read())
+                    self._apply_debug_table(t, target, buf, len(buf))
+                    stream.seek(0)
+                    stream.write(buf)
+                stream.seek(0)
+            for unit in dwarf.iter_CUs():
+                # A linked .debug_info can contain several units in one section,
+                # including DWARF 5 types referenced by signature.
+                form = unit.header.get('unit_type')
+                if form in ('DW_UT_type', 'DW_UT_split_type'):
+                    raise ElfError("DWARF type units need signature resolution; compile with -fno-debug-types-section")
+                if form == 'DW_UT_split_compile':
+                    raise ElfError("split DWARF compilation unit: provide its complete non-split object")
+            return dwarf
+
+
 def sections(data: bytes) -> list[Section]:
     return Image(data).sections
 
@@ -624,104 +717,8 @@ def loader_relocations(data: bytes) -> list[Relocation]:
     return Image(data).loader_relocations()
 
 
-def _check_debug_format(image: Image) -> None:
-    image._require_x64()
-    names = [s.name for s in image.sections]
-    if any(n in {'.debug_info.dwo', '.zdebug_info.dwo', '.debug_types.dwo', '.debug_cu_index', '.debug_tu_index'}
-           for n in names):
-        raise ElfError("split-DWARF .dwo file or package: the layout reader needs the unit with complete DWARF")
-    if any(n.startswith('.zdebug') for n in names):
-        # GNU compression can mix .zdebug_* and ordinary .debug_* sections.
-        # A reader selecting just the prefix of .debug_info loses some tables.
-        raise ElfError("GNU .zdebug sections need decompression (objcopy --decompress-debug-sections)")
-    if '.debug_types' in names or names.count('.debug_info') > 1:
-        raise ElfError("separate DWARF type units need signature and section-group resolution; "
-                       "compile with -fno-debug-types-section")
-    if '.debug_info' not in names:
-        raise ElfError("the file does not contain .debug_info; compile the unit with complete DWARF")
-    if '.debug_sup' in names or '.gnu_debugaltlink' in names:
-        raise ElfError("the unit refers to supplementary debug information; provide self-contained DWARF")
-
-
-def _apply_debug_table(image: Image, table: Section, target: Section, dest, size: int) -> None:
-    """Apply ET_REL debug relocations within the *logical* target section.
-
-    Resolving symbols once per table matters here: a unit can have hundreds
-    of thousands of debug relocations, most referring to the same sections.
-    DTPOFF relocations encode a TLS offset, not a process address. In an
-    unlinked unit the offset is relative to the symbol's TLS section.
-    """
-    if table.type != SHT_RELA:
-        raise ElfError(f"{table.name}: expected explicit-addend ELF64 RELA relocations")
-    syms = image._symbol_table(table.link)
-    for at, info, addend in image._rela(table.offset, table.size, table.entry_size, table.name):
-        idx, kind = info >> 32, info & 0xffffffff
-        name = _X64_NAMES.get(kind)
-        if name == 'R_X86_64_NONE':
-            continue
-        if name not in ('R_X86_64_64', 'R_X86_64_32', 'R_X86_64_32S', 'R_X86_64_DTPOFF32', 'R_X86_64_DTPOFF64',
-                        'R_X86_64_PC32', 'R_X86_64_PC64'):
-            raise ElfError(f"{table.name} has an unsupported DWARF relocation {name or kind}")
-        width = relocation_width(name)
-        _range(at, width, size, table.name)
-        value = addend + (image._resolve(syms, idx).value if idx else 0)
-        if name in ('R_X86_64_PC32', 'R_X86_64_PC64'):
-            value -= target.address + at
-        bits = value % (1 << 64)
-        if name == 'R_X86_64_32' and bits >= (1 << 32):
-            raise ElfError(f"{table.name}: {value} does not fit an unsigned 32-bit field")
-        if name in ('R_X86_64_32S', 'R_X86_64_PC32') and (1 << 31) <= bits < (1 << 64) - (1 << 31):
-            raise ElfError(f"{table.name}: {value} does not fit a signed 32-bit field")
-        struct.pack_into('<Q' if width == 8 else '<I', dest, at, value % (1 << (8 * width)))
-
-
 def debug_info(data: bytes):
     return Image(data).debug_info()
-
-
-def _debug_info(image: Image):
-    """Return self-contained DWARF with its section references resolved.
-
-    pyelftools decodes ELF compression and supplies a stream for each logical
-    DWARF section. Relocation offsets refer to that stream, not to offsets in
-    the compressed file. sh_info selects the exact target section.
-    """
-    _check_debug_format(image)
-    with _parsing('DWARF section data'):
-        dwarf = image._elf.get_dwarf_info(relocate_dwarf_sections=False, follow_links=False)
-        seen = set()
-        for s in image.sections:
-            if getattr(dwarf, s.name[1:] + '_sec', None) is not None and s.name.startswith(('.debug_', '.eh_frame')):
-                if s.name in seen:
-                    raise ElfError(f"several sections named {s.name} need section-group resolution")
-                seen.add(s.name)
-        for t in image.sections:
-            if image._elf['e_type'] != 'ET_REL' or t.type not in (SHT_RELA, SHT_REL):
-                continue  # retained relocations in a linked file were already applied
-            target = image.sections[t.info]
-            if target.name not in seen:
-                continue  # this section is not part of the returned DWARFInfo
-            descriptor = getattr(dwarf, target.name[1:] + '_sec')
-            stream = descriptor.stream
-            if isinstance(stream, BytesIO):
-                with stream.getbuffer() as buf:
-                    _apply_debug_table(image, t, target, buf, len(buf))
-            else:
-                stream.seek(0)
-                buf = bytearray(stream.read())
-                _apply_debug_table(image, t, target, buf, len(buf))
-                stream.seek(0)
-                stream.write(buf)
-            stream.seek(0)
-        for unit in dwarf.iter_CUs():
-            # A linked .debug_info can contain several units in one section,
-            # including DWARF 5 types referenced by signature.
-            form = unit.header.get('unit_type')
-            if form in ('DW_UT_type', 'DW_UT_split_type'):
-                raise ElfError("DWARF type units need signature resolution; compile with -fno-debug-types-section")
-            if form == 'DW_UT_split_compile':
-                raise ElfError("split DWARF compilation unit: provide its complete non-split object")
-        return dwarf
 
 
 def section_contents(data: bytes, section: Section) -> bytes:

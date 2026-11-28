@@ -235,6 +235,16 @@ tls: .quad 0
                 changed = bytearray(data); struct.pack_into('<Q', changed, at, value)
                 with self.assertRaises(elf.ElfError):
                     elf.debug_info(changed)
+        changed = bytearray(data)
+        struct.pack_into('<I', changed, headers + entsize * before.index + 44, 0)
+        with self.assertRaisesRegex(elf.ElfError, 'target section'):
+            elf.debug_info(changed)
+        changed = bytearray(data)
+        slot = next(at for at in range(before.offset, before.offset + before.size, before.entry_size)
+                    if struct.unpack_from('<I', data, at + 8)[0] == 10)  # R_X86_64_32
+        struct.pack_into('<q', changed, slot + 16, 1 << 35)
+        with self.assertRaisesRegex(elf.ElfError, 'unsigned 32-bit'):
+            elf.debug_info(changed)
         foreign = bytearray(data)
         struct.pack_into('<H', foreign, 18, 183)  # EM_AARCH64
         with self.assertRaisesRegex(elf.ElfError, 'x86-64'):
