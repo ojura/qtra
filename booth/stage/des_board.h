@@ -2517,19 +2517,15 @@ private:
                 std::map<int, int> before;   // per rule, its lamps placed so far
                 for (auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == f) lamp.box = lampBox(nodes_[std::size_t(lamp.rule)], before[lamp.rule]++);
             }
-            // An arc that leaves a rule up or down past the names after the
-            // lamps of another rule of its track and layer bends after them.
-            std::map<int, std::vector<QRectF>> namesBeside;   // per rule, the names of the other rules of its track and layer
+            // Reserve the preferred place of each condition label before routing
+            // the arcs. An arc can cross another row of the same column in
+            // a flow with ordinary lanes as well as in one with tracks.
+            std::map<int, std::vector<QRectF>> namesByLayer;
             for (const auto& lamp : lamps_) {
-                if (lamp.names.isEmpty() || nodes_[std::size_t(lamp.rule)].flow != f) continue;
-                const Node& owner = nodes_[std::size_t(lamp.rule)];
-                if (owner.track < 0) continue;
-                for (const int i : flow.nodes) {
-                    const Node& node = nodes_[std::size_t(i)];
-                    if (i != lamp.rule && node.kind == RuleNode && node.track == owner.track && node.layer == owner.layer) namesBeside[i].push_back(namesPlaces(lamp).front());
-                }
+                const Node& rule = nodes_[std::size_t(lamp.rule)];
+                if (rule.flow == f && !lamp.names.isEmpty()) namesByLayer[rule.layer].push_back(namesPlaces(lamp).front());
             }
-            route(f, m, trackPitch, extent, returnDrop, namesBeside);
+            route(f, m, trackPitch, extent, returnDrop, namesByLayer);
             for (auto& header : headers_) {
                 if (header.flow != f) continue;
                 header.font = m.headerFont;
@@ -2756,10 +2752,9 @@ private:
         }
         return {RightSide};
     }
-    // Routes the arcs of one flow, in the flow's own pixels. namesBeside
-    // holds, per rule, the names of the other rules of its track and layer; an
-    // arc that leaves the rule up or down bends after them.
-    void route(int f, const Measures& m, double trackPitch, double extent, double returnDrop, const std::map<int, std::vector<QRectF>>& namesBeside)
+    // A sloping arc leaves enough space before its bend for the condition
+    // labels it passes in the rule's column.
+    void route(int f, const Measures& m, double trackPitch, double extent, double returnDrop, const std::map<int, std::vector<QRectF>>& namesByLayer)
     {
         const Flow& flow = flows_[std::size_t(f)];
         const auto blocked = [&](QPointF a, QPointF b, int skipA, int skipB) {
@@ -2810,7 +2805,7 @@ private:
                 } else if (level) path = blocked(r, q, arc.place, arc.rule) ? detour(r, q, m, trackPitch) : QPolygonF{r, q};
                 else {
                     double bend = r.x() + m.bendOut;
-                    if (const auto beside = namesBeside.find(arc.rule); beside != namesBeside.end())
+                    if (const auto beside = namesByLayer.find(rule.layer); beside != namesByLayer.end())
                         for (const QRectF& names : beside->second)
                             if (names.bottom() > std::min(r.y(), q.y()) && names.top() < std::max(r.y(), q.y())) bend = std::max(bend, names.right() + m.gap);
                     const double dy = std::abs(r.y() - q.y());

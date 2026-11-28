@@ -471,8 +471,9 @@ that leaves the rule, or else above it, clear of the flow's places, lamps,
 arcs, headers and labels. When neither place is free, the layout makes room
 until the names fit: the gap after the rule's layer widens, and in a track, the
 token of the track's own resource returns along a line under the track, and
-that line runs lower. An arc that leaves another rule of the same track and
-layer upward or downward, past the names, bends after them. When a rule's lamps
+that line runs lower. Before an outgoing arc slopes up or down, it passes the
+condition labels in its column that lie between its two lanes. This applies
+to ordinary lanes as well as to parallel tracks. When a rule's lamps
 reach a rule of a lower sub-lane, the track's sub-lanes move further apart as
 well. The board's overlap check (`overlaps` in the `matrix` object of the
 dance's status) treats a rule's lamps and condition names as labels of the
