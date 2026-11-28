@@ -34,12 +34,13 @@
 // qtraRetiredByte and qtraRetiredRead are for the test
 // test_default_delivery_checks_the_retired_file_image_before_binding in
 // tests/test_inline_patch.py. It delivers qtraRetiredRead from a tree without
-// the byte, so the delivery retires the byte. When QTRA_TEST_CHANGE_RETIRED_BYTE
-// is set, the initializer of changedRetired stores 11 into the byte at
-// start-up: the live byte then differs from its initial image, while the
-// executable file still holds 7. The initializer is the only code besides
-// qtraRetiredRead that refers to the byte, and the delivery does not count it
-// as a user of the byte, because a unit's initializer runs only at start-up.
+// the byte, so the delivery retires the byte. When
+// QTRA_TEST_CHANGE_RETIRED_BYTE is set, the initializer of changedRetired
+// stores 11 into the byte at start-up: the live byte then differs from its
+// initial image, while the executable file still holds 7. The initializer is
+// the only code besides qtraRetiredRead that refers to the byte, and the
+// delivery does not count it as a user of the byte, because a unit's
+// initializer runs only at start-up.
 extern "C" {
 unsigned char qtraRetiredByte = 7;
 __attribute__((noipa)) int qtraRetiredRead() { return qtraRetiredByte; }

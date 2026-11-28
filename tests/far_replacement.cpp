@@ -1,35 +1,40 @@
-// A replacement in a module the loader places, for the distance it is placed at.
+// Replacements in a module placed by the loader, for
+// tests/hotpatch_selftest.cpp.
 //
-// The point of this file is where its code ends up. A module is mapped wherever
-// the loader chooses, which on this system is terabytes from the executable, so
-// a replacement here cannot be reached by a jump that names its destination as
-// a thirty-two bit distance. That is the case the relocated-prologue backend
-// exists to serve, and the one it could not serve while its entry jump named a
-// destination instead of reading one.
+// The test needs this file's code to be far from the executable. The loader
+// maps a module where it chooses, and on this system that is terabytes from
+// the executable, so a jump that encodes its destination as a thirty-two bit
+// distance does not reach a replacement here. The relocated-prologue backend
+// exists for this case: its entry jump reads the destination from a word
+// placed near the entry (entryJumpBytes in src/agent/prologue_relocation.h),
+// so the replacement can be anywhere.
 
 extern "C" {
 
 int farReplacementCalls = 0;
 
-// Matches fixtureAddsOne's signature and answers differently, so a test can
-// tell which of them ran.
+// Has fixtureAddsOne's signature and returns a different value, so the test
+// can tell which of the two ran.
 int farAddsOne(int value)
 {
     ++farReplacementCalls;
     return value + 1000;
 }
 
-// Matches fixtureCounter's signature. Used where a test drives the install
-// through PatchManager, so the answer tells apart the replacement, the copy of
-// the original, and a chained replacement calling what it displaced.
+// Has fixtureCounter's signature, for the part of the test that installs
+// through PatchManager. The replacement, the copy of the original and a
+// chained replacement that calls the one underneath it each return a
+// different value, so the test can tell which of them ran.
 int farCounter(void)
 {
     ++farReplacementCalls;
     return 4200;
 }
 
-// Calls whatever it is handed, which is what a replacement bound over an
-// earlier one has to be able to do.
+// farCounterChained calls the function stored in farChainTo, and the test
+// stores there the function displaced by the new binding
+// (PatchBinding::previous). A replacement bound over an earlier one reaches
+// that one in this way.
 int (*farChainTo)(void) = nullptr;
 
 int farCounterChained(void)

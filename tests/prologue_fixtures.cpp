@@ -1,24 +1,27 @@
-// Functions with prologues chosen to reach each answer the planner can give.
+// Functions whose prologues are chosen to produce each of the planner's
+// answers.
 //
-// Written as assembly because the point is the exact opening bytes. A C++
-// function compiled at whatever optimization the build asks for is not a
-// fixture: the compiler decides its prologue, and it decides differently
-// between builds, so a test written against one would pass or fail for reasons
-// unrelated to what it names.
+// They are written in assembly because the tests depend on the exact opening
+// bytes. A C++ function compiled at the optimization level of the build would
+// not do: the compiler decides its prologue, and it decides differently
+// between builds, so a test written against one build would pass or fail for
+// reasons unrelated to the case it checks.
 //
-// Each carries a size, because the planner reads a function's extent from the
-// symbol table and refuses a symbol that records none.
+// Each fixture has a .size directive, because the planner reads a function's
+// extent from the symbol table and refuses a symbol whose recorded size is
+// zero.
 
 #include "tests/prologue_fixtures.h"
 
-// The landing pad these fixtures open with, present exactly when the build asks
+// The landing pad that opens each fixture, present exactly when the build asks
 // for indirect branch tracking.
 //
-// The fixtures are assembly, so an unconditional endbr64 here would give them a
-// pad in a build whose compiled code has none. A replacement compiled in that
-// build then has no pad, the fixture's entry says one is required, and binding
-// is refused for a difference between the fixture and the compiler rather than
-// anything the code under test decided.
+// The fixtures are written in assembly, so an unconditional endbr64 would give
+// them a pad in a build that compiles its code without pads. A replacement
+// compiled in that build would then lack a pad, while the fixture's entry
+// begins with one and so requires one. Binding would be refused because the
+// fixture differs from the compiled code, not because of a decision made by
+// the code under test.
 #if defined(__CET__) && ((__CET__ & 2) != 0)
 #  define FIXTURE_LANDING_PAD "    endbr64\n"
 #else
@@ -26,9 +29,10 @@
 #endif
 
 
-// A prologue of whole instructions the decoder reads, with nothing that names
-// an address as a distance and nothing branching back into its opening bytes.
-// Returns its argument plus one.
+// Returns its argument plus one. Its prologue is made of whole instructions
+// known to the decoder. Their operands are registers and immediates, so they
+// can be copied unchanged, and the body does not branch back into the opening
+// bytes.
 asm(".text\n"
     ".globl fixtureAddsOne\n"
     ".type fixtureAddsOne, @function\n"
@@ -43,9 +47,10 @@ asm(".text\n"
 .size fixtureAddsOne, .-fixtureAddsOne
 )");
 
-// The same shape, reading a counter through an operand that names its address
-// as a distance from the instruction after it. Moving that instruction without
-// correcting the distance would read whatever sits near the copy instead.
+// Like fixtureAddsOne, but it reads a counter through an operand that gives the
+// counter's address as a distance from the instruction after it. If that
+// instruction were moved without a corrected distance, the copy would read
+// whatever is at that distance from the copy instead.
 asm(".text\n"
     ".globl fixtureCounter\n"
     ".type fixtureCounter, @function\n"
@@ -64,9 +69,9 @@ fixtureCounterStorage:
     .long 41
 )");
 
-// Opens with a floating-point instruction, which this decoder does not read.
-// fldz is 0xd9 0xee, and nothing in the tables covers the x87 block, so its
-// length is unknown and the planner has to refuse.
+// Opens with fldz (0xd9 0xee), an x87 floating-point instruction. The
+// decoder's tables leave the x87 opcodes 0xd8 to 0xdf unset, so the decoder
+// does not know the instruction's length and the planner refuses the function.
 asm(".text\n"
     ".globl fixtureUndecodable\n"
     ".type fixtureUndecodable, @function\n"
@@ -79,9 +84,10 @@ asm(".text\n"
 .size fixtureUndecodable, .-fixtureUndecodable
 )");
 
-// Opens with CPUID, whose length is known so the body sweep can pass it, but
-// which has not been approved for copying into a trampoline. Planned and never
-// called: the fixture exists to prove that decoding a form does not approve it.
+// Opens with CPUID. The decoder knows its length, so the body sweep can step
+// over it, but CPUID is not approved for copying into the trampoline. The test
+// plans this function and never calls it, and checks that decoding a form does
+// not approve it for relocation.
 asm(".text\n"
     ".globl fixtureKnownButUnapproved\n"
     ".type fixtureKnownButUnapproved, @function\n"
@@ -95,9 +101,9 @@ asm(".text\n"
 .size fixtureKnownButUnapproved, .-fixtureKnownButUnapproved
 )");
 
-// Opens with a jump over three bytes into the bytes that would be taken. The
-// copy would re-encode the jump, but its destination is strictly inside the
-// range the entry's jump overwrites, which the body sweep refuses.
+// Opens with a short jump over three bytes to a place inside the bytes that
+// would be taken. The copy would re-encode the jump, but its destination is
+// inside the taken bytes, and the body sweep refuses a branch into them.
 asm(".text\n"
     ".globl fixtureOpensWithABranch\n"
     ".type fixtureOpensWithABranch, @function\n"
@@ -113,8 +119,9 @@ asm(".text\n"
 .size fixtureOpensWithABranch, .-fixtureOpensWithABranch
 )");
 
-// Opens with JRCXZ, a branch by a distance that has no four-byte form, so the
-// copy could not re-encode it to reach the same place.
+// Opens with JRCXZ, a relative branch that has no four-byte form. The
+// relocator re-encodes only branches that have one, so the planner refuses
+// this opening.
 asm(".text\n"
     ".globl fixtureOpensWithJrcxz\n"
     ".type fixtureOpensWithJrcxz, @function\n"
@@ -137,15 +144,17 @@ asm(".text\n"
 .size fixtureOpensWithJrcxz, .-fixtureOpensWithJrcxz
 )");
 
-// Something later in the body jumps back into the middle of the bytes a jump
-// would be written over.
+// A branch later in the body jumps back into the middle of the bytes that
+// would be overwritten by the entry jump.
 //
-// The landing pad takes the first four bytes, so the jump would start at four.
-// It needs five, which the two-byte xor and the three-byte add supply, so the
-// bytes taken run from four to eight. The loop target sits at six, between
-// those two instructions and squarely inside that range, so a jump written
-// there would be entered three bytes in and the processor would run the tail of
-// its own displacement.
+// With a landing pad, the pad takes the first four bytes, so the entry jump
+// would start at offset four. The jump needs six bytes (entryJumpBytes). The
+// two-byte xor and the three-byte add supply five, so the three-byte cmp is
+// taken too, and the bytes taken run from offset four to offset eleven. The
+// loop target is at offset six, at the start of the add, inside that range.
+// A branch there would enter the written jump two bytes in, at its four-byte
+// displacement, and the processor would run the displacement and the bytes
+// after it as instructions. Without a landing pad, every offset is four lower.
 asm(".text\n"
     ".globl fixtureBranchesIntoItsPrologue\n"
     ".type fixtureBranchesIntoItsPrologue, @function\n"
@@ -199,10 +208,10 @@ fixtureCallsThroughARegister:
 
 // A symbol that is not a function, for the planner's type check.
 //
-// An ordinary definition rather than assembly like the fixtures above, because
-// the compiler already emits exactly what this needs: an exported symbol of
-// type STT_OBJECT with a size, which is what the planner reads. Writing it as a
-// .data block instead cost an LTO build, where the debug line information GCC
-// attaches to inline assembly has nowhere to go in a data section and the
-// assembler rejects the result.
+// It is an ordinary C++ definition, unlike the fixtures above, because the
+// compiler already emits an exported symbol of type STT_OBJECT with a size,
+// and those are the properties the planner reads. Written as an asm block of
+// its own in .data, it breaks an LTO build: GCC attaches debug line
+// information to inline assembly, and the assembler rejects that information
+// in a data section.
 unsigned long long fixtureNotAFunction = 0x1122334455667788ULL;

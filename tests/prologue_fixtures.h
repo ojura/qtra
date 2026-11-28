@@ -1,58 +1,66 @@
 #pragma once
 
-// Functions whose opening bytes are known exactly, so a test can name the
-// answer it expects from the planner and mean it.
+// Functions whose opening bytes are known exactly, so
+// tests/hotpatch_selftest.cpp can expect an exact answer from the prologue
+// planner for each of them.
 
 #include <cstdint>
 
 extern "C" {
 
-// Adds one to its argument. Its prologue is whole instructions the decoder
-// reads, none of which names an address as a distance, and nothing in its body
-// branches back into them.
+// Adds one to its argument. Its prologue is made of whole instructions known
+// to the decoder. Their operands are registers and immediates, so they can be
+// copied unchanged, and the body does not branch back into them.
 int fixtureAddsOne(int value);
 
-// Not a function. Declared so a test can take its address and ask the planner
-// what it makes of a symbol whose bytes are data.
+// A data object, not a function. hotpatch_selftest passes its address to the
+// planner and expects a refusal, because the symbol's bytes are data.
 extern unsigned long long fixtureNotAFunction;
 
-// Reads a counter through an operand naming its address as a distance from the
-// instruction after it, so the copy has to have that distance corrected.
+// Reads a counter through an operand that gives the counter's address as a
+// distance from the instruction after it, so the copy of that instruction
+// needs a corrected distance.
 int fixtureCounter(void);
 extern int fixtureCounterStorage;
 
-// Opens with CPUID, which this decoder can step over but has not approved for
-// relocation. Planned, never called.
+// Opens with CPUID. The decoder knows its length, so the body sweep can step
+// over it, but CPUID is not approved for relocation. The test plans this
+// function and never calls it.
 int fixtureKnownButUnapproved(void);
 
-// Opens with a floating-point instruction, which this decoder does not read.
+// Opens with fldz, an x87 floating-point instruction. The decoder does not
+// read x87 instructions, so the planner refuses this function.
 int fixtureUndecodable(void);
 
-// Opens with a jump, which names where it goes as a distance from itself.
+// Each opens with a relative branch: fixtureOpensWithABranch with a short jump
+// to a place inside the bytes that would be taken, and fixtureOpensWithJrcxz
+// with JRCXZ, a branch that has no four-byte form.
 int fixtureOpensWithABranch(void);
 int fixtureOpensWithJrcxz(void);
 
-// Loops back to a place inside the bytes a jump would be written over.
+// Loops back to a place inside the bytes that would be overwritten by the
+// entry jump.
 int fixtureBranchesIntoItsPrologue(void);
 
 // Puts a value in r11 in its opening bytes and reads it afterwards.
 //
-// r11 is caller-saved, so a gateway at a function's entry may use it freely:
-// nothing has run yet. The jump back at the end of a relocated copy is not at
-// an entry, and the instructions just copied are the function's own. One of
-// them putting something in r11 that the rest of the function reads is exactly
-// this, and a jump through r11 there returns a different answer with no crash
-// to notice.
+// r11 is caller-saved, so a gateway at a function's entry may use it, because
+// at the entry the function has not started running. The jump back at the end
+// of a relocated copy is not at an entry. The instructions copied before it
+// are the function's own. In this function one of them puts a value in r11,
+// and the rest of the function reads that value. A jump back through r11 would
+// overwrite the value, and the function would return a different answer
+// without crashing.
 int fixtureKeepsAValueInR11(void);
 
-// Calls through a register in its opening bytes. Planned, never called: the
-// register holds nothing.
+// Calls through a register in its opening bytes. The test plans this function
+// and never calls it, because rax is not set up with an address to call.
 //
-//
-// A thread that has gone through that call is standing in the callee with its
-// return address inside the bytes a jump would be written over. Nothing that
-// reads instruction pointers sees it, and where the call goes is decided at run
-// time, so scanning the body cannot rule it out either.
+// A thread that has made that call is executing in the callee, with its return
+// address inside the bytes that would be overwritten by the entry jump. A
+// check that reads the threads' instruction pointers finds that thread outside
+// those bytes, and the call's destination is decided at run time, so a scan of
+// the body does not show where the call goes either.
 int fixtureCallsThroughARegister(void);
 
 } // extern "C"
