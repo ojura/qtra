@@ -30,11 +30,11 @@ it needs a reason good enough to state in the report.
 - The running host should not depend on a scratch development worktree. The
   host does not unload modules, so every file loaded by the host stays mapped
   until the host ends, and a file loaded from a development worktree keeps
-  that worktree in use for as long as the host runs. Load each file
-  needed by the host (a module, a delivery's module, a tracer, a probe) from a
-  location that remains when the worktree where the file was developed is
-  removed. This is a guideline, and a good reason overrides it: give the reason
-  in the report, and that worktree then stays until the host ends.
+  that worktree in use for as long as the host runs. Load each file needed by
+  the host (a module, a delivery's module, a tracer, a probe) from a location
+  that remains when the file's development worktree is removed. This is a
+  guideline, and a good reason overrides it: give the reason in the report,
+  and that worktree then stays until the host ends.
 - qtra can replace any part of the running application, all of it if needed.
   When a live reload looks out of reach, say what blocks it and what would
   remove the block. When one module cannot be replaced alone, replace the set
@@ -118,11 +118,12 @@ out and shorten the list.
   application would use it, the piece stays in that application, and the core
   gets a general mechanism that accepts such pieces: agentctl starts and
   recovers hosts, and each application supplies its manifest.
-- A place where the core falls short of the goals stated here is a defect to
-  fix when you find it, in a worktree, with a test. Whether it predates your
-  work does not matter, and review decides when a fix lands, not whether it is
-  built. Report each gap and how you closed it; if something blocks a fix, say
-  what blocks it and what removing the block takes.
+- When the core falls short of the goals stated here, the shortfall is a
+  defect: fix it when you find it, in a worktree, with a test. Whether the
+  defect predates your work does not matter, and review decides when a fix
+  lands, not whether it is built. Report each gap and how you closed it; if
+  something blocks a fix, say what blocks it and what removing the block
+  takes.
 
 ## Fix the process, not the spot
 
