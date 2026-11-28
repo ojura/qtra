@@ -10,8 +10,9 @@
 #include <dlfcn.h>
 #include <memory>
 
-// The patch.load command supplies its selected registry. Loading a record
-// does not require a CubePatches object or access to its bound entry.
+// The patch.load command passes in the currently selected registry. Loading
+// a record does not need a CubePatches object or access to the entry that
+// CubePatches binds.
 inline QJsonObject loadCubeEntryPatch(runtime_agent::ModuleRegistry& registry,
                                       const QString& path, QString& error)
 {
@@ -75,8 +76,10 @@ inline QJsonObject loadCubeEntryPatch(runtime_agent::ModuleRegistry& registry,
     return describe(*registry.adopt(std::move(module)));
 }
 
-// Owned by the application adapter in the same image as the registry
-// publisher. Until the candidate is selected, the old command answers.
+// A command layer over patch.load. Its owner is the application adapter that
+// is in the same image as the code that publishes the migrated registry. Until
+// a candidate registry is selected, the layer hands every request on to the
+// patch.load command below it.
 class CubePatchLoadLayer final {
 public:
     CubePatchLoadLayer() = default;
@@ -112,8 +115,9 @@ private:
             self.m_host.command_continue(request, nullptr);
             return;
         }
-        // loadCubeEntryPatch cannot borrow during validation, so neither
-        // module admission nor the loader runs in a candidate registry.
+        // The candidate registry refuses every borrow during validation, so
+        // loadCubeEntryPatch returns an error there before it admits or loads
+        // a module.
         const auto params = QJsonDocument::fromJson(parameters).object();
         QString error;
         const auto result = loadCubeEntryPatch(*registry, params.value(QStringLiteral("path")).toString(), error);
@@ -126,8 +130,10 @@ private:
         self.m_host.command_answer(request, json.constData(), nullptr, nullptr);
     }
 
-    // The layer keeps a pointer to this adapter until removed. A published
-    // adapter remains resident with its selected registry.
+    // The command layer holds a pointer to this object until remove() takes
+    // the layer away. remove() refuses while historicalSelection() returns a
+    // registry, so once a registry is published, this object must stay alive
+    // as long as that registry is selected.
     RuntimeAgentHost m_host{};
     std::uint64_t m_layer = 0;
 };

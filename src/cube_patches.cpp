@@ -35,8 +35,8 @@ CubePatches::~CubePatches()
     runtime_agent::PatchService::instance().setObserver({});
     QString ignored;
     (void)resetActivePatch(ignored);
-    // Modules are never closed: snippets may have installed callbacks whose
-    // machine code and static storage live in them.
+    // The loaded modules stay open: snippets may have installed callbacks
+    // whose machine code and static storage are in them.
 }
 
 QJsonObject CubePatches::loadPatchRecord(const QString& path, QString& error)
@@ -49,7 +49,8 @@ void CubePatches::refreshLabel()
     if (m_cube == nullptr) {
         return;
     }
-    // From one snapshot, so the state and the owner come from one instant.
+    // The state and the owner are read from one snapshot, so both describe
+    // the same moment.
     const runtime_agent::PatchStatus patch = m_patches.status();
     QString label = QStringLiteral("builtin");
     if (patch.state == runtime_agent::PatchState::GatewayReplacement) {
@@ -106,8 +107,9 @@ bool CubePatches::activateEntryPatch(const quint64 id,
         return false;
     }
 
-    // The old binding goes only once the new one is selected, so a switch does
-    // not pass through the built-in step.
+    // The old binding is released only after the new one is selected, so a
+    // switch from one replacement to another does not run the built-in step in
+    // between.
     if (m_entryBinding != 0) {
         QString releaseError;
         if (runtime_agent::PatchService::instance().unbind({m_entryBinding}, m_activeEntryModule,

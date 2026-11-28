@@ -34,9 +34,11 @@ struct CubeStepPatch {
 
 using CubeStepPatchInit = const CubeStepPatch* (*)();
 
-// The optimized host calls this through a function pointer. On GCC/x86-64 its
-// entry contains a reserved NOP area, allowing the raw hotpatch demo to redirect
-// it without relocating a real prologue.
+// The host's animation tick calls this function directly
+// (CubeWidget::advanceAnimation). With GCC or Clang on x86-64 the build reserves
+// a NOP area at its entry (-fpatchable-function-entry in CMakeLists.txt), so the
+// agent can redirect the function by writing into that area without relocating
+// the instructions of its prologue.
 RUNTIME_AGENT_EXPORT CubeStepOutput
 cube_step_builtin(const CubeStepInput* input) noexcept;
 

@@ -2,13 +2,15 @@
 
 #include <cmath>
 
-// Nothing here prepares this function for replacement. The entry pad, the
-// opaque object boundary that keeps callers from reasoning about this body, and
-// the identity rules are all set by the build; see the flags applied to this
-// file in CMakeLists.txt. A target does not carry its patchability in source.
+// The source of this function does not prepare it for replacement; the flags
+// that CMakeLists.txt applies to this file do. They reserve the NOP area at the
+// entry, keep the body in an ordinary object file so that callers in other
+// translation units are compiled against the declaration alone, and stop the
+// compiler from folding the body together with an identical one. A function
+// needs no change in its source to become replaceable.
 //
-// The visibility that lets the agent resolve this by name comes from
-// RUNTIME_AGENT_EXPORT on the declaration in cube_step_abi.h.
+// RUNTIME_AGENT_EXPORT on the declaration in cube_step_abi.h gives the function
+// the visibility that lets the agent resolve it by name.
 extern "C" CubeStepOutput cube_step_builtin(const CubeStepInput* input) noexcept
 {
     if (input == nullptr) {

@@ -24,8 +24,8 @@
 
 namespace {
 
-// What every cube command answers with, so a client that changed something and
-// a client that only asked read the same fields.
+// Every cube command answers with this object, so a client that changed the
+// cube and a client that only asked for its state read the same fields.
 QJsonObject cubeState(const CubeWidget& cube)
 {
     return QJsonObject{
@@ -50,9 +50,10 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
     CubeWidget& cube = *window.cubeWidget();
     bool registered = true;
 
-    // One entry per command, and the only place this application's set is
-    // written down. Each names the parameters it reads, and the agent refuses a
-    // request naming anything else before the handler runs.
+    // Registers one command. The calls below are the only list of this
+    // application's commands. Each call lists the parameters that its handler
+    // reads, and the agent refuses a request with any other parameter before
+    // the handler runs.
     const auto add = [&agent, &registered](const char* name,
                                            QStringList parameters,
                                            RuntimeAgent::CommandHandler handler) {
@@ -114,8 +115,9 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
                                                   const QJsonObject& parameters) {
         QString path = parameters.value(QStringLiteral("path")).toString();
         if (path.isEmpty()) {
-            // Only grows, and the pid is ours, so two captures in one run and
-            // two runs at once both land on names of their own.
+            // The counter only grows and the file name contains this
+            // process's pid, so two captures in one run and two runs at the
+            // same time each write a file of their own.
             static quint64 unnamedCaptures = 0;
             ++unnamedCaptures;
             path = QDir::temp().filePath(QStringLiteral("qt-runtime-cube-%1-%2.png")
@@ -199,9 +201,9 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
         agent.sendSuccess(client, requestId, modules.patchStatus());
     });
 
-    // A snippet asking for the render executor runs with the widget's context
-    // current, at the next paint. Queuing is the whole of it, so there is no
-    // way for this to fail to schedule.
+    // A snippet that asks for the render executor runs at the next paint, with
+    // the widget's context current. The executor only queues the call, so it
+    // always reports success.
     registered = agent.registerExecutor(QStringLiteral("render"),
                                         [&cube](std::function<void()> call) {
                                             cube.enqueueRenderCallback(std::move(call));
@@ -209,13 +211,14 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
                                         })
         && registered;
 
-    // Read on every hello, so a client that connects mid-run learns where the
-    // cube actually is.
+    // The agent reads this field for every hello, so a client that connects
+    // while the cube runs receives the cube's current state.
     registered = agent.registerHelloField(QStringLiteral("cube"),
                                           [&cube] { return QJsonValue(cubeState(cube)); })
         && registered;
-    // What a module replacing the step function has to have been compiled
-    // against, readable without loading one.
+    // The ABI version that a module replacing the step function must have
+    // been compiled against, so a client can check a module before loading
+    // it.
     registered = agent.registerHelloField(
                      QStringLiteral("cubePatchAbi"),
                      [] {
@@ -265,17 +268,18 @@ bool registerCubeProtocol(RuntimeAgent& agent, MainWindow& window, CubePatches& 
                          });
                      });
 
-    // The widget's signals, published through the agent. Sequence numbers,
-    // retained history and who is subscribed are all its business; which
-    // signals are worth an event is this application's.
+    // The widget's signals are published as events through the agent. The
+    // agent keeps the sequence numbers, the retained history and the
+    // subscriptions, and this application decides which signals become
+    // events.
     QObject::connect(&cube, &CubeWidget::stateChanged, &agent, [&agent, &cube] {
         agent.publishEvent(QStringLiteral("cube.stateChanged"), cubeState(cube));
     });
     QObject::connect(&cube, &CubeWidget::frameRendered, &agent,
                      [&agent](const qulonglong frame, const float angle) {
-                         // High-rate events are deliberately throttled. A real
-                         // client can install a native observer snippet when it
-                         // needs every frame.
+                         // Only every 60th frame is published. A client
+                         // that needs every frame can install a native
+                         // observer snippet (snippets/install_observer.cpp).
                          if ((frame % 60U) == 0U) {
                              agent.publishEvent(QStringLiteral("cube.frame"), QJsonObject{
                                  {QStringLiteral("frameIndex"), QString::number(frame)},

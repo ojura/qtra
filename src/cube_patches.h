@@ -10,19 +10,20 @@
 
 class CubeWidget;
 
-// The cube's patch commands: loading a module that offers a replacement for
-// the step function (a CubeStepPatch descriptor), selecting it, rolling it
-// back, reporting it, and the label the window shows for it.
+// The cube's patch commands. CubePatches loads a module that offers a
+// replacement for the step function (a CubeStepPatch descriptor), selects the
+// replacement, rolls it back, reports it, and keeps the window's label for it
+// up to date.
 //
-// Binding goes through the core's PatchService, the path a module's
-// patch_bind takes, so what admits the write and what the entry reaches are
-// decided in one place for both.
+// Binding goes through the core's PatchService, as a module's patch_bind call
+// does, so the same code decides for both whether the write into the entry is
+// admitted and which function the entry reaches.
 class CubePatches final {
 public:
     using LoadedModule = runtime_agent::ModuleRegistry::LoadedModule;
 
-    // Registers itself as the core's patch observer, so the label follows any
-    // binding of the step function, whoever made it.
+    // Registers the object as the core's patch observer, so the label is
+    // updated after every binding of the step function, whoever made it.
     explicit CubePatches(CubeWidget* cube);
     ~CubePatches();
 
@@ -31,8 +32,8 @@ public:
 
     [[nodiscard]] QJsonObject loadPatchRecord(const QString& path, QString& error);
 
-    // acceptIncompleteCoverage proceeds when the build could not establish that
-    // replacing the target reaches every call.
+    // With acceptIncompleteCoverage set, the binding goes ahead even when the
+    // build could not establish that replacing the target reaches every call.
     [[nodiscard]] bool activateEntryPatch(quint64 id,
                                           bool acceptIncompleteCoverage,
                                           QString& error);
@@ -42,16 +43,17 @@ public:
     [[nodiscard]] QJsonObject moduleStatus(quint64 id, bool* draining = nullptr) const;
 
 private:
-    // Puts the label back in step with what the entry reaches.
+    // Sets the label to the function that the step function's entry reaches.
     void refreshLabel();
     [[nodiscard]] bool resetActivePatch(QString& error);
 
     CubeWidget* m_cube = nullptr;
     runtime_agent::ModuleRegistry& m_registry;
-    // The step function's entry state, which the core's registry owns.
+    // The state of the step function's entry. The core's PatchRegistry owns
+    // it.
     runtime_agent::PatchManager& m_patches;
-    // The protocol's own binding and the module it belongs to, kept so
-    // rollback releases exactly that one.
+    // The binding made by the patch commands and the id of the module that
+    // owns it, kept so that rollback releases exactly this binding.
     quint64 m_activeEntryModule = 0;
     std::uint64_t m_entryBinding = 0;
 };

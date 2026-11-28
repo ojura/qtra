@@ -21,10 +21,11 @@
 
 class QOpenGLDebugLogger;
 
-// The layout of the vertex buffer initializeGeometry() fills: six faces, each
-// six vertices, each a position and a colour. Snippets that displace part of
-// that buffer depend on these numbers exactly. The widget owns the buffer, so
-// it states the layout, and every caller reads the one copy.
+// The layout of the vertex buffer filled by initializeGeometry(): six faces of
+// six vertices each, and each vertex is a position and a colour. Snippets that
+// displace part of the buffer rely on these exact numbers. The widget owns the
+// buffer, so these constants beside it are the single source of truth for the
+// layout, and every caller reads them here.
 inline constexpr int cubeFaceCount = 6;
 inline constexpr int cubeVerticesPerFace = 6;
 inline constexpr int cubeFloatsPerVertex = 6;
@@ -32,16 +33,17 @@ inline constexpr int cubeFloatsPerFace = cubeVerticesPerFace * cubeFloatsPerVert
 inline constexpr int cubeVertexCount = cubeFaceCount * cubeVerticesPerFace;
 inline constexpr int cubeVertexFloats = cubeFaceCount * cubeFloatsPerFace;
 
-// The camera distance and the axis the cube turns about, which paintGL() builds
-// its view and model matrices from. Anything drawing into the same frame has to
-// reproduce both exactly or it lands somewhere else. The widget owns the frame,
-// so it states the frame, and every caller reads the one copy.
+// The camera distance and the cube's spin axis. paintGL() builds its view and
+// model matrices from them, and anything drawn into the same frame has to use
+// both exactly, or it is drawn in the wrong place. The widget owns the frame,
+// so these constants are the single source of truth for it, and every caller
+// reads them here.
 //
-// Plain numbers, matching the layout constants above: what is stated is the
-// data, and each caller builds whatever vector type it needs where it needs one.
-// The axis is not normalized here because QMatrix4x4::rotate normalizes it. A
-// caller building a basis of its own normalizes where the reason for wanting a
-// unit vector is visible.
+// Like the layout constants above, these are plain numbers, and each caller
+// builds the vector type it needs from them where it needs one. The axis is
+// not normalized here because QMatrix4x4::rotate normalizes it. A caller that
+// builds a basis of its own normalizes the axis in its own code, where the
+// reason for needing a unit vector is visible.
 inline constexpr float cubeViewDistance = 5.4F;
 inline constexpr std::array<float, 3> cubeSpinAxis{0.72F, 1.0F, 0.31F};
 
@@ -79,7 +81,8 @@ public:
     void setActivePatchLabel(const QString& label);
 
     // Runs the callback from paintGL() while this widget's context is current.
-    // Loaded snippet DSOs are deliberately retained for the process lifetime.
+    // The host keeps loaded snippet modules mapped for the life of the
+    // process, so the code of a queued callback is still there when it runs.
     void enqueueRenderCallback(std::function<void()> callback);
 
     [[nodiscard]] bool captureFramebuffer(const QString& path, QString* error = nullptr);
@@ -124,8 +127,10 @@ private:
     qint64 m_lastTickNanoseconds = 0;
     float m_elapsedSeconds = 0.0F;
 
-    // These fields are intentionally interesting targets for -fno-access-control
-    // snippets. Changing them directly can bypass signals and invariants.
+    // These fields are meant as targets for snippets compiled with
+    // -fno-access-control. A snippet that writes them directly bypasses the
+    // setters, so the signals are not emitted and the setters' clamping and
+    // normalization do not run.
     float m_angleDegrees = 24.0F;
     float m_angularVelocity = 75.0F;
     bool m_wireframe = false;

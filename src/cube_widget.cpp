@@ -209,20 +209,23 @@ void CubeWidget::enqueueRenderCallback(std::function<void()> callback)
     }
 }
 
-// update() only asks for a repaint, and a window the compositor has stopped
-// sending frame callbacks to, whether covered, unfocused or on another
-// workspace, may never get one. Queued render work would then sit unfinished for as long
-// as the window stays hidden, which the caller sees as its request timing out
-// even though the snippet loaded correctly.
+// update() only asks for a repaint. When the compositor stops sending frame
+// callbacks to the window, because the window is covered, unfocused or on
+// another workspace, the repaint may not come while the window stays hidden.
+// Queued render work would wait unfinished for that whole time, and the caller
+// would see its request time out although the snippet loaded correctly.
 //
-// grabFramebuffer() renders through an FBO whatever the compositor is doing, so
-// one forced frame drains the whole queue. It only runs when a repaint has
-// failed to arrive on its own, so a visible window never reaches this.
+// grabFramebuffer() renders into a framebuffer object regardless of the
+// compositor, so one forced frame drains the whole queue. The watchdog calls
+// this function 100 ms after the last callback was queued, and it grabs only
+// when the queue still holds work, so a window that repaints within that time
+// does not reach the grab.
 //
 // grabFramebuffer() returns with this widget's context current and its
-// framebuffer bound. The scope puts back the context that was current before,
-// or releases this one when none was, so code that runs on the GUI thread
-// afterwards finds what it left (include/agent/current_context.h).
+// framebuffer bound. The scope makes the previously current context current
+// again, or releases this one when the thread did not have a current context
+// before, so code that runs on the GUI thread afterwards finds the context it
+// left current (include/agent/current_context.h).
 void CubeWidget::drainRenderQueueIfStalled()
 {
     bool pending = false;
@@ -248,8 +251,9 @@ bool CubeWidget::captureFramebuffer(const QString& path, QString* error)
 
     QImage image;
     {
-        // As in drainRenderQueueIfStalled: the capture draws a frame outside a
-        // paint, and the context current before is put back afterwards.
+        // As in drainRenderQueueIfStalled, the capture draws a frame outside a
+        // paint, and the scope makes the previously current context current
+        // again afterwards.
         const qtra::CurrentContextScope keepCurrent;
         image = grabFramebuffer();
     }
@@ -364,10 +368,11 @@ void CubeWidget::paintGL()
     m_program.setUniformValue("mvp", m_projection * view * model);
     m_program.setUniformValue("tint", m_tint);
     m_vertexArray.bind();
-    // Still a constant baked into this instruction, which is what makes a face
-    // undrawable from outside without rewriting its vertices. It is now the
-    // same constant the snippets read, so changing the mesh cannot leave them
-    // quietly addressing the old layout.
+    // The vertex count is compiled into this call as an immediate value, so a
+    // snippet that wants a face left undrawn has to rewrite the face's
+    // vertices or replace paintGL(). The snippets read the same constant from
+    // cube_widget.h, so a change to the mesh also changes the layout that they
+    // address.
     glDrawArrays(GL_TRIANGLES, 0, cubeVertexCount);
     m_vertexArray.release();
     m_program.release();
@@ -393,17 +398,17 @@ void CubeWidget::advanceAnimation()
         m_elapsedSeconds,
         m_frameIndex,
     };
-    // A direct call. Replacing this is the tooling's job, done by rewriting the
-    // function's own entry, so the application holds no pointer for it.
+    // A direct call. The agent's tooling replaces the function by rewriting its
+    // entry, so the application does not keep a function pointer for it.
     const CubeStepOutput output = cube_step_builtin(&input);
 
     m_angleDegrees = normalizeAngle(output.angle_degrees);
     m_tint = QVector3D(output.tint_r, output.tint_g, output.tint_b);
     m_scale = std::clamp(output.scale, 0.05F, 8.0F);
 
-    // Do not emit a high-frequency generic stateChanged signal every frame. The
-    // frameRendered event is the explicit high-rate channel and the agent
-    // throttles its publication by default.
+    // Do not emit stateChanged here on every frame. paintGL() emits
+    // frameRendered for every frame, and cube_protocol.cpp publishes it as a
+    // cube.frame event only for every 60th frame.
     update();
 }
 

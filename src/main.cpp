@@ -56,21 +56,24 @@ int main(int argc, char** argv)
 
     MainWindow window;
 
-    // Declared before the agent, so it is destroyed after it. Rolling the
-    // active patch back on the way out makes the cube emit, and the events
-    // registered below have the agent as their receiver: with the agent
-    // already gone, Qt has dropped them and that emission reaches nothing.
+    // Declared before the agent, so it is destroyed after the agent. Its
+    // destructor rolls the active patch back, and the cube emits
+    // activePatchChanged and stateChanged when its label changes. The
+    // connections registered below have the agent as their receiver, so by
+    // then Qt has dropped them, and the signals do not reach the destroyed
+    // agent.
     CubePatches modules(window.cubeWidget());
 
     std::unique_ptr<RuntimeAgent> agent;
     if (!parser.isSet(noAgentOption)) {
         agent = std::make_unique<RuntimeAgent>(
             &window, parser.value(socketOption), &application);
-        // Assembly is this file's job, and this is the line that says which
-        // application the agent is serving. The agent names none of it: the
-        // cube and patch commands, events, the render executor and hello fields
-        // are all registered from here. MainWindow is the wrong place for it,
-        // because then a window would have to know the protocol to be shown.
+        // This file assembles the application, and this call decides which
+        // application the agent serves. The agent's code does not mention the
+        // cube: the cube and patch commands, the events, the render executor
+        // and the hello fields are all registered from here. MainWindow does
+        // not register them, because the window would then depend on the
+        // protocol just to be shown.
         if (!registerCubeProtocol(*agent, window, modules)) {
             qFatal("the cube's commands collided with names the agent already had");
         }

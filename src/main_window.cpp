@@ -121,8 +121,9 @@ void MainWindow::startDemoJob()
                 return;
             }
 
-            // This stands in for TBB/domain work. The completion and progress
-            // protocol is the relevant part of the sample.
+            // The sleep takes the place of real work, such as point-cloud
+            // indexing with TBB. The sample demonstrates the protocol for
+            // progress and completion.
             QThread::msleep(55);
             const int percent = step * 5;
             QMetaObject::invokeMethod(this, [this, operationId, percent] {
