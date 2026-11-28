@@ -209,102 +209,113 @@ of them.
 
 ## A command bound to an input
 
-A Magic box command whose run is an event on one input states that input once,
-in a `DesCommand` (`booth/stage/des_commands.h`), and everything else about the
-pair follows from that binding and from the controller's answer:
+A Magic box command whose run posts an event to one input declares that input
+once, in a `DesCommand` (`booth/stage/des_commands.h`). Everything else about
+the command and its input follows from that binding and from the controller's
+answer:
 
 - the input's label in the model is the command line, such as `/dostava` or
   `/robot VIV`;
-- the command's blocked hook names what its input lacks when a run would not
-  take effect now: the event would be refused, or what it lacks will not come by
-  itself, such as a condition that does not hold or a resource out of service.
-  Arguments that do not post to the input are not marked by it; the popup shows
-  the marks ([The popup](stage.md#the-popup));
+- when a run would not take effect now, the command's blocked hook returns the
+  labels of the elements missing for its input. A run would not take effect
+  when the controller would refuse the event, or when a missing element will
+  not come by itself, such as a condition that does not hold or a resource out
+  of service. The hook blocks only the command alone and the arguments that post
+  to the input, and the popup marks the blocked rows with ⊗ ([The
+  popup](stage.md#the-popup));
 - a run whose event waits writes `čeka: …` on its console, with ` ili `
   between alternatives when any one of several rules would take it;
-- a run whose event is refused writes a ⊗ line for each element it lacked, and
-  its reply says why, from the controller's answer.
+- a run whose event is refused writes a ⊗ line for each missing element, and
+  its reply gives the reason from the controller's answer.
 
 | Command | Input |
 | --- | --- |
 | `/dostava` | `delivery` |
 | `/posveta` | `delivery` for its robot, and `say` for its spoken line |
 | `/robot <ime>` | `call.<ime>` |
-| `/slika`, `/slika iduća`, `/slika prethodna` | `photo`; `/slika uključi`, `isključi` and `stanje` ask the service and do not post |
+| `/slika`, `/slika iduća`, `/slika prethodna` | `photo`, through the service: the service puts the requested photograph in its state, and the stage posts it to `photo`; `/slika uključi`, `isključi` and `stanje` only switch or report the service's rotation |
 | `/odbrojavanje` | `countdown` |
 | `/pauza` | `pause` |
 | `/dalje`, `/natrag` | `next`, `previous` |
 | `/reci` | `say` |
-| `/ples` and its direct jumps, such as `/kolo` | `dance` |
+| `/ples` and its direct jumps, such as `/kolo` | `dance`; `/ples auto` and `/ples zadrži` only set the rotation's timer and do not post |
 | `/konfeti` | `confetti` |
 
 ## The guard
 
-The stage's and the dance's callbacks build and delete widgets, which must not
-happen inside Qt's repaint. Both modules register the same guard,
-`party::drawingGuard()` (`booth/stage/des_commands.h`): it refuses while
-`qtra::drawingWidget()` names a widget, and says whether that widget is the
-cube, whose paint the render executor runs in. `drawingWidget()` reads Qt's own
-marks of a drawing in progress (`include/agent/painting.h`): it names the cube
-inside every `paintGL()`, also one the cube forces through `grabFramebuffer()`
-while its window gets no frames, and stops naming it as soon as `paintGL()` has
-returned. While it refuses, the engine holds
-evaluations back as [Guards](../../docs/discrete-events.md#guards) describes.
-The modules' run and release are kept off the render executor by the host,
-since both descriptors declare `gui`. The controller's model lists the two guards by their owners, `partyStage` and
-`partyDance`, with what each answers now.
+The stage's and the dance's callbacks build and delete widgets, and that must
+not happen inside Qt's repaint. Both modules register the same guard,
+`party::drawingGuard()` (`booth/stage/des_commands.h`). The guard refuses while
+`qtra::drawingWidget()` returns a widget, and its reason says whether that
+widget is the cube: the render executor runs inside the cube's paint.
+`drawingWidget()` reads Qt's own marks of a drawing in progress
+(`include/agent/painting.h`). It returns the cube inside every `paintGL()`,
+including a `paintGL()` forced by the cube through `grabFramebuffer()` while its
+window gets no frames, and returns null again as soon as `paintGL()` has
+returned. While the guard refuses, the engine holds evaluations back as
+described in [Guards](../../docs/discrete-events.md#guards). The host keeps the
+modules' run and release off the render executor, because the descriptors of
+both modules declare the executor `gui`. The controller's model lists the two
+guards in `guards`, each with the object that registered it as `owner`
+(`partyStage` or `partyDance`) and its current answer as `refuses`.
 
-## Settings that reach the controller
+## Settings that concern the controller
 
-Of the settings `/postavi` lists ([Magic box commands](stage.md#magic-box-commands)):
+Four of the settings listed by `/postavi` ([Magic box
+commands](stage.md#magic-box-commands)) concern the controller or its board:
 
-- `govor` switches the service's speech; the stage reads it back from the state
-  and keeps `voice` out of service while it is off;
-- `vicevi` switches the service's `autoJokes`, which the stage's own asides
-  need;
-- `slike` switches the service's photo rotation (`bookEnabled`), whose
-  photographs come to the `photo` input;
-- `zumiranje` belongs to the board and leaves the controller as it is.
+- `govor` switches the service's speech; the stage reads the setting back from
+  the state and keeps `voice` out of service while speech is off;
+- `vicevi` switches the service's `autoJokes`, and the stage offers its own
+  asides only while `autoJokes` is on;
+- `slike` switches the service's photo rotation (`bookEnabled`), and the
+  rotation's photographs come to the `photo` input;
+- `zumiranje` switches the board's enlarging of the flow in focus and does not
+  change the controller.
 
 ## The quiet scene
 
 The condition `awake` is off while the scene mode is `quiet`. Three rules read
-it: the stage's own aside (`caption.aside`), a photograph (`photo.begin`) and the
-playlist's news (`brings.{R}`). While it is off:
+it: `caption.aside` for the stage's own aside, `photo.begin` for a photograph
+and `brings.{R}` for the playlist's news. While `awake` is off:
 
-- a photograph and the playlist's news wait in their inputs, which are of the
-  kind `latest` and so keep only the newest of each; when the scene wakes, their
-  rules take them. The stage withdraws a photograph whose time runs out while it
-  waits;
-- an aside is an input of the kind `now`, and the stage posts one only when the
-  aside's rule could fire at once, so asides stop;
-- dropping the condition asks the jobs whose rules read it to finish: an aside
-  or a photograph on screen ends, and its rule frees the band or the centre. A
-  robot already out with the news goes on, because the fleet's jobs do not end
-  early. A service cue and a commanded delivery did not read the condition and
-  go on as well;
-- `/slika` names what the photograph would lack instead of asking the service
-  for one.
+- a photograph and the playlist's news wait in their inputs. Both inputs are of
+  the kind `latest`, so each keeps only its newest event, and when the scene
+  wakes, their rules take the waiting events. When a waiting photograph's time
+  runs out, the stage withdraws it;
+- `aside` is an input of the kind `now`, and the stage posts an aside only when
+  the aside's rule could fire at once, so the stage stops offering asides;
+- when the condition drops, the controller asks every job that can end early,
+  and whose part read the condition on its way, to finish: an aside or a
+  photograph on screen ends, and its rule frees the band or the centre. A robot
+  already out with the news goes on, because the fleet's jobs do not end early.
+  A service cue and a commanded delivery go on as well, because their rules do
+  not read the condition;
+- `/slika` does not ask the service for a photograph: its run writes a ⊗ line
+  for the missing condition, `živa scena`, and its reply gives the same reason.
 
 ## The countdown and the confetti
 
 `/odbrojavanje` posts a `countdown` event, and `count.begin` starts the
-`counting` job when the dial is free. A second countdown asks the running one to
-finish; the stage then posts `cut` and reports the completion together, so
-`count.cut` releases the dial without a finale and the waiting countdown takes
-it. At zero the stage posts `zero` and reports the completion together, and
-`count.zero` starts the `finale` job and feeds the dance's `confetti` input:
+`counting` job when the dial is free. When a second countdown waits for the
+dial, the controller asks the running countdown to finish. The stage then
+reports the completion together with a `cut` event, so `count.cut` releases the
+dial without a finale and the waiting countdown takes the dial. At zero, the
+stage reports the completion together with a `zero` event, and `count.zero`
+starts the `finale` job and feeds the dance's `confetti` input:
 
 ```text
 count.zero:     counting ⊗ zero → finale, confetti
 ```
 
 The fed event enters `confetti` with the data `{"cause": "count.zero", "part":
-<the countdown's part>}`, and the dance's `fire` rule takes it with the cannons
-in the same evaluation, so the cannons fire with the finale word. Only a
-`/konfeti` volley answers a console run. While the dance module is not loaded,
-`confetti` is not registered: `count.zero` still fires and the finale shows, and
-the model lists `confetti` among the rule's `missing`.
+<the countdown's part>}`, and the dance's `fire` rule takes the event together
+with the cannons in the same evaluation, so the cannons fire with the finale
+word. A volley answers a console run only when `/konfeti` asked for it; a volley
+fed by a rule, such as the countdown's finale, has no run to answer. While the
+dance module is not loaded, `confetti` is not registered: `count.zero` still
+fires and the finale shows, and the model lists `confetti` among the rule's
+`missing`.
 
 ## On the stage
 
