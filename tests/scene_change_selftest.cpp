@@ -1,17 +1,24 @@
-// Checks how things change over time on the scene (include/demo/scene.h).
-// The fade level (scene::Fade::Level and Fade::Wait) moves at the fade's pace
-// towards shown or hidden from where it stands, and reports itself moving
-// until it has reached its end and in the step that reaches it, also in a step
-// with no time elapsed, as the first step after a frame clock starts, so a
-// caller that stops stepping when nothing moves does not stop a level before
-// it has begun. A follower (scene::motion) reports the speed of its last step
-// while it follows a target that moves on a little each frame, so a slow
-// drift counts as motion, and zero once it has arrived. A performer among
-// other actors (scene::OverlapSides) takes the floor points' side of a
-// standing actor when it stands too, and otherwise holds a side while they
-// overlap, starting on the floor points' side unless its held sides rule it
-// out; fellows keep one held side between them, and a cycle of them resolves
-// the same way in every frame.
+// This test checks how things on the scene (include/demo/scene.h) change over
+// time.
+//
+// A fade level (scene::Fade::Level, and the level inside Fade::Wait) moves
+// toward shown or hidden at the fade's pace, starting from its current value.
+// advance() reports the level as moving until it reaches its end, even in a
+// step of zero seconds such as the first step after a frame clock starts, and
+// in the step that reaches the end. A caller that stops stepping once every
+// level is at rest therefore does not stop a level before the level has
+// started to move.
+//
+// A follower (scene::motion) reports the speed of its last step while it
+// follows a target that moves a little each frame, so a slow drift counts as
+// motion. Once the follower has arrived, it reports a speed of zero.
+//
+// A performer among other actors (scene::OverlapSides) takes the floor points'
+// side of a standing actor when the performer stands too. Otherwise it holds a
+// side while the two overlap, and the hold starts on the floor points' side
+// unless the performer's held sides rule that side out. Two fellows read one
+// record of the side held between them, and a cycle of held sides between
+// fellows resolves the same way in every frame.
 #include "demo/scene.h"
 
 #include <cstdio>
@@ -32,12 +39,14 @@ int main()
     using scene::Fade;
     const double whole = Fade::seconds;
 
-    // A hidden level asked to show, with no time elapsed yet: still moving.
+    // A hidden level that is asked to show reports moving in a step of zero
+    // seconds, although it stays hidden.
     Fade::Level opening;
     check(opening.advance(true, 0), "a level that is to show and has not moved reports moving");
     check(opening.hidden(), "no time elapsed leaves it where it was");
-    // Halfway, then past its end: moving in every step up to and including
-    // the one that reaches shown, and then at rest.
+    // The level then takes one step to halfway and one past its end. It
+    // reports moving in every step up to and including the one that reaches
+    // shown, and it is at rest after that.
     check(opening.advance(true, whole / 2), "halfway it is moving");
     check(!opening.hidden() && !opening.shown(), "halfway it is between");
     check(opening.advance(true, whole), "the step that reaches shown reports moving");
@@ -45,8 +54,9 @@ int main()
     check(!opening.advance(true, whole), "a shown level asked to show is at rest");
     check(!opening.advance(true, 0), "a shown level asked to show is at rest with no time elapsed");
 
-    // A shown level asked to hide, with no time elapsed: still moving; a
-    // change of mind halfway turns back from where it stands.
+    // A shown level that is asked to hide reports moving in a step of zero
+    // seconds. A change of mind a quarter of the way turns the level back from
+    // its current value.
     Fade::Level closing(true);
     check(closing.advance(false, 0), "a level that is to hide and has not moved reports moving");
     check(closing.advance(false, whole / 4), "a quarter of the way it is moving");
@@ -56,17 +66,19 @@ int main()
     check(closing.advance(false, 2 * whole), "the step that reaches hidden reports moving");
     check(closing.hidden() && !closing.advance(false, 0), "a hidden level asked to hide is at rest");
 
-    // A wait shows only once it has lasted, so before then its level is at
-    // rest at hidden; the step in which it has lasted starts it moving.
+    // A wait shows only once it has lasted longer than Fade::waitSeconds, so
+    // until then its level stays hidden and at rest. The step that takes the
+    // wait past waitSeconds starts its level moving.
     Fade::Wait wait;
     check(!wait.advance(true, Fade::waitSeconds / 2), "a short wait shows nothing and is at rest");
     check(wait.hidden(), "a short wait stays hidden");
     check(wait.advance(true, Fade::waitSeconds), "a wait that has lasted starts to show");
     check(wait.advance(false, 0) && !wait.hidden(), "an ended wait starts to fade out, with no time elapsed yet");
 
-    // A follower whose target moves on 2.4 pixels a frame at 10 frames a
-    // second, as a drift back to a mark does on a slow host, reaches it each
-    // step and moves at 24 pixels a second, which it reports.
+    // The target of this follower moves 2.4 pixels a frame at 10 frames a
+    // second, as a drift back to a mark does on a slow host. The follower
+    // reaches the target in each step, moves at 24 pixels a second and reports
+    // that speed.
     namespace motion = scene::motion;
     motion::Follower follower;
     double now = 0;
@@ -78,27 +90,33 @@ int main()
         check(std::abs(at.x() - target.x()) < 1e-9, "a slow target is reached each step");
         check(std::abs(motion::pixelsPerSecond(follower) - 24) < 1e-6, "a follower reaching a slow target reports its speed");
     }
-    // The last pixels of a drift: a target that moves on less than the
-    // follower's arrival distance each frame still counts as motion.
+    // step() places a follower on its target at once when the target is closer
+    // than top / 1000 pixels, where top is the top speed (0.18 pixels here).
+    // In the last pixels of a drift the target moves 0.05 pixels a frame, so
+    // the follower is placed on it in every step, and the follower still
+    // reports the speed of that motion.
     for (int frame = 0; frame < 5; ++frame) {
         now += .1; target -= QPointF(.05, 0);
         motion::follow(follower, target, now, 1440);
         check(std::abs(motion::pixelsPerSecond(follower) - .5) < 1e-6, "a follower creeping after its target reports its speed");
     }
-    // Once the target stands still, the follower arrives and reports zero.
+    // Once the target stops moving, the follower arrives and reports a speed
+    // of zero.
     now += .1; motion::follow(follower, target, now, 1440);
     now += .1; motion::follow(follower, target, now, 1440);
     check(motion::pixelsPerSecond(follower) == 0, "an arrived follower reports no speed");
-    // A target far away is approached at no more than the top speed.
+    // The speed of a follower that approaches a distant target stays at or
+    // below the top speed.
     follower = {};
     motion::follow(follower, QPointF(), 0, 1440);
     for (int frame = 1; frame <= 30; ++frame) motion::follow(follower, QPointF(1000, 0), frame * .05, 1440);
     check(motion::pixelsPerSecond(follower) <= motion::topSpeed(1440) + 1e-9, "a far target is approached at most at the top speed");
     check(motion::pixelsPerSecond(follower) > 0, "a follower on its way to a far target is moving");
 
-    // A spring that draws an offset back toward zero draws it as far in a
-    // second at 10 steps a second as at 60: at the drift's top speed far from
-    // zero, and by its exponential share near it.
+    // springBack() draws an offset back toward zero by the same distance in a
+    // second, to within half a pixel, at 10 steps a second as at 60. Far from
+    // zero the offset moves at the drift's top speed (`most`), and near zero
+    // it shrinks by the share 1 - exp(-rate * seconds) in each step.
     const auto drift = [](QPointF offset, int stepsPerSecond) {
         for (int step = 0; step < stepsPerSecond; ++step)
             offset += motion::springBack(offset, 3, QPointF(144, 360), 1.0 / stepsPerSecond);
@@ -110,8 +128,8 @@ int main()
               "a second of drift is the same at 10 and at 60 steps a second");
     }
     check(std::abs(drift(QPointF(200, 0), 60).x() - 56) < 1e-6, "far from its mark the drift moves at its top speed");
-    // The drift ends: within a few seconds the offset is zero, and a follower
-    // of it reports no speed.
+    // The drift ends: within four seconds the offset reaches exactly zero, and
+    // a follower of the offset reports a speed of zero.
     {
         QPointF offset(4, -3);
         motion::Follower follower;
@@ -125,19 +143,22 @@ int main()
         check(offset == QPointF(), "a drift back to the mark ends at the mark");
         check(motion::pixelsPerSecond(follower) == 0, "a follower of an ended drift reports no speed");
     }
-    // A step lasts the time since the follower's last one, at most longestStep.
+    // A step lasts the time since the follower's last step, at most
+    // longestStep, and a follower's first step lasts zero seconds.
     motion::Follower timed;
     check(motion::stepSeconds(timed, 5) == 0, "a follower's first step lasts no time");
     motion::follow(timed, QPointF(), 5, 1440);
     check(std::abs(motion::stepSeconds(timed, 5.02) - .02) < 1e-9, "a step lasts the time since the last one");
     check(motion::stepSeconds(timed, 9) == motion::longestStep, "a step lasts at most longestStep");
 
-    // A performer among other actors (scene::OverlapSides). Where both
-    // drawings stand on the floor, their floor points give their order in
-    // every frame; where one does not, the performer holds a side while they
-    // overlap, starting on the floor points' side unless the sides it keeps
-    // rule that out. Each case below follows from that. Larger depth is
-    // farther; a "drone" does not stand, a "walker" does.
+    // These cases check a performer among other actors (scene::OverlapSides).
+    // Where both drawings stand on the floor, their floor points give their
+    // order in every frame. Where one of them does not stand, the performer
+    // holds a side while the two overlap, and the hold starts on the floor
+    // points' side unless the performer's held sides rule that side out. Each
+    // case below follows from these two rules. A larger depth is farther away.
+    // The performers called "drone" do not stand, and those called "walker"
+    // do.
     {
         const auto actor = [](const char* name, float depth, QRect bounds, bool stands = false) {
             scene::Sprite sprite;
@@ -163,7 +184,8 @@ int main()
                 actors << given.toObject().value(QStringLiteral("actor")).toString();
             return actors;
         };
-        // Beside an actor, a performer stands at its own depth on either side.
+        // A performer that does not overlap an actor is drawn at its own
+        // depth, in front of the actor or behind it.
         scene::OverlapSides beside;
         const std::vector<scene::Sprite> far{actor("ball", 5, QRect(100, 0, 40, 40))};
         beside.beginFrame();
@@ -171,9 +193,10 @@ int main()
         beside.beginFrame();
         check(beside.hold("drone", 6, false, over, far, "drone") == 6, "beside an actor a performer changes sides freely");
 
-        // A drone over a hanging ball keeps the side the floor points gave
-        // when the overlap began, and counts the change its floor point asks
-        // for once.
+        // A drone over a hanging ball keeps the side given by the floor points
+        // when the overlap began. Its floor point then asks for the other side
+        // in each of the next two frames, and the drone counts that change
+        // once as refused.
         scene::OverlapSides held;
         const std::vector<scene::Sprite> ball{actor("ball", 5, QRect(10, 10, 40, 40))};
         held.beginFrame();
@@ -184,20 +207,23 @@ int main()
         held.hold("drone", 4, false, over, ball, "drone");
         check(refused(held, "drone") == 1, "a change of side asked for over several frames counts once as refused");
 
-        // Held behind the ball, the drone begins to overlap a nearer record.
-        // The floor points put it in front of the record, but that side would
-        // take it in front of the ball it is held behind, so it starts behind
-        // the record, the side its holds allow, and nothing conflicts.
+        // The drone, held behind the ball, begins to overlap a record that is
+        // nearer than the ball. The floor points would put the drone in front
+        // of the record, but that would also take it in front of the ball, and
+        // the drone holds the side behind the ball. Its hold on the record
+        // therefore starts behind the record, on the side allowed by its
+        // holds, and its bounds do not conflict.
         const std::vector<scene::Sprite> both{actor("ball", 5, QRect(10, 10, 40, 40)), actor("record", 4.5F, QRect(-10, 20, 40, 40))};
         held.beginFrame();
         check(held.hold("drone", 4, false, over, both, "drone") > 5, "a hold that the held sides rule out starts on the side they allow");
         check(conflicts(held, "drone") == 0, "a hold started on the allowed side does not conflict");
         check(refused(held, "drone") == 2, "the record's side its floor point asks to change counts as refused");
 
-        // A hold that ended does not reach into a new one: once the drone no
-        // longer overlaps the ball, a record it begins to overlap starts on
-        // the floor points' side, in front, although the drone was drawn
-        // behind the ball and the record in the frame before.
+        // A hold ends with its overlap and does not constrain a new hold. Once
+        // the drone stops overlapping the ball and begins to overlap a record,
+        // its hold on the record starts on the floor points' side, in front,
+        // although its depth in the frame before was behind both the ball and
+        // the record.
         scene::OverlapSides ended;
         ended.beginFrame();
         ended.hold("drone", 6, false, over, ball, "drone");
@@ -207,16 +233,17 @@ int main()
         ended.beginFrame();
         check(ended.hold("drone", 4, false, over, record, "drone") == 4, "a new hold starts on the floor points' side");
 
-        // A performer absent from the frame before begins afresh.
+        // A performer that was absent from the frame before starts afresh: its
+        // holds are cleared, and it takes its sides from its floor point.
         held.beginFrame();
         held.beginFrame();
         check(held.hold("drone", 4, false, over, both, "drone") == 4, "a performer that begins afresh takes its sides from its floor point");
 
         // A walker passing a standing dancer takes the floor points' side in
-        // every frame: it is drawn at its own depth (within `margin` of the
-        // dancer's while their floor points are level), behind the dancer
-        // while its floor point is behind and in front once it is in front,
-        // and it refuses and conflicts with nothing.
+        // every frame. It is drawn at its own depth (within `margin` of the
+        // dancer's depth while the two floor points are level): behind the
+        // dancer while its floor point is behind, and in front once its floor
+        // point is in front. Its refused and conflict counts stay at zero.
         {
             scene::OverlapSides sides;
             const std::vector<scene::Sprite> dancer{actor("dancer", 5, QRect(10, 10, 40, 40), true)};
@@ -230,12 +257,12 @@ int main()
             check(refused(sides, "walker") == 0 && conflicts(sides, "walker") == 0, "a walker passing a standing dancer refuses and conflicts with nothing");
         }
 
-        // The tram screenshot: a walker was held behind a standing kolo dancer
-        // at the back of the ring when the act changed, and the standing tram
-        // body arrived while the dancer was still fading out. Standing
-        // drawings take the floor points' side, so the walker stands at its
-        // floor point in front of the body in every frame, whatever it was
-        // drawn behind before.
+        // A walker is drawn behind a standing dancer of the kolo, at the back
+        // of the ring, when the act changes, and the standing body of the tram
+        // arrives while the dancer is still fading out. Standing drawings take
+        // the floor points' side, so in every frame after the body arrives,
+        // the walker is drawn at its floor point's depth in front of the body,
+        // even though it was drawn behind the dancer before.
         {
             scene::OverlapSides sides;
             const QRect overlapping(0, 0, 40, 40);
@@ -253,11 +280,13 @@ int main()
             check(inFront, "a walker stays in front of the standing tram body it stands in front of");
         }
 
-        // A walker held behind a set piece that does not stand (the city
-        // behind the tram) when the standing body arrives in front of it: the
-        // floor points' order is kept first, so the walker gives up its side
-        // of the set piece once and stands in front of both, and then holds
-        // the side of the set piece it is drawn on.
+        // A walker is held behind a set piece that does not stand (the city
+        // behind the tram) while its floor point moves to the front. Then the
+        // standing body of the tram arrives between the walker's floor point
+        // and the city. OverlapSides gives the floor points' order precedence
+        // over any hold, so the walker gives up its side of the set piece
+        // once, is drawn in front of both, and from then on holds its new
+        // side, in front of the set piece.
         {
             scene::OverlapSides sides;
             const QRect overlapping(0, 0, 40, 40);
@@ -275,8 +304,8 @@ int main()
         }
 
         // A walker over a ground actor, such as the rails, is drawn at its own
-        // depth: the ground lies under every standing drawing, and the rule
-        // keeps no side of it.
+        // depth: the ground lies under every standing drawing, so hold()
+        // leaves ground actors out and does not hold a side of them.
         {
             scene::OverlapSides sides;
             scene::Sprite rails = actor("rails", cubeViewDistance, QRect(0, 0, 400, 40));
@@ -287,8 +316,9 @@ int main()
         }
 
         // Two walkers passing each other take the floor points' side in every
-        // frame: each is drawn at its own depth (within `margin` of the other's
-        // while their floor points are level), and they keep no held side.
+        // frame. Each is drawn at its own depth (within `margin` of the
+        // other's depth while the two floor points are level), and
+        // OverlapSides does not record a held side between them.
         {
             scene::OverlapSides sides;
             const QRect overlapping(0, 0, 40, 40);
@@ -306,11 +336,12 @@ int main()
             check(sides.pairs_.empty(), "two walkers keep no held side between them");
         }
 
-        // Two drones (fellows) that overlap each other and the same two
-        // dancers while their floor points cross: each frame the owner passes them
-        // through hold() in the same order, against the frame before. The
-        // one in front stays in front, both stay between the dancers, and
-        // neither jumps: each follows its own depth within its bounds.
+        // Two drones (fellows) overlap each other and the same two dancers
+        // while their floor points cross. In each frame the test passes them
+        // through hold() in the same order, as an owner does, with the actors'
+        // depths of the frame before. The drone in front stays in front, both
+        // stay between the dancers, and neither jumps: each is drawn at its
+        // own depth, clamped to its bounds.
         {
             scene::OverlapSides sides;
             const QRect overlapping(0, 0, 40, 40);
@@ -333,13 +364,14 @@ int main()
             check(conflicts(sides, "A") == 0 && conflicts(sides, "B") == 0, "two fellows that hold each other's side do not conflict");
         }
 
-        // Two dancers circling past each other while a drone overlaps both,
-        // as EagleRed does in the kolo: the drone is behind the front dancer
-        // and in front of the back one, its floor point asks for the front,
-        // and the dancers' depths cross. When both sides cannot be kept, the
-        // performer keeps the one that leaves it nearest to where it was
-        // drawn, behind the dancer it was pressed against, gives up its side
-        // of the other one, and passes it once; it does not jump.
+        // Two dancers circle past each other while a drone overlaps both, as
+        // EagleRed does in the kolo. The drone starts behind dancer.1, the
+        // dancer in front, and in front of dancer.2. Its floor point asks for
+        // the front, so it is soon drawn at the bound just behind dancer.1. As
+        // the dancers' depths cross, the drone's two sides conflict. The drone
+        // keeps its side of dancer.1, because that side leaves it nearest to
+        // its depth in the frame before. It gives up its side of dancer.2 and
+        // passes dancer.2 once, without a jump.
         {
             scene::OverlapSides sides;
             const QRect overlapping(0, 0, 40, 40);
@@ -350,7 +382,8 @@ int main()
                 const std::vector<scene::Sprite> before{actor("dancer.1", front, overlapping, true), actor("dancer.2", back, overlapping, true),
                                                         actor("P", drawn, overlapping)};
                 sides.beginFrame();
-                // Its floor point walks towards the front, 0.05 a frame.
+                // Its floor point moves toward the front by 0.05 a frame until
+                // it reaches depth 4.
                 const float next = sides.hold("P", std::max(4.F, 5.5F - frame * .05F), false, over, before, "P");
                 if (frame > 0) largest = std::max(largest, std::abs(next - drawn));
                 behindFront = behindFront && next > front;
@@ -365,17 +398,18 @@ int main()
                   "the conflict record says which dancer's side was given up");
         }
 
-        // A drone carried in front of another by a dancer: A is in front of
-        // B and B in front of C, and C must stay in front of a dancer that
-        // comes nearer than A. C keeps its side of the dancer and gives up its
-        // side of B, which becomes the side it is drawn on, in front of B.
-        // When C then begins to overlap A in front of it, every side agrees
-        // with where the three are drawn (C, A, B from the front), so they
-        // stay where they are in every frame and none of them conflicts.
+        // A dancer that comes nearer pushes one drone in front of another. A
+        // is in front of B, B is in front of C, and C holds its side in front
+        // of a dancer that comes nearer than A. C keeps its side of the dancer
+        // and gives up its side of B; from then on C is drawn in front of B
+        // and holds that side. When C then widens to overlap A as well, C is
+        // already in front of A, so every side agrees with the depths of the
+        // three drones (C, A, B from the front). The drones stay at the same
+        // depths in every frame, and their conflict counts do not grow.
         {
             scene::OverlapSides sides;
-            // A overlaps B, and B overlaps A and C, side by side; the dancer
-            // stands apart, where C begins.
+            // A and B overlap side by side, and C starts apart from them, on
+            // the same rectangle as the dancer.
             const QRect dancerAt(300, 0, 40, 40);
             std::map<QString, float> at{{"A", 5}, {"B", 6}, {"C", 7}};
             std::map<QString, QRect> where{{"A", QRect(0, 0, 40, 40)}, {"B", QRect(30, 0, 40, 40)}, {"C", dancerAt}};
@@ -388,18 +422,22 @@ int main()
                 at["B"] = sides.hold("B", 6, false, where["B"], before, "B");
                 at["C"] = sides.hold("C", ownC, false, where["C"], before, "C");
             };
-            // A and B overlap: A in front. C, apart, overlaps a dancer behind it.
+            // A and B overlap, with A in front. C, apart from them, overlaps a
+            // dancer behind it.
             step(9, true, 7);
             step(9, true, 7);
-            // C stretches to overlap B as well, behind it, but not A.
+            // C widens to overlap B as well, behind B, but not A.
             where["C"] = QRect(60, 0, 280, 40);
             step(9, true, 7);
-            // C's floor point moves to the front; B holds it behind. The
-            // dancer it stays in front of comes nearer than A, and C keeps its
-            // side of the dancer: the side it held of B gives way.
+            // C's floor point moves to the front (depth 3), and the hold
+            // between B and C keeps C behind B. The dancer comes nearer than
+            // A, and C stays in front of the dancer. A hold of an act's actor
+            // takes precedence over a hold of a fellow, so C keeps its side of
+            // the dancer and gives up its side of B.
             for (float dancer = 9; dancer > 4; dancer -= .25F) step(dancer, true, 3);
             check(at["C"] < at["A"], "a fellow keeps its side of a dancer and lets the side it held of a fellow give way");
-            // C now overlaps A in front of it, and the dancer leaves.
+            // C now widens to overlap A as well, in front of A, and the dancer
+            // leaves.
             where["C"] = QRect(0, 0, 340, 40);
             step(4, false, 3);
             std::vector<std::map<QString, float>> frames;
@@ -414,12 +452,14 @@ int main()
                   "after a side is given up, the fellows' sides agree and none conflicts");
         }
 
-        // Three drones whose sides form a cycle: A in front of B, B in front
-        // of C, and C in front of A, in the order they go through hold(). The
-        // cycle cannot be kept. It resolves in the first frame and the same
-        // way in every frame after it: A and B keep their side, and C, last in
-        // the frame, keeps the side that leaves it where it was drawn (behind
-        // B), gives up its side of A, and from then on stands behind A.
+        // The sides held between three drones form a cycle: A is in front of
+        // B, B in front of C, and C in front of A. The drones go through
+        // hold() in the order A, B, C. The three sides contradict each other,
+        // so the cycle cannot be kept. It resolves in the first frame and the
+        // same way in every frame after it: A and B keep their sides, and C,
+        // last in the frame, keeps the side that leaves it at its depth in the
+        // frame before (behind B), gives up its side of A, and from then on is
+        // drawn behind A.
         {
             scene::OverlapSides sides;
             const QRect overlapping(0, 0, 40, 40);
@@ -433,7 +473,8 @@ int main()
             };
             step();
             step();
-            // The side between A and C turned around: C is to stay in front.
+            // The test reverses the side held between A and C, so that C is to
+            // stay in front of A.
             sides.pairs_[std::minmax(QStringLiteral("A"), QStringLiteral("C"))].nearer = QStringLiteral("C");
             std::vector<std::map<QString, float>> frames;
             for (int frame = 0; frame < 10; ++frame) { step(); frames.push_back(at); }
