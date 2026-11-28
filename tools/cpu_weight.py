@@ -1,31 +1,32 @@
 #!/usr/bin/env python3
-"""How the CPU is shared between the hosts that run live and the work that
-agents start beside them.
+"""Share the CPU between the hosts that run live and the work started beside
+them by agents.
 
-A live host draws every frame on its GUI thread, which wakes a few hundred
-times per frame. Test runs, their display servers and hosts, and builds take
-every CPU they can get for as long as they run. Three things keep them apart:
+A live host draws every frame on its GUI thread, and the GUI thread wakes a
+few hundred times per frame. Test runs, their display servers and hosts, and
+builds take all the CPU time available to them for as long as they run.
+Three mechanisms keep the two kinds of work apart:
 
 - **Groups and weights.** Under systemd the kernel shares a contended CPU
   between sibling control groups by their CPUWeight, so each kind of process
-  runs in a transient systemd user scope (systemd.scope(5)). Background work,
-  which is a test process with everything it starts and each cmake, ninja,
-  preprocessor, compiler and linker run of the build oracle, goes into a scope
-  in the user manager's BACKGROUND_SLICE; all of those scopes share that
-  slice's one weight, however many agents test and build at once. A live host
-  goes into a scope of its own at the top of the user manager, beside
+  runs in a transient systemd user scope (systemd.scope(5)). Background work
+  is a test process with every process it starts, and each cmake, ninja,
+  preprocessor, compiler and linker run of the build oracle. It goes into a
+  scope in the user manager's BACKGROUND_SLICE, and all of those scopes share
+  the slice's one weight, however many agents test and build at once. A live
+  host goes into a scope of its own at the top of the user manager, beside
   app.slice, session.slice and background.slice, with LIVE_HOST_CPU_WEIGHT.
 - **Cores.** Background work runs on every CPU except the LIVE_HOST_CORES
   fastest physical cores (live_cpus), and a live host's threads run on those.
-  Sharing a core with background work slows the GUI thread even when it never
-  waits: an efficiency core, or a busy SMT sibling on a performance core,
-  takes longer per frame.
-- **The live host's slice.** Each thread of a live host asks the scheduler for
-  a LIVE_HOST_SLICE_US slice (sched_setattr, sched_runtime), so a thread that
-  wakes on a busy CPU runs after at most that much of the running task's
-  slice, instead of the default one.
+  Sharing a core with background work slows the GUI thread even when the
+  thread does not wait for the CPU: on an efficiency core, or beside a busy
+  SMT sibling on a performance core, a frame takes longer.
+- **The live host's slice.** place_live_host asks the scheduler for a
+  LIVE_HOST_SLICE_US slice for each thread of a live host (sched_setattr,
+  sched_runtime), so a thread that wakes on a busy CPU runs after at most
+  that much of the running task's slice, instead of after the default slice.
 
-The tree under the user manager then reads:
+The tree under the user manager then looks like this:
 
     user@UID.service              (the cpu controller is on here)
     ├─ app.slice          100     terminals, agents' sessions, browser
@@ -35,12 +36,13 @@ The tree under the user manager then reads:
     └─ qtra-host-….scope 1000     each live host, on live_cpus(),
                                   every thread with a short slice
 
-None of this needs root: the user manager places processes in the user's own
-cgroup tree, and a process sets the CPUs and the slice of its owner's threads.
-When this process cannot reach the user manager (no systemd, no user bus, no
-systemd-run or busctl), processes stay in the group they were started in, and
-the first attempt says so once on standard error; the cores and the slice are
-set all the same. placement() reports where a process runs.
+Root is not needed for any of this: the user manager places processes in the
+user's own cgroup tree, and a process may set the CPUs and the slice of any
+thread of its own user. When this process cannot reach the user manager,
+because systemd, the user bus, systemd-run or busctl is missing, processes stay
+in their original group, and the first attempt prints the reason once on
+standard error; the cores and the slice are set anyway. placement() reports where a
+process runs.
 
     python3 tools/cpu_weight.py show PID            where a process runs, as JSON
     python3 tools/cpu_weight.py live PID            make a running host a live host
@@ -48,9 +50,10 @@ set all the same. placement() reports where a process runs.
     python3 tools/cpu_weight.py run -- COMMAND...   run a command as background work, such as a
                                                     build run by hand
 
-A test process's background scope ends with it: once it ends, however it
-ends, a watcher ends every process left in its scope (end_with), so a host or
-a display server it started does not keep drawing after it.
+A test process's background scope ends with the process: once the test
+process ends, however it ends, a watcher (end_with) ends every process left in
+its scope, so a host or a display server started by the test does not keep
+drawing after it.
 """
 
 from __future__ import annotations
@@ -71,64 +74,68 @@ import sys
 import time
 from typing import Any, Iterable, Sequence
 
-# Run as a script, this file is also the module cpu_weight, so a module that
-# imports cpu_weight gets this one.
+# When this file runs as a script, it registers itself as the module
+# cpu_weight, so a module that imports cpu_weight gets this module, not a
+# second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("cpu_weight", sys.modules[__name__])
 
 # systemd's slice for a user's background tasks (systemd.special(7)). systemd's
 # own unit gives it CPUWeight=30, against 100 for app.slice and session.slice,
-# where the user's programs and the desktop run, so all background work
-# together gets less than a third of what either of those gets when the CPU is
-# contended, and all of it when they are idle. The weight is the slice's own
-# and is read from it (placement), not restated here.
+# where the user's programs and the desktop run. All background work together
+# therefore gets less than a third of the CPU time of either slice when the
+# CPU is contended, and all of the CPU time when they are idle. This module
+# does not restate the weight: placement() reads it from the slice.
 BACKGROUND_SLICE = "background.slice"
 # Each background scope's weight inside BACKGROUND_SLICE: systemd's default,
-# the same as each other member of the slice has. Setting a weight makes each
-# scope a group of its own there, so a test run and each build step share the
-# slice equally whatever their niceness: a test process runs at niceness 10
-# (private_display.TEST_NICENESS), and in one group with builds at niceness 0
-# its hosts got a tenth of a build's share and left requests unanswered for
-# seconds.
+# the same weight as every other member of the slice. Setting a weight makes
+# each scope a group of its own there, so a test run and each build step share
+# the slice equally whatever their niceness. A test process runs at niceness
+# 10 (private_display.TEST_NICENESS), and in one group with builds at niceness
+# 0 its hosts would get a tenth of a build's share and leave requests
+# unanswered for seconds.
 BACKGROUND_SCOPE_CPU_WEIGHT = 100
-# The slice a live host's scope goes into: the user manager's root slice, whose
-# group is the user manager's own, so the scope's weight competes with
-# app.slice, session.slice and background.slice directly.
+# The slice for a live host's scope: the user manager's root slice. Its group
+# is the user manager's own group, so the scope's weight competes directly with
+# app.slice, session.slice and background.slice.
 LIVE_HOST_SLICE = "-.slice"
-# A live host's weight: ten times app.slice's and session.slice's 100. A
-# group's weight is divided among the CPUs its runnable threads are on, so a
+# A live host's weight: ten times the 100 of app.slice and session.slice. A
+# group's weight is divided among the CPUs that hold its runnable threads, so a
 # busy slice with many threads brings a small share to each CPU, and a host
 # whose GUI thread is its one busy thread brings most of its weight to that
-# thread's CPU. Measured on a 32-thread machine at load 46 to 58: a thread
+# thread's CPU. Measured on a 32-thread machine at load 46 to 58, a thread
 # that wakes every 2 ms waited 330 to 410 us per wakeup in app.slice and 100
-# to 210 us in a scope of this weight. The weight alone did not shorten the
-# live host's waits, which come from its GUI thread waking a few hundred
-# times per frame onto busy CPUs: moved between its terminal's scope and a
-# scope of this weight every 25 s at load 33 to 46, it waited 24.3 and 22.8 ms
-# per frame. LIVE_HOST_SLICE_US is what shortens those.
+# to 210 us in a scope of this weight. The weight alone does not shorten the
+# live host's waits. They come from its GUI thread waking a few hundred times
+# per frame onto busy CPUs: a host moved between its terminal's scope and a
+# scope of this weight every 25 s, at load 33 to 46, waited 24.3 ms per frame
+# in its terminal's scope and 22.8 ms in a scope of this weight.
+# LIVE_HOST_SLICE_US shortens those waits.
 LIVE_HOST_CPU_WEIGHT = 1000
-# The slice each thread of a live host asks for, in microseconds, the
-# shortest the kernel grants. A woken thread runs once the running task has
-# used up to its own slice, and a woken thread with a shorter slice than the
-# running one's may take the CPU at once; the default here is 2.8 ms (the
-# kernel's base slice of 0.7 ms times 4). Measured on a live host at
-# load 31 to 36, alternating every 25 s over four rounds: its GUI thread waited
-# 11.0 ms per frame at 14.3 frames a second with the default slice, and 1.2 ms
-# at 16.6 frames a second with this one. A thread the host starts later takes
-# its creator's slice.
+# The slice requested for each thread of a live host, in microseconds: the
+# shortest slice granted by the kernel. A woken thread runs once the running
+# task has used up its slice, and a woken thread with a shorter slice than the
+# running task's may take the CPU at once. The default slice on the measured
+# machine is 2.8 ms (the kernel's base slice of 0.7 ms times 4). Measured on a
+# live host at load 31 to 36, alternating between the two slices every 25 s
+# over four rounds, its GUI thread waited 11.0 ms per frame at 14.3 frames a
+# second with the default slice, and 1.2 ms per frame at 16.6 frames a second
+# with this one. A thread started later by the host inherits its creator's
+# slice.
 LIVE_HOST_SLICE_US = 100
 # How many of the fastest physical cores (with their SMT siblings) are kept for
-# live hosts. A live host's busy threads, its GUI thread at 40 to 100 %
-# of a core, Mesa's driver thread and its audio thread, fit in two. Per frame
-# its GUI thread took 7.2 ms on a performance core and 10.9 ms on an
-# efficiency core of an i9-14900HX at load 13, and 30 to 42 ms at load 33 to
-# 46 while background work shared its cores. A machine with fewer than
-# MIN_CORES_TO_KEEP physical cores keeps none, so background work there has
-# every core.
+# live hosts. A live host has three busy threads, and they fit in two cores:
+# its GUI thread at 40 to 100 % of a core, Mesa's driver thread and its audio
+# thread. On an i9-14900HX at load 13, the GUI thread took 7.2 ms per frame on
+# a performance core and 10.9 ms on an efficiency core, and at load 33 to 46 it
+# took 30 to 42 ms while background work shared its cores. A machine with
+# fewer than MIN_CORES_TO_KEEP physical cores does not keep any core for live
+# hosts, so background work there runs on every core.
 LIVE_HOST_CORES = 2
 MIN_CORES_TO_KEEP = 8
-# Scope units this module starts are named <prefix>-<role>-<random>.scope, so
-# `systemctl --user list-units 'qtra-*'` lists them.
+# The scope units started by this module are named
+# <prefix>-<role>-<random>.scope, so `systemctl --user list-units 'qtra-*'`
+# lists them.
 UNIT_PREFIX = "qtra"
 # How long a move into a new scope may take before it counts as failed.
 MOVE_SECONDS = 5.0
@@ -137,7 +144,8 @@ _said_unavailable = False
 
 
 def cgroup(pid: int | str = "self") -> str | None:
-    """The cgroup v2 path of a process, from /proc/<pid>/cgroup, or None."""
+    """Return the cgroup v2 path of a process, read from /proc/<pid>/cgroup, or
+    None."""
     try:
         text = Path(f"/proc/{pid}/cgroup").read_text()
     except OSError:
@@ -146,8 +154,8 @@ def cgroup(pid: int | str = "self") -> str | None:
 
 
 def unit_of(path: str | None) -> str | None:
-    """The scope or service unit a cgroup path belongs to (its last component
-    that names a unit), or None."""
+    """Return the scope or service unit of a cgroup path, that is, its last
+    component that ends in .scope or .service, or None."""
     for part in reversed((path or "").split("/")):
         if part.endswith((".scope", ".service")):
             return part
@@ -155,12 +163,13 @@ def unit_of(path: str | None) -> str | None:
 
 
 def in_background(pid: int | str = "self") -> bool:
-    """Whether a process runs inside BACKGROUND_SLICE."""
+    """Return whether a process runs inside BACKGROUND_SLICE."""
     return f"/{BACKGROUND_SLICE}/" in f"{cgroup(pid) or ''}/"
 
 
 def in_live_scope(pid: int | str = "self") -> bool:
-    """Whether a process runs in a live host's scope this module made."""
+    """Return whether a process runs in a live host's scope made by this
+    module."""
     return (unit_of(cgroup(pid)) or "").startswith(f"{UNIT_PREFIX}-host-")
 
 
@@ -174,8 +183,9 @@ def _say_unavailable(reason: str) -> None:
 
 @functools.lru_cache(maxsize=1)
 def user_manager() -> str | None:
-    """None when the user's systemd manager can place processes in scopes;
-    otherwise why not. Asked once per process."""
+    """Return None when the user's systemd manager can place processes in
+    scopes, and otherwise the reason why it cannot. The answer is computed
+    once per process."""
     for tool in ("systemd-run", "busctl"):
         if shutil.which(tool) is None:
             return f"{tool} is not installed"
@@ -192,7 +202,7 @@ def user_manager() -> str | None:
 # --- cores -------------------------------------------------------------------
 
 def _cpu_list(text: str) -> list[int]:
-    """The CPUs of a kernel CPU list such as "0-3,8,10-11"."""
+    """Return the CPUs of a kernel CPU list such as "0-3,8,10-11"."""
     cpus: list[int] = []
     for part in text.strip().split(","):
         if part:
@@ -202,14 +212,15 @@ def _cpu_list(text: str) -> list[int]:
 
 
 def _cpu_text(cpus: Iterable[int]) -> str:
-    """A CPU list as taskset -c reads it."""
+    """Return a CPU list in the form read by taskset -c."""
     return ",".join(str(cpu) for cpu in sorted(cpus))
 
 
 @functools.lru_cache(maxsize=1)
 def _cores() -> tuple[tuple[int, ...], ...]:
-    """The machine's online physical cores, each as its CPUs (SMT siblings),
-    fastest first: by the highest clock the core reaches, then by number."""
+    """Return the machine's online physical cores, each as the tuple of its
+    CPUs (SMT siblings), fastest first: sorted by the highest clock reached by
+    the core, then by number."""
     system = Path("/sys/devices/system/cpu")
     try:
         online = _cpu_list((system / "online").read_text())
@@ -231,9 +242,9 @@ def _cores() -> tuple[tuple[int, ...], ...]:
 
 
 def live_cpus() -> list[int]:
-    """The CPUs kept for live hosts: the LIVE_HOST_CORES fastest physical cores
-    with their SMT siblings, or none on a machine with fewer than
-    MIN_CORES_TO_KEEP cores."""
+    """Return the CPUs kept for live hosts: the LIVE_HOST_CORES fastest
+    physical cores with their SMT siblings, or an empty list on a machine with
+    fewer than MIN_CORES_TO_KEEP cores."""
     cores = _cores()
     if len(cores) < MIN_CORES_TO_KEEP:
         return []
@@ -241,13 +252,14 @@ def live_cpus() -> list[int]:
 
 
 def background_cpus() -> list[int]:
-    """The CPUs background work runs on: every online CPU except live_cpus()."""
+    """Return the CPUs for background work: every online CPU except
+    live_cpus()."""
     kept = set(live_cpus())
     return sorted(cpu for core in _cores() for cpu in core if cpu not in kept)
 
 
 def threads(pid: int) -> list[int]:
-    """The thread IDs of a running process."""
+    """Return the thread IDs of a running process."""
     try:
         return sorted(int(entry.name) for entry in Path(f"/proc/{pid}/task").iterdir())
     except OSError:
@@ -255,10 +267,11 @@ def threads(pid: int) -> list[int]:
 
 
 def _every_thread(pid: int, change: Any) -> list[int]:
-    """Calls change(tid) for each thread of a process, listing them again until
-    a pass finds none it has not changed, so a thread started meanwhile by one
-    it had not reached yet is changed too; a thread started later by one it
-    changed takes the change from its creator. Returns the threads changed."""
+    """Call change(tid) for each thread of a process, and list the threads
+    again until a pass finds only threads already changed. A thread started
+    meanwhile by a thread not yet reached is then changed too, and a thread
+    started later by a changed thread inherits the change from its creator.
+    Return the threads changed."""
     done: set[int] = set()
     while True:
         new = [tid for tid in threads(pid) if tid not in done]
@@ -273,8 +286,8 @@ def _every_thread(pid: int, change: Any) -> list[int]:
 
 
 def set_cpus(pid: int, cpus: Sequence[int]) -> list[int]:
-    """Lets every thread of a process run only on `cpus`; nothing when `cpus`
-    is empty. Returns the threads changed."""
+    """Let every thread of a process run only on `cpus`, and leave the threads
+    unchanged when `cpus` is empty. Return the threads changed."""
     if not cpus:
         return []
     return _every_thread(pid, lambda tid: os.sched_setaffinity(tid, cpus))
@@ -282,7 +295,8 @@ def set_cpus(pid: int, cpus: Sequence[int]) -> list[int]:
 
 # --- the slice ---------------------------------------------------------------
 
-# sched_setattr and sched_getattr (sched_setattr(2)) by machine.
+# The system call numbers of sched_setattr and sched_getattr
+# (sched_setattr(2)) for each machine.
 _SCHED_ATTR_CALLS = {"x86_64": (314, 315), "aarch64": (274, 275), "riscv64": (274, 275)}
 
 
@@ -303,8 +317,9 @@ def _sched_call(number: int, tid: int, attr: _SchedAttr, *extra: int) -> None:
 
 
 def thread_slice_us(tid: int) -> float | None:
-    """The slice a thread runs with, in microseconds (sched_getattr's
-    sched_runtime), or None where it cannot be read."""
+    """Return a thread's slice in microseconds (sched_getattr's
+    sched_runtime), or None when the machine's system call number is not
+    known here or reading the slice fails."""
     calls = _SCHED_ATTR_CALLS.get(platform.machine())
     if calls is None:
         return None
@@ -317,8 +332,8 @@ def thread_slice_us(tid: int) -> float | None:
 
 
 def set_thread_slice(tid: int, micros: int) -> None:
-    """Asks the scheduler for a `micros` slice for one thread, its policy and
-    niceness as they are; 0 gives it the default slice back."""
+    """Ask the scheduler for a `micros` slice for one thread, and keep its
+    policy and niceness; 0 restores the default slice."""
     calls = _SCHED_ATTR_CALLS.get(platform.machine())
     if calls is None:
         raise OSError(f"sched_setattr's number on {platform.machine()} is not known here")
@@ -331,8 +346,8 @@ def set_thread_slice(tid: int, micros: int) -> None:
 
 
 def set_slice(pid: int, micros: int) -> list[int]:
-    """Sets the slice of every thread of a process (set_thread_slice).
-    Returns the threads changed."""
+    """Set the slice of every thread of a process (set_thread_slice), and
+    return the threads changed."""
     return _every_thread(pid, lambda tid: set_thread_slice(tid, micros))
 
 
@@ -343,11 +358,11 @@ def _unit_name(role: str) -> str:
 
 
 def scope_command(command: Sequence[str], *, role: str, slice_: str, weight: int) -> list[str]:
-    """`command` prefixed with systemd-run, which starts a scope in `slice_`
-    with `weight`, moves itself there and then executes `command` in its own
-    place, so the PID, the environment, the descriptors and the working
-    folder stay the caller's. `command` alone when the user manager cannot
-    be used."""
+    """Return `command` prefixed with systemd-run. systemd-run starts a scope
+    in `slice_` with `weight`, moves itself there and then executes `command`
+    in its own place, so the PID, the environment, the descriptors and the
+    working folder stay the caller's. Return `command` alone when the user
+    manager is not available (user_manager)."""
     reason = user_manager()
     if reason is not None:
         _say_unavailable(reason)
@@ -358,18 +373,19 @@ def scope_command(command: Sequence[str], *, role: str, slice_: str, weight: int
 
 
 def _on_cpus(command: Sequence[str], cpus: Sequence[int]) -> list[str]:
-    """`command` started by taskset on `cpus`, or as it is when `cpus` is
-    empty or taskset is missing."""
+    """Return `command` prefixed with taskset for `cpus`, or `command`
+    unchanged when `cpus` is empty or taskset is missing."""
     if not cpus or shutil.which("taskset") is None:
         return list(command)
     return ["taskset", "-c", _cpu_text(cpus), *command]
 
 
 def background_command(command: Sequence[str]) -> list[str]:
-    """The command that runs `command` as background work: in a scope of its
-    own in BACKGROUND_SLICE, on background_cpus(). A caller that runs there
-    already, as a test process does, gets `command` as it is, and the command
-    runs in the caller's scope on the caller's CPUs."""
+    """Return the command that runs `command` as background work: in a scope
+    of its own in BACKGROUND_SLICE, on background_cpus(). A caller that
+    already runs in BACKGROUND_SLICE, as a test process does, gets `command`
+    unchanged, and the command runs in the caller's scope on the caller's
+    CPUs."""
     if in_background():
         return list(command)
     return scope_command(_on_cpus(command, background_cpus()), role="build", slice_=BACKGROUND_SLICE,
@@ -377,17 +393,17 @@ def background_command(command: Sequence[str]) -> list[str]:
 
 
 def run_in_background(command: Sequence[str], **options: Any) -> subprocess.CompletedProcess:
-    """subprocess.run of `command` as background work (background_command),
-    with the same options."""
+    """Run `command` with subprocess.run as background work
+    (background_command), passing the options on."""
     return subprocess.run(background_command(command), **options)
 
 
 def live_host_command(command: Sequence[str]) -> list[str]:
-    """The command that starts a live host: in a scope of its own with
-    LIVE_HOST_CPU_WEIGHT, on live_cpus(). Once it answers, place_live_host
-    gives each of its threads the live slice. A caller that runs as background
-    work, such as a test, gets `command` as it is, and its host stays in the
-    caller's scope on the caller's CPUs."""
+    """Return the command that starts a live host in a scope of its own with
+    LIVE_HOST_CPU_WEIGHT, on live_cpus(). Once the host answers,
+    place_live_host gives each of its threads the live slice. A caller that
+    runs as background work, such as a test, gets `command` unchanged, and its
+    host stays in the caller's scope on the caller's CPUs."""
     if in_background():
         return list(command)
     return scope_command(_on_cpus(command, live_cpus()), role="host", slice_=LIVE_HOST_SLICE,
@@ -402,11 +418,13 @@ def _busctl(*arguments: str) -> subprocess.CompletedProcess:
 
 
 def move_into_scope(pids: Sequence[int], *, role: str, slice_: str, weight: int) -> dict[str, Any]:
-    """Moves running processes, each with all its threads, into one new scope
-    in `slice_` with `weight` (StartTransientUnit with their PIDs, as terminals
-    place the shells they start). The processes each started before stay where
-    they are; the ones they start afterwards start in the new scope. Returns
-    "moved" and the scope's "unit", or "reason" when nothing was moved."""
+    """Move running processes, each with all its threads, into one new scope
+    in `slice_` with `weight` (StartTransientUnit with their PIDs, the call
+    used by terminals to place their shells). Their earlier children stay
+    where they are, and children started after the move start in the new
+    scope. Return a dict with "moved", the scope's "unit" once the user
+    manager accepted the scope, and "reason" when the processes were not
+    moved."""
     reason = user_manager()
     running = [pid for pid in pids if cgroup(pid) is not None]
     if reason is None and not running:
@@ -436,14 +454,15 @@ def move_into_scope(pids: Sequence[int], *, role: str, slice_: str, weight: int)
 
 
 def move_to_background(pid: int | None = None) -> dict[str, Any]:
-    """Makes a test process (this one by default) background work, so that
-    everything it starts afterwards is too: moves it into a background scope
-    of its own, unless it made the one it runs in, and lets its threads run
-    only on background_cpus(). A process inside another process's background
-    scope, such as a test that a test started, gets a scope of its own too.
-    Everything left in the scope ends with the process (end_with), so a host or
-    a display server it started does not outlive it, however it ends. Returns
-    where it runs (placement), with "moved"."""
+    """Make a test process (this one by default) background work, so that
+    every process it starts afterwards is background work too: move it into a
+    background scope of its own, unless it already runs in a scope made for it
+    by this module, and let its threads run only on background_cpus(). A
+    process inside another process's background scope, such as a test started
+    by another test, gets a scope of its own too. Every process left in the
+    scope ends with the process (end_with), so a host or a display server
+    started by it does not outlive it, however it ends. Return where the
+    process runs (placement), with "moved"."""
     pid = os.getpid() if pid is None else pid
     before = cgroup(pid)
     owner = _scope_owners.get(unit_of(before))
@@ -459,18 +478,19 @@ def move_to_background(pid: int | None = None) -> dict[str, Any]:
     return {**placement(pid), **moved}
 
 
-# The background scopes this process made, by unit, with the start time of the
-# process each was made for.
+# The background scopes made by this process, by unit, each with the start
+# time of its test process.
 _scope_owners: dict[str | None, str | None] = {}
-# How long the processes left in a scope have to end after its owner ended,
-# from SIGTERM to SIGKILL: Xvfb removes its socket and lock file when it ends
-# on SIGTERM.
+# How long the processes left in a scope get to end after the scope's owner
+# ended, from SIGTERM to SIGKILL. Xvfb needs this time because it removes its
+# socket and lock file when it ends on SIGTERM.
 END_GRACE_SECONDS = .5
 
 
 def _start_time(pid: int) -> str | None:
-    """A process's start time in clock ticks after boot (/proc/<pid>/stat,
-    field 22), which tells it apart from a later process with its PID."""
+    """Return a process's start time in clock ticks after boot
+    (/proc/<pid>/stat, field 22). The start time tells the process apart from
+    a later process with the same PID."""
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
     except (OSError, IndexError):
@@ -478,18 +498,19 @@ def _start_time(pid: int) -> str | None:
 
 
 def end_with(pid: int, unit: str) -> None:
-    """Starts a watcher in `unit` that waits for `pid` to end and then ends
-    every process left in the scope: SIGTERM, and SIGKILL for those still there
-    after END_GRACE_SECONDS. The watcher runs in a session of its own, outside
-    the process's children, so it is there however the process ends."""
+    """Start a watcher in `unit` that waits for `pid` to end and then ends
+    every process left in the scope: with SIGTERM, and with SIGKILL for the
+    processes still there after END_GRACE_SECONDS. The watcher runs in a
+    session of its own and is not a child of the process, so it keeps running
+    however the process ends."""
     subprocess.run(["setsid", "--fork", sys.executable, str(Path(__file__).resolve()), "end-with",
                     str(pid), str(_start_time(pid)), unit],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 def _end_scope_with(pid: int, start: str, unit: str) -> None:
-    """The watcher of end_with: waits for the process, then ends the scope it
-    runs in, itself last."""
+    """Run the watcher of end_with: wait for the process, then end every
+    process in the watcher's own scope, the watcher itself last."""
     path = cgroup()
     if unit_of(path) != unit:
         return
@@ -525,10 +546,10 @@ def _end_scope_with(pid: int, start: str, unit: str) -> None:
 
 
 def make_background(pids: Sequence[int]) -> dict[str, Any]:
-    """Makes running processes background work: those not in BACKGROUND_SLICE
-    go into one new background scope, and every thread of each runs only on
-    background_cpus(). For processes started before they could be started as
-    background work."""
+    """Make running processes background work: the processes not in
+    BACKGROUND_SLICE go into one new background scope, and every thread of
+    each process runs only on background_cpus(). This is for processes that
+    were started before they could be started as background work."""
     outside = [pid for pid in pids if not in_background(pid)]
     moved = move_into_scope(outside, role="test", slice_=BACKGROUND_SLICE,
                             weight=BACKGROUND_SCOPE_CPU_WEIGHT) if outside else {"moved": False}
@@ -538,12 +559,12 @@ def make_background(pids: Sequence[int]) -> dict[str, Any]:
 
 
 def place_live_host(pid: int) -> dict[str, Any]:
-    """Makes a running host a live host: moves it into a live scope of its own
-    (LIVE_HOST_CPU_WEIGHT) unless it is in one already, lets every thread of it
-    run only on live_cpus(), and gives every thread the LIVE_HOST_SLICE_US
-    slice; a thread it starts later takes both from its creator. A host that
-    runs as background work, as a test's host does, is left as it is. Returns
-    where it runs (placement), with "moved"."""
+    """Make a running host a live host: move it into a live scope of its own
+    (LIVE_HOST_CPU_WEIGHT) unless it is in one already, let every thread of it
+    run only on live_cpus(), and give every thread the LIVE_HOST_SLICE_US
+    slice. A thread started later by the host inherits both settings from its
+    creator. A host that runs as background work, as a test's host does, is
+    left as it is. Return where the host runs (placement), with "moved"."""
     if in_background(pid):
         return {**placement(pid), "moved": False, "reason": "it runs as background work, as a test's host does"}
     before = cgroup(pid)
@@ -567,10 +588,10 @@ def _cgroup_weight(path: str) -> int | None:
 
 
 def placement(pid: int | str = "self") -> dict[str, Any]:
-    """Where a process runs: its cgroup, its unit, its kind (live, background
-    or other), the weight of its own group and of the group under the user
-    manager that it competes in, as the kernel holds them (None where the cpu
-    controller is not on for that group), the CPUs its main thread may run on,
+    """Return where a process runs: its cgroup, its unit, its kind (live,
+    background or other), the CPU weight of its own group and of its top-level
+    group under the user manager, read from the kernel (None where the cpu
+    controller is not on for a group), the CPUs allowed for its main thread,
     and its main thread's slice in microseconds."""
     path = cgroup(pid)
     kind = "live" if in_live_scope(pid) else "background" if in_background(pid) else "other"
