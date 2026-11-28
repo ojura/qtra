@@ -16,48 +16,53 @@
 namespace runtime_agent {
 namespace {
 
-// Everything a handler touches. Lock-free is checked, not assumed: a handler
-// that blocked on a lock inside an atomic would be the deadlock this exists to
-// avoid, written by the compiler.
+// The handler touches only atomics of these types, and these assertions check
+// that each type is lock-free: an atomic implemented with a lock could block
+// the handler on that lock, and preventing such a deadlock is the purpose of
+// this code.
 static_assert(std::atomic<int>::is_always_lock_free);
 static_assert(std::atomic<unsigned>::is_always_lock_free);
 static_assert(std::atomic<const void*>::is_always_lock_free);
 
 constexpr std::size_t maxParked = 1024;
 
-// Which stop a handler belongs to.
+// Each stop takes the next number from generation and sends it with its
+// signals.
 //
-// A signal sent to a thread that never accepted it stays pending, and arrives
-// whenever that thread next becomes interruptible. That can be long after the
-// stop it belonged to was abandoned. Every handler compares the generation it
-// wakes into against the one it was sent for, so a late arrival counts for
-// nothing and parks nobody.
+// A signal sent to a thread that has not accepted it stays pending, and it
+// arrives when that thread next becomes interruptible. That can be long after
+// its stop was abandoned. Every handler compares the number in its signal
+// (si_value) with the number of the active stop (activeGeneration), so a late
+// signal is not counted and does not park its thread.
 std::atomic<unsigned> generation{0};
 std::atomic<unsigned> arrivals{0};
-// How many handlers are executing, counted before anything else they do and
-// uncounted on every way out.
+// inside counts the handlers that are executing: a handler increments it
+// before anything else it does and decrements it on every way out.
 //
-// This is what a stop can wait for. Waiting for the signals it sent to arrive
-// waits forever when one went to a thread that has the signal blocked: it stays
-// pending until that thread unblocks it, which may be never. A handler that is
-// running will finish.
+// A stop waits for this count to reach zero. Waiting for every signal it sent
+// to arrive could wait forever, because a signal sent to a thread that has it
+// blocked stays pending until the thread unblocks it, and the thread may never
+// do that. A handler that is running finishes once its stop releases it.
 std::atomic<unsigned> inside{0};
 std::atomic<bool> released{true};
 
-// Two separate facts, which one flag cannot carry.
+// These two variables hold separate facts, and one flag could not hold both.
 //
-// controllerBusy says a stop owns this machinery, and stays true until every
-// handler from it has left. activeGeneration says which stop a handler may
-// belong to, and is cleared first so a signal delivered from that moment on is
-// recognised as late and returns without touching anything.
+// controllerBusy is true while a stop owns the counters, slots and flags in
+// this file, and it stays true until every handler from that stop has left. activeGeneration holds the
+// number of the active stop, and a handler belongs to a stop only when its
+// signal has that number in si_value. A finishing stop clears activeGeneration
+// first, so a signal delivered from then on is recognised as late and returns
+// without counting itself or recording a slot.
 //
-// With one flag doing both, clearing it to let late signals go also let the
-// next stop claim ownership, and an old handler still between its check and its
-// arrival could then count itself into the new stop's counters.
+// If one flag held both facts, clearing it to turn away late signals would
+// also let the next stop take ownership, and an old handler that was between
+// its check and its arrival could then count itself into the new stop's
+// counters.
 std::atomic<bool> controllerBusy{false};
 std::atomic<unsigned> activeGeneration{0};
 
-// One slot per parked thread, written by that thread alone.
+// One slot per parked thread, and only that thread writes its slot.
 std::atomic<const void*> parkedAt[maxParked];
 std::atomic<int> parkedTid[maxParked];
 std::atomic<unsigned> nextSlot{0};
@@ -67,23 +72,26 @@ int currentTid() noexcept
     return static_cast<int>(::syscall(SYS_gettid));
 }
 
-// Runs on a thread doing arbitrary work. It allocates nothing, takes no lock,
-// and calls nothing that might do either. Even yielding is done by a direct
-// system call: std::this_thread::yield is not promised to be safe here.
+// The handler runs on a thread that is doing arbitrary work. It does not
+// allocate, take a lock, or call anything that might do either. Even yielding
+// is a direct system call, because std::this_thread::yield is not documented
+// as safe to call in a signal handler.
 void parkHandler(int signalNumber, siginfo_t* info, void* contextPointer)
 {
-    // Counted first, before anything is decided, so a controller waiting for
-    // handlers to leave cannot miss one between arriving and being recognised.
+    // Counted first, before anything is decided, so a controller that waits
+    // for handlers to leave does not miss one that has arrived and has not yet
+    // been recognised.
     inside.fetch_add(1, std::memory_order_acq_rel);
 
-    // Whose stop this is. si_value carries it, set when the signal was queued.
+    // The number of the stop that sent this signal. The sender put it into
+    // si_value when it queued the signal.
     const unsigned mine = info != nullptr
         ? static_cast<unsigned>(info->si_value.sival_int)
         : 0U;
     const unsigned active = activeGeneration.load(std::memory_order_acquire);
     if (active == 0U || mine != active) {
-        // A signal left over from a stop that has finished. Its sender is gone
-        // and nobody is counting it.
+        // A signal left over from a stop that has finished. The stop that sent
+        // it is over and does not count it.
         (void)signalNumber;
         inside.fetch_sub(1, std::memory_order_acq_rel);
         return;
@@ -112,31 +120,31 @@ void parkHandler(int signalNumber, siginfo_t* info, void* contextPointer)
     inside.fetch_sub(1, std::memory_order_acq_rel);
 }
 
-// A thread, and something that stays true about it for as long as it exists.
+// A thread's id, paired with a number that stays the same for as long as the
+// thread exists.
 //
-// A thread id on its own is a number the kernel reuses. One thread exiting and
-// another starting can be given the same one, and a list compared by id alone
-// then says two readings describe the same threads when they describe different
-// ones.
+// The kernel reuses thread ids. A thread that starts after another exits can
+// be given the exiting thread's id, and a comparison of two lists by id alone
+// would then report the same threads when the lists describe different ones.
 //
-// The number paired here is the inode of the task's own directory under /proc.
-// Two tasks alive at the same time never share one, and the kernel hands it out
-// from a counter and not from the id, so a reused id comes back with a
-// different inode. The listing already carries it, so pairing costs nothing.
+// The number paired with the id is the inode of the task's directory under
+// /proc. Two tasks alive at the same time do not share one, and the kernel
+// hands it out from a counter and not from the id, so a reused id comes back
+// with a different inode. getdents64 returns the inode with each entry, so
+// pairing it with the id does not need another read.
 //
-// The moment a task started is the other obvious candidate and does not work:
-// the kernel reports it in clock ticks, so threads created within the same tick
-// share a value. Five threads created one after another in a test all reported
-// the same one.
+// A task's start time would not work in place of the inode: the kernel
+// reports it in clock ticks, so threads created within the same tick have the
+// same start time.
 struct ThreadIdentity {
     int tid = 0;
     unsigned long long inode = 0;
 };
 
-// The thread ids this process has, read into storage the caller already owns.
+// Reads the ids of this process's threads into the caller's array.
 //
-// Read with system calls only, because this runs while other threads are
-// parked and one of them may be holding the allocator's lock or the loader's.
+// It uses system calls only, because it runs while other threads are parked,
+// and a parked thread may hold the allocator's lock or the loader's lock;
 // opendir and readdir take both.
 bool readThreadIds(ThreadIdentity* into, std::size_t capacity, std::size_t& count,
                    int& failure) noexcept
@@ -150,7 +158,8 @@ bool readThreadIds(ThreadIdentity* into, std::size_t capacity, std::size_t& coun
         return false;
     }
 
-    // getdents64's own record layout, which is stable and documented.
+    // getdents64 returns records in this layout. The layout is documented
+    // (getdents64(2)) and does not change.
     struct LinuxDirent64 {
         std::uint64_t inode;
         std::int64_t offset;
@@ -192,21 +201,22 @@ bool readThreadIds(ThreadIdentity* into, std::size_t capacity, std::size_t& coun
     return ok && count <= capacity;
 }
 
-// What a thread does with this signal right now: whether it is blocking it, and
-// whether one is already sitting in its queue.
+// Reads from /proc/self/task/<tid>/status whether a thread blocks this signal
+// now, and whether one is already pending in its queue.
 //
-// Blocked matters because a signal queued to a thread that blocks it stays
-// queued until that thread unblocks it, which may be never. The stop then times
-// out, and every retry queues another against a limit this user's other
-// processes share.
+// The blocked state matters because a signal queued to a thread that blocks it
+// stays queued until the thread unblocks it, and the thread may never do that.
+// The stop then times out, and every retry queues another signal against
+// RLIMIT_SIGPENDING, a limit shared by all of this user's processes.
 //
-// Pending matters for the same resource, one step later. A stop that timed out
-// leaves its signals queued on whichever threads never took them, and those
-// entries are spent until delivery. Sending more before they drain is how a few
-// timeouts turn into a process that cannot signal anything.
+// The pending state matters for the same limit. A stop that timed out leaves
+// its signals queued on the threads that did not take them, and each of those
+// signals uses a queue entry until it is delivered. Sending more before they
+// are delivered would let a few timeouts use up the limit, and then every
+// attempt to queue a signal fails.
 //
-// Read with ordinary file calls, which is safe here: this is asked before
-// anything is sent, so nothing is parked.
+// The file is read with ordinary file calls. That is safe here because the
+// question is asked before any signal is sent, so every thread is running.
 bool readSignalState(const int tid, const int signalNumber, bool& blocked,
                      bool& pending) noexcept
 {
@@ -217,10 +227,10 @@ bool readSignalState(const int tid, const int signalNumber, bool& blocked,
     std::snprintf(path, sizeof(path), "/proc/self/task/%d/status", tid);
     std::FILE* status = std::fopen(path, "re");
     if (status == nullptr) {
-        // Gone between listing and asking, which the second reading of the list
-        // answers, and a thread that has gone is holding nothing queued. Any
-        // other failure means the masks are simply unknown, and guessing them
-        // is not answering the question.
+        // The thread exited between the listing and this read. The second
+        // reading of the list detects that, and a thread that has exited does
+        // not hold a queued signal. Any other failure leaves the masks
+        // unknown, so the function returns false instead of guessing them.
         return errno == ENOENT || errno == ESRCH;
     }
 
@@ -245,12 +255,12 @@ bool readSignalState(const int tid, const int signalNumber, bool& blocked,
     return sawBlocked && sawPending;
 }
 
-// Threads a stop signalled and then abandoned.
+// The threads signalled by a stop that then gave up.
 //
-// Each of those signals is still queued until the thread it went to becomes
-// interruptible and the handler recognises it as belonging to a stop that has
-// finished. Until then the queue entry is spent, so the next stop asks whether
-// they have drained before adding more.
+// Each of those signals stays queued until its thread becomes interruptible
+// and the handler recognises the signal as belonging to a stop that has
+// finished. Until then the signal uses a queue entry, so the next stop checks
+// whether these signals have been delivered before it sends more.
 std::atomic<int> outstanding[maxParked];
 std::atomic<unsigned> outstandingCount{0};
 
@@ -269,10 +279,11 @@ bool sameThreads(const ThreadIdentity* a, std::size_t aCount,
     if (aCount != bCount) {
         return false;
     }
-    // Membership, not order: the kernel lists them in whatever order it likes.
-    // Both halves have to match, because one thread exiting and another being
-    // given its number keeps the count and the number identical while
-    // describing a task nobody asked anything of.
+    // The lists are compared by membership and not by order, because the
+    // kernel lists the threads in an unspecified order. The id and the inode
+    // both have to match: when one thread exits and another is given its id,
+    // the count and the id stay the same, but the new thread is a task that
+    // was not signalled by this stop.
     for (std::size_t i = 0; i < aCount; ++i) {
         bool found = false;
         for (std::size_t j = 0; j < bCount && !found; ++j) {
@@ -289,22 +300,22 @@ class ParkedLease final : public QuiescenceLease {
 public:
     ~ParkedLease() override
     {
-        // Parked handlers may leave, and this stop stops being one anybody can
-        // belong to, so a signal delivered from here on returns without
-        // parking.
+        // Lets the parked handlers leave, and clears activeGeneration, so a
+        // signal delivered from here on is recognised as late and returns
+        // without parking.
         released.store(true, std::memory_order_release);
         activeGeneration.store(0U, std::memory_order_release);
 
-        // Then wait for the handlers actually running, and only those. A signal
-        // sent to a thread that has it blocked stays pending until that thread
-        // unblocks it, which may be never, so waiting for every signal sent to
-        // arrive waits for something that need not happen.
+        // Then waits for the handlers that are running, and only for those. A
+        // signal sent to a thread that has it blocked stays pending until the
+        // thread unblocks it, and the thread may never do that, so waiting for
+        // every sent signal to arrive could wait forever.
         while (inside.load(std::memory_order_acquire) != 0U) {
             (void)::syscall(SYS_sched_yield);
         }
 
-        // Only now may another stop begin. Until every handler from this one
-        // has left, one of them could still be counted by the next.
+        // Only now may another stop begin. Until every handler from this stop
+        // has left, the next stop could count one of them.
         controllerBusy.store(false, std::memory_order_release);
     }
 };
@@ -313,10 +324,11 @@ public:
 
 bool currentThreadIds(std::vector<int>& tids, std::string& error)
 {
-    // On the stack. The statics inside acquire are safe because one stop owns
-    // them at a time, and this is a public function with no such guard: two
-    // callers would share one buffer with nothing saying they must not. It
-    // fills a vector anyway, so shared storage bought nothing here.
+    // The storage is on the stack. The static arrays in acquire are safe
+    // because one stop at a time owns them, and this public function has no
+    // such guard: two callers would share one buffer, and the code would not
+    // prevent that. The function fills a vector anyway, so static storage
+    // would not save anything here.
     ThreadIdentity storage[maxParked + 1];
     std::size_t count = 0;
     int failure = 0;
@@ -358,14 +370,16 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
     }
 
     // The handler stays installed for the life of the process, so a signal that
-    // arrives after this stop is abandoned finds a handler that recognises it
+    // arrives after its stop was abandoned finds a handler that recognises it
     // as late and returns. Restoring the old disposition while a signal may
-    // still be pending would let the default action run, and for a real-time
-    // signal the default action ends the process.
-    // Which signal the handler is installed for, remembered so a second
-    // instance asking for a different one is refused instead of sending a
-    // signal nothing handles. A real-time signal with no handler ends the
-    // process, so getting this wrong kills whatever it was meant to protect.
+    // still be pending would let the default action run, and the default
+    // action of a real-time signal ends the process.
+    //
+    // installedFor holds the number of the signal that has the parking handler
+    // installed, so a second instance that asks for a different signal is
+    // refused instead of sending a signal without a handler. A real-time
+    // signal without a handler ends the process, so a mistake here would end
+    // the process that the quiescer was meant to protect.
     static std::atomic<int> installedFor{0};
     const int already = installedFor.load(std::memory_order_acquire);
     if (already != 0 && already != m_signal) {
@@ -376,10 +390,12 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
         return nullptr;
     }
     if (already == 0) {
-        // Installed in one call, which hands back exactly what was displaced.
-        // Asking first and installing second leaves a gap in which another
-        // thread can register the application's own handler, and this would
-        // then overwrite it having just been told there was nothing there.
+        // The handler is installed in one sigaction call, and the call returns
+        // exactly the handler it displaced. Asking first and installing
+        // afterwards would leave a gap: another thread could register the
+        // application's own handler in between, and the install would then
+        // overwrite that handler after having been told that the signal was
+        // free.
         struct sigaction parking {};
         parking.sa_sigaction = &parkHandler;
         parking.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -399,14 +415,16 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
             || ((displaced.sa_flags & SA_SIGINFO) == 0
                 && displaced.sa_handler != SIG_DFL);
         if (wasTaken) {
-            // Put back what was there, then refuse. Parking claims a signal for
-            // the life of the process, so taking one the application uses would
-            // replace what it does with no way back.
+            // Puts back the displaced handler, then refuses. Parking takes a
+            // signal for the life of the process, so taking a signal used by
+            // the application would replace the application's handling of it
+            // for good.
             //
-            // This is a repair after the fact and not a check before: sigaction
-            // has no install-only-if-unused form, so the handler is already in
-            // place by the time its predecessor is known. See the header on why
-            // the signal has to be reserved by whoever embeds this.
+            // This repairs the displacement after it happened, because
+            // sigaction does not have a form that installs a handler only when
+            // the signal is unused, so the parking handler is already in place
+            // when its predecessor becomes known. stop_the_world.h explains why
+            // the code that embeds the quiescer has to reserve the signal.
             const bool restored = ::sigaction(m_signal, &displaced, nullptr) == 0;
             controllerBusy.store(false, std::memory_order_release);
             error = "this process already does something with signal "
@@ -423,9 +441,10 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
         installedFor.store(m_signal, std::memory_order_release);
     }
 
-    // Everything the stopped phase needs, allocated before anything stops. A
-    // parked thread may hold the allocator's lock, so allocating after that is
-    // a deadlock waiting for a thread that is waiting for this one.
+    // Everything needed while threads are stopped is allocated before any
+    // thread stops. A parked thread may hold the allocator's lock, so
+    // allocating after that would wait for a thread that is waiting for this
+    // one, a deadlock.
     m_parked.reserve(maxParked);
     static ThreadIdentity before[maxParked + 1];
     static ThreadIdentity after[maxParked + 1];
@@ -445,8 +464,8 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
         return nullptr;
     };
 
-    // What an earlier stop abandoned, before adding to it. Those signals are
-    // still queued until the threads they went to take them.
+    // First checks the signals abandoned by an earlier stop, before adding to
+    // them. Those signals stay queued until their threads take them.
     const unsigned stillOut = outstandingCount.load(std::memory_order_acquire);
     for (unsigned i = 0; i < stillOut; ++i) {
         const int tid = outstanding[i].load(std::memory_order_relaxed);
@@ -485,7 +504,8 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
         return giveUp("this process has more threads than this policy can account for");
     }
 
-    // Before a generation exists, so a refusal here leaves nothing behind.
+    // This runs before a generation exists, so a refusal here does not leave
+    // any state behind.
     for (std::size_t i = 0; i < beforeCount; ++i) {
         if (before[i].tid == self) {
             continue;
@@ -506,9 +526,9 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
         }
     }
 
-    // The handler is claimed once and the process runs on. Something may have
-    // installed over it since, and sending then delivers a signal to whatever
-    // is there now.
+    // The handler is installed once, and the process keeps running. Other code
+    // may have installed its own handler over it since, and a signal sent then
+    // would reach that handler.
     struct sigaction current {};
     if (::sigaction(m_signal, nullptr, &current) != 0) {
         const int why = errno;
@@ -524,35 +544,37 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
     arrivals.store(0, std::memory_order_relaxed);
     nextSlot.store(0, std::memory_order_relaxed);
     released.store(false, std::memory_order_release);
-    // Published last, so nothing can belong to this stop until everything it
-    // will read is in place.
+    // Published last, so a handler can belong to this stop only after
+    // everything read by the handler is in place.
     activeGeneration.store(mine, std::memory_order_release);
 
     auto lease = std::make_unique<ParkedLease>();
 
     const int pid = ::getpid();
-    // The whole structure, because that is what the system call takes. si_code
-    // has to say the signal was queued by a process, or the kernel refuses it.
+    // rt_tgsigqueueinfo takes the whole siginfo structure. si_code has to be
+    // SI_QUEUE (queued by a process), or the kernel refuses the signal.
     siginfo_t carried{};
     carried.si_signo = m_signal;
     carried.si_code = SI_QUEUE;
     carried.si_pid = pid;
     carried.si_uid = static_cast<uid_t>(::getuid());
     carried.si_value.sival_int = static_cast<int>(mine);
-    // Counted as they go out, because the lease waits for exactly the threads
-    // that were sent one. Abandoning while it still expects a thread that was
-    // never signalled waits for a departure that cannot happen.
+    // The signals are counted as they are sent, because the lease waits for
+    // exactly the threads that were sent one. Abandoning the stop while it
+    // expects a thread that was not signalled would wait for a departure that
+    // does not happen.
     unsigned sent = 0;
     for (std::size_t i = 0; i < beforeCount; ++i) {
         if (before[i].tid == self) {
             continue;
         }
-        // Queued with the generation, so a handler can tell a signal meant for
-        // this stop from one left over.
+        // The signal is queued with the stop's number, so a handler can tell a
+        // signal meant for this stop from one left over from an earlier stop.
         if (::syscall(SYS_rt_tgsigqueueinfo, pid, before[i].tid, m_signal, &carried) != 0) {
             if (errno == ESRCH) {
-                // Gone between reading the list and signalling it. The list is
-                // read again below, which is where that is answered.
+                // The thread exited between reading the list and signalling it.
+                // The list is read again below, and the comparison of the two
+                // readings handles that case.
                 continue;
             }
             rememberOutstanding(signalled, sent);
@@ -566,9 +588,10 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
     }
     others = sent;
 
-    // Worked out before the wait, and read with the system call directly. The
-    // first ordinary clock call can need the loader, and by this point threads
-    // are parked and one of them may be holding the loader's lock.
+    // The deadline is computed before the wait, and the clock is read with the
+    // system call directly. The first call to an ordinary clock function can
+    // need the loader, and by this point threads are parked and one of them may
+    // hold the loader's lock.
     struct timespec deadline {};
     if (::syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &deadline) != 0) {
         rememberOutstanding(signalled, sent);
@@ -592,11 +615,12 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
             || now.tv_sec > deadline.tv_sec
             || (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec);
         if (passed) {
-            // Whoever did not arrive still has this signal queued, and the next
-            // stop asks about that before sending any more.
+            // A thread that did not arrive still has this signal queued, and the
+            // next stop checks for it before sending more.
             rememberOutstanding(signalled, sent);
-            // The lease releases whoever did arrive and waits for them to
-            // leave, so the abandoned stop does not overlap the next one.
+            // Destroying the lease releases the threads that did arrive and
+            // waits for them to leave, so the abandoned stop does not overlap
+            // the next one.
             lease.reset();
             error = told
                 ? "not every thread stopped before the deadline. A thread inside a blocking "
@@ -608,9 +632,9 @@ std::unique_ptr<QuiescenceLease> StopTheWorldQuiescer::acquire(const WriteRegion
         (void)::syscall(SYS_sched_yield);
     }
 
-    // From here the lease exists, and destroying it is the only thing that may
-    // clear this stop's state. Calling the pre-lease path as well would write
-    // into whatever stop had started in the meantime.
+    // From here on the lease exists, and only its destruction may clear this
+    // stop's state. Calling giveUp as well would write into the state of a stop
+    // that started in the meantime.
     if (!readThreadIds(after, maxParked + 1, afterCount, failure)) {
         lease.reset();
         error = std::string("could not read this process's threads: ")
