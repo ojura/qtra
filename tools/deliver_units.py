@@ -277,6 +277,9 @@ def used_only_by_the_set(name: str, unit: str, functions: Iterable[str], layouts
                             "static or thread storage")
         if types & containing:
             return unproven(f"{variable}, a variable with static or thread storage, can hold the changed type")
+    for variable, types, detail in evidence.uncertain_storage:
+        if types is None or types & containing:
+            return unproven(f"{variable} may retain the changed type between calls: {detail}")
     for function in sorted(functions | evidence.functions.keys()):
         if not entered(function):
             continue

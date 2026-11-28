@@ -352,7 +352,9 @@ extern "C" int independent(int arg) { int local = arg * 2; return local; }
             obj = compile_object(Path(raw), "locals", text, "-O0", "-g")
             evidence = deliver_units.LocalEvidence()
             layouts = deliver_units.layouts_in(obj, locals=evidence)
-        self.assertIn(("local", {self.LOCAL, "Box"}), evidence.functions["visit"])
+        box, = (name for name in layouts if name.endswith("::Box"))
+        self.assertTrue(box.startswith("visit(bool)::"), box)
+        self.assertIn(("local", {self.LOCAL, box}), evidence.functions["visit"])
         check = deliver_units.used_only_by_the_set
         self.assertIsNone(check(self.LOCAL, "locals.cpp", ["visit", "independent"], layouts,
                                 lambda name: name == "visit", lambda _: [], evidence))
