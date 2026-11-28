@@ -285,14 +285,15 @@ its writer persists it: `stash_persist` (agent_abi.h) also keeps the entry in
 the application's stash file. The application sets the file's path with
 `stash.persist {path}`, and `agentctl up --stash-file` sends that request every
 time it attaches. When `up` has just started the host, it also sends
-`restore: true`, and the host then reads the file back first. Each readable entry is restored under
-its key and owner, with `restored` set and `moduleId` 0, because its writer
-belonged to the previous process; an entry that is already in the stash is kept
-as it is. An entry that cannot be read is skipped, and its key is reported in
-the answer, in `hello`'s `stash.unreadable`, in `stash.list` and in the host's
-log. A file that cannot be read at all is reported by its path and kept beside
-the new file as `<path>.unreadable`. The readable entries are restored even when
-others are not.
+`restore: true`, and the host then first restores the entries from the file.
+Each readable entry is restored under its key and owner, with `restored` set and
+`moduleId` 0, because its writer belonged to the previous process; an entry
+that is already in the stash is kept as it is. An entry that cannot be read is
+skipped, and its key is reported in the answer, in `hello`'s
+`stash.unreadable`, in `stash.list` and in the host's log. A file that cannot
+be read at all is reported by its path and kept beside the new file as
+`<path>.unreadable`. The readable entries are restored even when others are
+not.
 
 The host writes a temporary file and renames it over the stash file, so a
 crash leaves either the previous file or the new one. While persisted entries
@@ -304,7 +305,7 @@ in the last 250 ms before it.
 ### Module handover
 
 These conventions let a tool replace any module with a rebuilt generation that
-comes up in its predecessor's state, and the tool does not need to know the
+starts in its predecessor's state, and the tool does not need to know the
 module.
 `include/agent/module_handover.h` implements them for a Qt module.
 `tools/agentctl.py reload` and `up` rely on them, and they also handle a module
@@ -360,14 +361,14 @@ that does not follow them.
   installed anything, and one whose run failed is not taken as installed.
 - **State.** `<descriptor name>/handover` is a JSON object with the same fields
   as the module's run request, and it holds everything needed by a new
-  generation to come up in the installed generation's state. The installed
+  generation to start in the installed generation's state. The installed
   generation keeps the entry current: it writes the entry whenever its
   configuration may have changed, and once more on release
   (`module_handover::Keeper`), so the entry is the single source of truth for
-  that configuration. A generation writes the entry only after it has come up,
-  so its predecessor's entry stays intact until then. A generation coming up
-  takes those fields as defaults, overridden by the fields of its own run
-  request, and leaves the entry unchanged. The entry remains when a new
+  that configuration. A generation writes the entry only after its first run
+  has completed, so its predecessor's entry stays intact until then. In its
+  first run, a new generation takes those fields as defaults, overridden by the
+  fields of its own run request, and leaves the entry unchanged. The entry remains when a new
   generation fails to run, so running the previous generation again restores
   the state. A run with `{"handover": true}` answers with the object without
   changing any state. When the predecessor did not write a handover,
@@ -476,7 +477,7 @@ Modules also use these calls of the host (`include/agent/agent_abi.h`):
   offset of each word; `&name@0x<offset>` or `&0x<address>@0x<offset>` binds one
   of them. The address selects the function, and the offset selects the word in
   the caller object. A caller that redirects several words binds each one, and
-  when one bind is refused, it releases the words it has already bound. The
+  when one bind is refused, it releases the words already bound. The
   first binding on a word is refused when the word has changed since the loader
   wrote the address into it. A copy of the address read from the word before
   the bind still leads to the original function.
@@ -486,11 +487,11 @@ Modules also use these calls of the host (`include/agent/agent_abi.h`):
 
 ### Replacing any function of the host
 
-A module replaces a host function by calling `patch_bind(target,
-replacement)` from the `gui` executor. The binding gives the replacement the
-original function, so a printf, a counter or a timer is a replacement that does
-its work and calls the original. `patch_unbind` releases the binding, and the
-entry selects the newest binding that is still live, or the original.
+A module replaces a host function by calling `patch_bind(target, replacement)`
+from the `gui` executor. The binding gives the replacement the original
+function, so a printf, a counter or a timer is a replacement that does its work
+and calls the original. `patch_unbind` releases the binding, and the entry
+selects the newest binding that is still live, or the original.
 `patch_bind_set` and `patch_unbind_set` do the same for several targets at
 once: they change every selection in the set, or leave all of them as they
 were.
@@ -633,7 +634,7 @@ functions to the tree's code. It runs under `gui` and answers three requests:
   delivery with words is refused before binding when the host does not provide
   `patch_unbind_set_report`. If binding a word fails (`failedWord`), or the hook
   that runs once after the bind fails (`atBindFailed`), the module asks the host
-  to release every binding it installed, in one call. When the host refuses
+  to release, in one call, every binding installed so far. When the host refuses
   that rollback, the answer reports `rollbackCode`, `rollbackError` and the
   bindings still recorded by the module.
 - `{"action": "unbind"}` and the module's release ask the host to release all of
