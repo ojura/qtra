@@ -1578,7 +1578,7 @@ Origin: Gost; 17/11/2026, 09:46:35 Europe/Zagreb; event 654; requestId `e26facbc
 
 > shortcuti TAB / CTRL+P / CTRL + K  moraju biti vidljiviji, pri vrhu
 
-Outcome: Completed and deployed: the permanent upper shortcut strip shows Tab, Ctrl+P and Ctrl+K. Ctrl+K focuses the Magic box and explicitly searches its current text; guarded Ctrl+P follows observed playback.
+Outcome: Completed and deployed. A strip of shortcuts near the top, always visible, shows Tab, Ctrl+P and Ctrl+K. Ctrl+K focuses the Magic box and explicitly searches for its current text. Ctrl+P is guarded and acts on the observed playback.
 
 ### Chat 281
 
@@ -1586,7 +1586,7 @@ Origin: Gost; 17/11/2026, 09:47:36 Europe/Zagreb; event 655; requestId `57c5a9d8
 
 > utječeš li ti ikako na playlistu uopće, ili si pustio cijelo vrijeme spotify autoplayu?!!
 
-Outcome: Acknowledged failure: the initial morning continuation had been left to Spotify's existing context. Root acknowledged that error. The sole listener now also curates a short verified queue, beginning with Oliver's Trag u beskraju, Gibonni's Libar, Bajaga's Tišina and Rundek's Ruke, while engineering bookkeeping stays with root.
+Outcome: Acknowledged failure. At first, the morning music had been left to Spotify's existing context, and root acknowledged that error. After that, the single listener also curated a short, verified queue, starting with Oliver's Trag u beskraju, Gibonni's Libar, Bajaga's Tišina and Rundek's Ruke, and root kept the engineering bookkeeping.
 
 ### Chat 282
 
@@ -1594,7 +1594,7 @@ Origin: Gost; 17/11/2026, 09:47:40 Europe/Zagreb; event 656; requestId `1afeca00
 
 > kakva prevara
 
-Outcome: Acknowledged together with 281. Actual queue occurrences and natural transitions now substantiate the resumed morning curation; the earlier lapse remains recorded.
+Outcome: Acknowledged together with 281. The actual queue occurrences and the natural transitions between them show that the morning curation resumed, and the earlier lapse stays on record.
 
 ### Chat 285
 
@@ -1602,7 +1602,7 @@ Origin: Gost; 17/11/2026, 09:49:29 Europe/Zagreb; event 660; requestId `58010172
 
 > daj pjesmu bi trebalo uskladiti visinski sa sada svira
 
-Outcome: Completed and deployed: the Daj pjesmu and Sada svira headings align at the same height. The enlarged QR sits beside the request heading without moving the composer.
+Outcome: Completed and deployed. The Daj pjesmu and Sada svira headings are at the same height. The enlarged QR code sits beside the request heading and does not move the composer.
 
 ### Chat 287
 
@@ -1610,7 +1610,7 @@ Origin: Gost; 17/11/2026, 09:59:10 Europe/Zagreb; event 675; requestId `9247db31
 
 > sad ide sunny day ponovno, we're live, sad ne ubrljaj dalje
 
-Outcome: Accepted as live steering. The dedicated DJ preserved the current recording and confirmed the next deliberate queue occurrences. The later natural starts of Oliver, Libar, Tišina and Ruke were observed; the earlier repeat and unexplained transitions remain separate from the search-lock diagnosis.
+Outcome: Accepted as live steering. The dedicated DJ kept the current recording playing and confirmed the next deliberately queued occurrences. Oliver, Libar, Tišina and Ruke were later observed starting naturally. The earlier repeat and the unexplained transitions remain separate observations; the diagnosis of the searches that held the transport lock does not explain them.
 
 ### Chat 290
 
@@ -1618,7 +1618,7 @@ Origin: Gost; 17/11/2026, 10:33:52 Europe/Zagreb; event 741; requestId `69e69797
 
 > sviraj larics himnu
 
-Outcome: Waiting: the existing book text did not identify an explicitly named LARICS anthem. The DJ asked for its familiar title or one line in message 294 and continues the selected breakfast music while awaiting that clue.
+Outcome: Waiting. The book text did not identify a song explicitly called the LARICS anthem. In message 294 the DJ asked for the anthem's familiar title or one of its lines, and it continued the selected breakfast music while waiting for that clue.
 
 ### Chat 291
 
@@ -1626,7 +1626,7 @@ Origin: Gost; 17/11/2026, 10:35:40 Europe/Zagreb; event 749; requestId `ad3d579a
 
 > i ubrzaj malo tu validaciju, ajmo šareni program za doručak
 
-Outcome: Completed: optional validation stopped after the scoped gates; the reviewed native and service changes were deployed and pushed while Spotify continued. The programme shifted to brighter coloured robots and a more energetic chosen queue. The observed response delay remains recorded above.
+Outcome: Completed. Optional validation stopped after the checks in scope, and the reviewed native and service changes were deployed and pushed while Spotify kept playing. The programme moved to brighter coloured robots and a more energetic queue chosen by the DJ. The observed response delay is recorded in [Actual reply latency](#actual-reply-latency).
 
 ### Chat 296
 
@@ -1634,7 +1634,7 @@ Origin: Gost; 17/11/2026, 10:56:35 Europe/Zagreb; source native; requestId `4a74
 
 > nisam mislio tako za prečace. pokraj svira, iznad daj pjesmu, sličan oblik (molim SSOT)
 
-Outcome: Completed and deployed: five matching header controls sit beside Svira above Daj pjesmu; their labels and bindings come from one shared specification. Native 8c692a1 is loaded as stage 18 with the latest editor/window state preserved.
+Outcome: Completed and deployed. Five matching header controls sit beside Svira and above Daj pjesmu, and their labels and key bindings come from one shared specification. Native commit 8c692a1 was loaded as stage 18, and the latest editor and window state was preserved.
 
 ### Chat 297
 
@@ -1642,7 +1642,7 @@ Origin: Gost; 17/11/2026, 10:57:04 Europe/Zagreb; source native; requestId `7383
 
 > dodaj i iduća pjesma ctrl + N, prethodna ctrl+B
 
-Outcome: Completed and deployed: Ctrl+N and Ctrl+B use the guarded skip route in 28a3565. The actual native previous action can restart the same occurrence; confirmed results, uncertainty and canonical refresh are covered by focused private tests. No live skip was used for release validation.
+Outcome: Completed and deployed. Ctrl+N and Ctrl+B use the guarded skip route from 28a3565. Spotify's native previous action can restart the same occurrence, and focused private tests cover a confirmed result, an uncertain result and the refresh of the service's recorded state. The release was validated without a live skip.
 
 ### Chat 299
 
@@ -1650,7 +1650,7 @@ Origin: Gost; 17/11/2026, 11:02:55 Europe/Zagreb; source native; requestId `8dd6
 
 > daj mi najbolju ska pjesmu od madnessa
 
-Outcome: Recalled before acceptance, then resubmitted through descriptive search. The DJ offered Madness, One Step Beyond… - 2009 Remaster, with Night Boat To Cairo as an alternative and exact match metadata. The guest selected One Step Beyond with a dedication for Zdenko; it was confirmed as q159 and received a visual dedication on its actual start. Request 302 later challenged the missing voice and renewed that one-off. The two observed search-resolution latencies are recorded above.
+Outcome: The sender recalled the message before it was accepted and resubmitted it as a descriptive search. The DJ offered Madness, One Step Beyond… - 2009 Remaster, with Night Boat To Cairo as an alternative, and gave exact match metadata for both. The sender selected One Step Beyond with a dedication for Zdenko. The song was confirmed as q159, and its visual dedication appeared when the song actually started. In request 302, the sender later complained that the voice was missing and renewed that one-off dedication. The times observed for resolving the two searches are recorded in [Actual reply latency](#actual-reply-latency).
 
 ### Chat 301
 
@@ -1658,7 +1658,7 @@ Origin: Gost; 17/11/2026, 11:11:41 Europe/Zagreb; source native; requestId `652b
 
 > sad idemo dalje u tom ritmu, zar ne?
 
-Outcome: Completed: the explicit ska direction continued through The Specials, Madness, The Selecter and The Beat, with exact recordings checked against actual history and queue occurrences. Subsequent controller/playback recovery is recorded above.
+Outcome: Completed. The explicit ska direction continued with The Specials, Madness, The Selecter and The Beat, and each exact recording was checked against the actual play history and the queue occurrences. The recovery of the controller and of playback that followed is recorded above.
 
 ### Chat 302
 
@@ -1666,7 +1666,7 @@ Origin: Gost; 17/11/2026, 11:11:48 Europe/Zagreb; source native; requestId `0d00
 
 > gdje je bila tts posveta za zdenka, buu
 
-Outcome: Completed: the missed voice was acknowledged, and the newly requested natural Croatian line was played once over fresh q162 through the existing mixer. Its 2.904-second clip completed with exit 0 and full volume restoration on the same sink. Automatic speech stayed disabled; the old cancelled performances retain their original outcomes.
+Outcome: Completed. The DJ acknowledged the missed voice dedication, and the newly requested line in natural Croatian was played once through the existing mixer over q162, confirmed by a fresh observation. The 2.904-second clip finished with exit code 0, and the volume on the same sink was fully restored. Automatic speech stayed disabled, and the old cancelled performances keep their original outcomes.
 
 ### Chat 307
 
@@ -1674,7 +1674,7 @@ Origin: Gost; 17/11/2026, 11:57:31 Europe/Zagreb; source native; requestId `0827
 
 > ctrl+L za LYRICS mod (karaoke)
 
-Outcome: Completed. Source reader and native interface are deployed in 6524aa6 / 27b00b2, with focused backend/native checks and source/visual review passed. The single actual-current Divojka Sa Juga read returned HTTP 200, exact identity and 35 timed Musixmatch lines. The user's later closed mode was preserved; work completed at 1794934173643.
+Outcome: Completed. The source reader is deployed in 6524aa6 and the native interface in 27b00b2. The focused backend and native checks passed, and so did the review of the source and the visuals. The single read for the song actually playing, Divojka Sa Juga, returned HTTP 200, the exact identity and 35 timed lines from Musixmatch. The user later closed the lyrics mode, and it stayed closed. The work was completed at 1794934173643.
 
 ### Chat 309
 
@@ -1682,7 +1682,7 @@ Origin: Gost; 17/11/2026, 12:02:09 Europe/Zagreb; source native; requestId `234d
 
 > šaltaj malo vizuale, zašto su stalno isti
 
-Outcome: Completed: the DJ changed the supported live scene to a brighter city and lasers, and stage independently confirmed the streamers ribbon-and-record form with automatic rotation and connected audio. App 312 reported the actual visual change; ongoing variation remains part of the live DJ role.
+Outcome: Completed. The DJ changed the supported live scene to a brighter city with lasers, and the stage separately confirmed the streamers form with ribbons and records, automatic rotation and connected audio. App message 312 reported the visual change, and varying the visuals remains part of the live DJ's role.
 
 ### Chat 313
 
@@ -1690,7 +1690,7 @@ Origin: Gost; 17/11/2026, 12:12:17 Europe/Zagreb; source native; requestId `9289
 
 > gdje je kolo? ti prizori bi se trebali isto izmjenjivati
 
-Outcome: Completed and deployed: dance 20 supplies a linked closed kolo and independently rotates all six forms every 60 seconds. A natural kolo-to-tram transition with the same song was observed; work completed at 1794916012146.
+Outcome: Completed and deployed. Dance 20 draws a closed kolo of linked robots and rotates all six forms every 60 seconds, independently of the props triggered by songs. A natural transition from the kolo to the tram during the same song was observed, and the work was completed at 1794916012146.
 
 ### Chat 316
 
@@ -1698,7 +1698,7 @@ Origin: Gost; 17/11/2026, 12:14:31 Europe/Zagreb; source web; requestId `ec5a1d1
 
 > zašto je web interface na engleskom?!
 
-Outcome: Completed and deployed: Croatian web labels, guidance, statuses, accessibility text and errors, with hr-HR times, are served from 8d573c3. Desktop/mobile checks and actual served-byte verification passed; app 327 acknowledged the release.
+Outcome: Completed and deployed. The web interface served from 8d573c3 shows Croatian labels, guidance, statuses, accessibility text and errors, with times in hr-HR format. The desktop and mobile checks passed, the served bytes matched the committed files, and app message 327 acknowledged the release.
 
 ### Chat 317
 
@@ -1706,7 +1706,7 @@ Origin: Gost; 17/11/2026, 12:15:07 Europe/Zagreb; source web; requestId `a823804
 
 > i nove prizore!
 
-Outcome: Completed and deployed: the large blue tram and linked kolo join the prior four forms in 3b752ef / dance 20. Their independent rotation, preserved host/editor state and natural transition were observed.
+Outcome: Completed and deployed. The large blue tram and the linked kolo joined the earlier four forms in 3b752ef (dance 20). The independent rotation of the forms, the preserved host and editor state and a natural transition were observed.
 
 ### Chat 322
 
@@ -1714,7 +1714,7 @@ Origin: Antonio; 17/11/2026, 12:34:37 Europe/Zagreb; source web; requestId `46c3
 
 > Nešto kontroverzno
 
-Outcome: Completed. Clarified in 324 as a provocative-song request, then fulfilled by Antonio's exact Mance, 2 selection. The native addition preserved the then-current pause; later real publication reconciled the original request to q167 and observed its actual turn in event 1016. Work completed at 1794933377916.
+Outcome: Completed. Chat 324 clarified this as a request for a provocative song, and Antonio's exact selection fulfilled it: Mance, 2. The native addition kept the pause in effect at that time. Later, real publication of the player's state reconciled the original request to q167, and event 1016 observed its actual turn. The work was completed at 1794933377916.
 
 ### Chat 324
 
@@ -1722,7 +1722,7 @@ Origin: Antonio; 17/11/2026, 12:35:48 Europe/Zagreb; source web; requestId `7bfd
 
 > Provokativnu pjesmu
 
-Outcome: Completed. Antonio's Mance, 2 selection actually played as q167 before MAMA ŠČ!, q168. The original uncertain Mance row reconciled normally without replay; replies 333/334 reported the turns. Work completed at 1794933377916.
+Outcome: Completed. Antonio's selection played as q167 (Mance, 2), before q168 (MAMA ŠČ!). The original uncertain Mance row reconciled normally without a replay, and replies 333 and 334 reported the turns. The work was completed at 1794933377916.
 
 ### Chat 328
 
@@ -1730,7 +1730,7 @@ Origin: Gost; 17/11/2026, 12:40:58 Europe/Zagreb; source native; requestId `c2c1
 
 > može i šč
 
-Outcome: Completed. The exact Let 3 recording was added once through the native app with the then-current pause preserved, then actually played as q168 after Mance. Event 1023 and reply 334 confirmed the turn; work completed at 1794933515341. The earlier controller limitations and fulfillment delay remain recorded.
+Outcome: Completed. The exact Let 3 recording was added once through the native app while the pause in effect at the time was kept, and it then played as q168 after Mance. Event 1023 and reply 334 confirmed the turn, and the work was completed at 1794933515341. The earlier controller limitations and the delay in fulfilling the request stay on record.
 
 ### Chat 335
 
@@ -1738,7 +1738,7 @@ Origin: Gost; 17/11/2026, 17:40:38 Europe/Zagreb; source native; event 1035; req
 
 > viva nije briga baš za depth testing, on je uvijek ispred svega
 
-Outcome: Completed. Commit c096b48 put the fleet into shared scene depth, reported by app 344; bef40aa keeps that depth with actors drawn every frame.
+Outcome: Completed. Commit c096b48 put the fleet into the shared scene depth, and app message 344 reported the change. Commit bef40aa keeps that depth and draws the actors in every frame.
 
 ### Chat 336
 
@@ -1746,7 +1746,7 @@ Origin: Gost; 17/11/2026, 17:42:56 Europe/Zagreb; source native; event 1037; req
 
 > i njegove kolege na istom sloju isto
 
-Outcome: Completed with 335 for all four fleet peers: VIV, EagleRed, Navines and MORUS.
+Outcome: Completed together with 335 for all four robots of the fleet: VIV, EagleRed, Navines and MORUS.
 
 ### Chat 338
 
@@ -1754,7 +1754,7 @@ Origin: Gost; 17/11/2026, 17:51:05 Europe/Zagreb; source native; event 1047; req
 
 > "redak po retku"?
 
-Outcome: Completed. Reply 339 clarified the wording, and commit 8fc9113 / stage 22 deployed the native caption Redak po redak. Work completed at 1794936752336 and reply 343 reported it. Existing current-line timing and the user's closed lyrics mode were preserved.
+Outcome: Completed. Reply 339 clarified the wording, and commit 8fc9113 (stage 22) deployed the native caption Redak po redak. The work was completed at 1794936752336, and reply 343 reported the result. The existing timing of the current line and the user's closed lyrics mode were preserved.
 
 ### Chat 341
 
@@ -1762,7 +1762,7 @@ Origin: Gost; 17/11/2026, 17:53:34 Europe/Zagreb; source native; event 1054; req
 
 > mouseover preko nekih objekata s tooltipovima i dalje učini miš malim sistemskim mišem. pokuštaj strukurno to riješiti
 
-Outcome: Completed in pushed commit 8fc9113 and live stage 22. One scoped cursor owner covers tooltips, new descendants and native surfaces while retaining cursor roles and restoring out-of-scope state. The two concrete ownership findings, build, both focused native fixtures and root review passed. The live replacement preserved actual editor/window/lyrics/playback state. Work completed at 1794936752426; reply 343 acknowledged delivery.
+Outcome: Completed in commit 8fc9113, pushed and live as stage 22. A single object sets the cursor for the whole DJ window, including tooltips, child widgets created later and native surfaces; it keeps each widget's cursor role (arrow, text, link or resize) and restores the cursor state of a widget that leaves its scope. Root's two concrete findings were fixed, and the build, both focused native fixtures and root's review passed. The live replacement preserved the actual state of the editor, the window, the lyrics mode and the playback. The work was completed at 1794936752426, and reply 343 reported the delivery.
 
 ### Chat 345
 
@@ -1770,7 +1770,7 @@ Origin: Gost; 17/11/2026, 21:31:52 Europe/Zagreb; source native; event 1152; req
 
 > položaj tri robota nema uvijek smisla. u sceni sa vlakom bi trebali biti niže, ispred vlaka, a dron više
 
-Outcome: Completed in commit bef40aa, live as qtra PID 1315935. Each act publishes marks for the fleet; in the tram act VIV and Navines wait on the platform in front of the tram and EagleRed flies above its roof. The kolo, which the host also named, now has the pair turning inside the ring and the drone circling above it.
+Outcome: Completed in commit bef40aa, live in the qtra host with PID 1315935. Each act publishes marks for the fleet. In the tram act, VIV and Navines wait on the platform in front of the tram, and EagleRed flies above its roof. The party's host also mentioned the kolo in a direct review; in the kolo, the pair turns inside the ring and the drone circles above it.
 
 ### Chat 346
 
@@ -1778,4 +1778,4 @@ Origin: Gost; 17/11/2026, 21:32:15 Europe/Zagreb; source native; event 1154; req
 
 > zašto im se sad više ne vide nazivi?
 
-Outcome: Completed in commit bef40aa. The names were cut off because QPicture's bounding rectangle leaves out text; the recorder that replaced it measures text, and each name is a tag on its own dark backing.
+Outcome: Completed in commit bef40aa. The names were cut off because QPicture's bounding rectangle leaves out text. The recorder that replaced QPicture measures the rectangle of each text item, and each name is drawn as a tag on its own dark backing.
