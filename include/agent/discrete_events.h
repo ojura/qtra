@@ -2426,18 +2426,19 @@ private:
     bool dirty_ = true, pending_ = false, retired_ = false, fileApplied_ = true;
 };
 
-// The port: the object modules hold. It has no members of its own, so every
-// module, whichever version of this header it was built from, sees the same
-// thing: a named child of the application object whose property holds the
-// engine.
+// The port is the object held by the modules. It has no members of its own,
+// so every module, whichever version of this header it was built from, sees
+// the same object: a child of the application object with the object name
+// "qtraDes", and a property of the port holds the engine.
 class Des final : public QObject {
 public:
     enum : qint64 { never = DesMachine::never };
-    // The controller. The first caller creates the port and installs the
-    // engine its header carries; a later caller with a newer engine replaces
-    // the installed one, state included. The port lives under the application
-    // object, so every module and the agent's endpoint find the same one; a
-    // test passes an object of its own.
+    // Returns the controller's port. The first caller creates the port and
+    // installs the engine defined in its copy of this header; a later caller
+    // whose copy defines a newer engine replaces the installed one, and the
+    // new engine takes over the state. The port is a child of the application
+    // object, so every module and the agent's endpoint find the same port; a
+    // test passes an object of its own as the host.
     static Des* acquire(QObject* host = QCoreApplication::instance())
     {
         Des* port = find(host);
@@ -2447,9 +2448,10 @@ public:
             DesMachine::install(port);
         } else if (installed == DesMachine::version
                    && port->engineDigest() != QLatin1String(DesMachine::codeDigest())) {
-            // Same number, different code: this module runs against the
-            // installed engine, not its own. Said where the port's state is
-            // read (engineMismatches), not left silent.
+            // The version is the same and the code differs, so this module
+            // runs against the installed engine and not against its own. The
+            // mismatch is recorded in a property of the port, where
+            // engineMismatches() reads it.
             QStringList mismatches = port->property("qtraDesEngineMismatches").toStringList();
             const QString text = QStringLiteral("a module carries engine %1 with digest %2, the installed engine %1 has digest %3, "
                                                 "and the module runs against the installed one; a changed engine needs a new version")
@@ -2458,26 +2460,30 @@ public:
         }
         return port;
     }
-    // The port when a module has created it, or null. Unlike acquire it
-    // creates nothing and installs no engine, for a caller that only reads.
+    // Returns the port when a module has created it, or null. Unlike acquire,
+    // it neither creates a port nor installs an engine, so a caller that only
+    // reads uses it.
     static Des* find(QObject* host = QCoreApplication::instance())
     {
         return host ? static_cast<Des*>(host->findChild<QObject*>(QString::fromLatin1(portName), Qt::FindDirectChildrenOnly)) : nullptr;
     }
-    // One verb to the engine that is installed now.
+    // Sends one verb to the engine that is installed now.
     QJsonObject call(const QString& verb, const QJsonObject& arguments = {}, const DesHooks* hooks = nullptr)
     {
         auto* engine = static_cast<DesEngine*>(property("qtraDesEngine").value<void*>());
         return engine ? engine->call(verb, arguments, hooks) : QJsonObject{{QStringLiteral("error"), QStringLiteral("The controller has no engine.")}};
     }
     int engineVersion() const { return property("qtraDesEngineVersion").toInt(); }
-    // Ask the installed engine for its code digest. The result is empty for
-    // engine 4 or older, which does not report a digest in its version reply.
+    // Asks the installed engine for its code digest. The result is empty for
+    // engine version 4 or older, because those versions do not report a
+    // digest in their version reply.
     QString engineDigest() { return call(QStringLiteral("version")).value(QStringLiteral("digest")).toString(); }
-    // Reports modules built with the installed version and a different digest.
+    // The mismatches recorded by acquire(): one text for each module that was
+    // built with the installed engine's version and a different digest.
     QStringList engineMismatches() const { return property("qtraDesEngineMismatches").toStringList(); }
 
-    // Registration. What a module registers leaves with the owner object.
+    // Registration. Everything registered by a module is removed when its
+    // owner object is destroyed or passed to removeOwner().
     void addJob(QObject* owner, DesJob job)
     {
         DesHooks hooks; hooks.owner = owner;
@@ -2510,14 +2516,16 @@ public:
         call(QStringLiteral("declare"), {{QStringLiteral("kind"), QStringLiteral("output")}, {QStringLiteral("key"), output.key},
             {QStringLiteral("label"), output.label}, {QStringLiteral("group"), output.group}, {QStringLiteral("attrs"), output.attrs}}, &hooks);
     }
-    // A module's rule. Returns why it was left out, or nothing.
+    // Registers one rule of a module. Returns the reason the rule was left
+    // out, or an empty string.
     QString addRule(QObject* owner, const DesRule& rule)
     {
         DesHooks hooks; hooks.owner = owner;
         return DesProblem::from(call(QStringLiteral("rule"), rule.json(), &hooks).value(QStringLiteral("problem"))).text;
     }
-    // A module's rules as text, one "key: conditions → consequences" to a line.
-    // Returns what was wrong with the text and which rules were left out.
+    // Registers a module's rules as text, one "key: conditions → consequences"
+    // to a line. Returns the problems found in the text and the rules that
+    // were left out.
     QStringList addRules(QObject* owner, const QString& text, const QString& group = {})
     {
         DesHooks hooks; hooks.owner = owner;
@@ -2529,7 +2537,7 @@ public:
         DesHooks hooks; hooks.owner = owner;
         call(QStringLiteral("forget"), {}, &hooks);
     }
-    // The overlay of one source; see DesMachine::setOverlay.
+    // Sets the overlay of one source; see DesMachine::setOverlay.
     DesEdit setOverlay(const QString& source, const QJsonObject& document)
     {
         const QJsonObject result = call(QStringLiteral("overlay"), {{QStringLiteral("source"), source}, {QStringLiteral("document"), document}});
@@ -2538,9 +2546,10 @@ public:
         if (result.contains(QStringLiteral("error"))) edit.errors.push_back({QStringLiteral("error"), {}, result.value(QStringLiteral("error")).toString()});
         return edit;
     }
-    // The file the engine reads its overlay from, and reads again when it changes.
+    // Sets the file that holds the engine's overlay. The engine reads the file
+    // again whenever it changes.
     void useRuleFile(const QString& path) { call(QStringLiteral("ruleFile"), {{QStringLiteral("path"), path}}); }
-    // Hears what each reading of the rule file did.
+    // Calls listener with the result of each reading of the rule file.
     void onRuleFile(QObject* owner, std::function<void(const DesEdit&)> listener)
     {
         DesHooks hooks; hooks.owner = owner;
@@ -2553,26 +2562,28 @@ public:
         call(QStringLiteral("listen"), {}, &hooks);
     }
     // A dispatching rule for one place: when several rules could take the
-    // place's oldest token, the callback returns the index of the one that
-    // does, or -1 to leave the order as it is. It sees each candidate with the
-    // elements it needs and marks, so it chooses by element ("the rule that
-    // needs worker.A") and holds for whatever the rules are called. Without a
-    // callback the higher priority wins, then the rule whose parts have waited
-    // longest.
+    // place's oldest token, the callback returns the index of the rule that
+    // takes it, or -1 to leave the order as it is. The callback receives each
+    // candidate with the elements it needs and marks, so it can choose by
+    // element ("the rule that needs worker.A"), and the choice does not depend
+    // on the rules' keys. Without a callback, the rule with the higher
+    // priority wins, and among rules of equal priority the one whose parts
+    // have waited longest.
     using Policy = std::function<int(const DesToken& token, const std::vector<DesChoice>& choices)>;
-    // Replaces what an element's owner says about it for a view.
+    // Replaces the attributes given to an element by its owner for a view.
     void setAttrs(QObject* owner, const QString& key, const QJsonObject& attrs)
     {
         DesHooks hooks; hooks.owner = owner;
         call(QStringLiteral("attrs"), {{QStringLiteral("key"), key}, {QStringLiteral("attrs"), attrs}}, &hooks);
     }
-    // Registers why nothing may be evaluated now; see DesHooks::refuse.
+    // Registers a guard: a callback that returns the reason the engine may not
+    // evaluate now, or an empty string; see DesHooks::refuse.
     void guard(QObject* owner, std::function<QString()> refuse)
     {
         DesHooks hooks; hooks.owner = owner; hooks.refuse = std::move(refuse);
         call(QStringLiteral("guard"), {}, &hooks);
     }
-    // Why nothing may be evaluated now, or empty.
+    // Returns the reason the engine may not evaluate now, or an empty string.
     QString refusal() { return ask("refusal", {}).toString(); }
     void setPolicy(QObject* owner, const QString& place, Policy policy)
     {
@@ -2600,9 +2611,9 @@ public:
         offer.started = answer.value(QStringLiteral("started")).toBool();
         return offer;
     }
-    // What post() would answer for this input now, without posting: accepted
-    // is false when the event would be refused, and started when nothing is
-    // lacking.
+    // Returns the answer that post() would give for this input now, without
+    // posting: accepted is false when the event would be refused, and started
+    // is true when the event would be accepted and lacking is empty.
     DesOffer lack(const QString& input)
     {
         const QJsonObject answer = call(QStringLiteral("ask"), {{QStringLiteral("what"), QStringLiteral("lacking")}, {QStringLiteral("key"), input}});
@@ -2626,8 +2637,9 @@ public:
                                                    {QStringLiteral("continuation"), continuation}})
             .value(QStringLiteral("done")).toBool();
     }
-    // Several events that belong to one moment, such as a job's completion and
-    // the input that tells how it ended, are evaluated together.
+    // Opens a batch for the lifetime of the object, so several events that
+    // belong to one moment, such as a job's completion and the input that
+    // tells how it ended, are evaluated together when the batch closes.
     class Together {
     public:
         explicit Together(Des* des) : des_(des) { if (des_) des_->call(QStringLiteral("batch"), {{QStringLiteral("open"), true}}); }
@@ -2648,9 +2660,10 @@ public:
     bool held(const QString& resource) { return ask("held", resource).toBool(); }
     int active(const QString& job) { return ask("active", job).toInt(); }
     int waiting(const QString& input) { return ask("waiting", input).toInt(); }
-    // What an event on this input would lack if it were posted now: the labels
-    // of out-of-service resources and unmet conditions, or of busy resources.
-    // Empty when a rule would take it at once.
+    // Returns the labels of the elements missing for an event on this input,
+    // if the event were posted now: out-of-service resources and unmet
+    // conditions, or busy resources. The list is empty when a rule would take
+    // the event at once.
     QStringList lacking(const QString& input, bool* down = nullptr, QString* reason = nullptr)
     {
         const QJsonObject answer = call(QStringLiteral("ask"), {{QStringLiteral("what"), QStringLiteral("lacking")}, {QStringLiteral("key"), input}});
@@ -2658,18 +2671,20 @@ public:
         if (reason) *reason = answer.value(QStringLiteral("reason")).toString();
         return desStrings(answer.value(QStringLiteral("labels")));
     }
-    // What is wrong now, as the engine words it in English, and with codes.
+    // The current problems as the engine's English sentences (problems()), and
+    // with their codes (problemList()).
     QStringList problems() { return DesProblem::texts(problemList()); }
     std::vector<DesProblem> problemList() { return DesProblem::list(call(QStringLiteral("model")).value(QStringLiteral("problems"))); }
-    // Each element's declaration with its state, and the engine's counters and
-    // event log, for people and for the agent.
+    // Returns each element's declaration with its state, and the engine's
+    // counters and event log, for people and for the agent to read.
     QJsonObject status() { return call(QStringLiteral("status")); }
 
 private:
-    // The port's object name, which every module's header finds it by.
+    // The port's object name. The code in every module's copy of this header
+    // finds the port by this name.
     static constexpr const char* portName = "qtraDes";
     explicit Des(QObject* host) : QObject(host) { setObjectName(QString::fromLatin1(portName)); }
-    // What an answer of post or of ask("lacking") says is missing.
+    // Reads the missing elements from an answer of post or of ask("lacking").
     static DesOffer offerOf(const QJsonObject& answer, const QString& labels)
     {
         DesOffer offer;
@@ -2682,16 +2697,17 @@ private:
     }
 };
 
-// The controller as a reader sees it: the model and the marking in plain
-// vectors, read again only when the engine says they changed. A view that
-// draws the controller every frame reads it from this.
+// A reader's copy of the controller: the model and the marking in plain
+// vectors, read again only when the engine's revision numbers show a change.
+// A view that draws the controller every frame reads it from this copy.
 class DesMirror {
 public:
     enum : qint64 { never = DesMachine::never };
     struct Part { quint64 id = 0; QStringList holds; };
-    // The engine's field tables fill these, so the members keep the engine's
-    // names. endsEarly says the job's module gave it a finish callback, and
-    // givesWay that it gives way, which needs that callback as well.
+    // The engine's field tables fill these structs, so the members have the
+    // same names as the engine's fields. endsEarly is true when the job's
+    // module gave it a finish callback, and givesWay is true when the job
+    // gives way; giving way also requires that callback.
     struct Job {
         QString key, label, group;
         QJsonObject attrs;
@@ -2720,7 +2736,7 @@ public:
     };
     struct Output { QString key, label, group; QJsonObject attrs; quint64 count = 0; qint64 lastEmitted = never; };
     struct Rule : DesRule {
-        QString source, why;   // why is the engine's English sentence
+        QString source, why;   // why holds the engine's English sentence
         QStringList missing;
         std::vector<int> needJobs, needResources, needInputs, startJobs, releaseResources, emitOutputs, feedInputs;
         bool resolved = false, refused = false;
@@ -2729,7 +2745,8 @@ public:
         qint64 lastFired = never;
     };
 
-    // Reads what changed since the last call. Returns whether anything did.
+    // Reads the changes since the last call, and returns whether there were
+    // any.
     bool refresh(Des* des)
     {
         des_ = des;
@@ -2738,8 +2755,8 @@ public:
         const quint64 structure = number(revision.value(QStringLiteral("structure"))), state = number(revision.value(QStringLiteral("state"))),
                       attrs = number(revision.value(QStringLiteral("attrs")));
         if (loaded_ && structure == structure_ && state == state_ && attrs == attrsRevision_) return false;
-        // A change of attributes alone updates the elements' attrs in place;
-        // the structure revision stays as it is.
+        // When only the attributes changed, the elements' attrs are updated in
+        // place, and the structure revision stays as it is.
         const bool reread = !loaded_ || structure != structure_;
         if (reread) readModel(des->call(QStringLiteral("model")));
         else if (attrs != attrsRevision_) readAttrs(des->call(QStringLiteral("model")));
@@ -2777,7 +2794,8 @@ public:
     quint64 attrsRevision() const { return attrsRevision_; }
     quint64 steps() const { return steps_; }
     qint64 lastFiredAt() const { return lastFiredAt_; }
-    // The engine's clock now, from its reading at the last refresh.
+    // The engine's clock now, computed from its reading at the last refresh
+    // and the time elapsed since then.
     qint64 now() const { return engineNow_ + since_.elapsed(); }
     QStringList lacking(const QString& input) const { return des_ ? des_->lacking(input) : QStringList(); }
 
@@ -2787,8 +2805,8 @@ private:
     void readModel(const QJsonObject& model)
     {
         jobs_.clear(); resources_.clear(); inputs_.clear(); outputs_.clear(); rules_.clear(); events_.clear();
-        // The declarations through the engine's field tables; the model has
-        // the same fields as the mirror's structs.
+        // The declarations are read through the engine's field tables; the
+        // model has the same fields as the mirror's structs.
         constexpr unsigned declared = DesDeclared | DesComputed;
         const auto read = [&](const char* kind, auto& elements, const auto& fields) {
             for (const auto& value : model.value(QLatin1String(kind)).toArray()) {
@@ -2815,8 +2833,8 @@ private:
         structure_ = number(model.value(QStringLiteral("structure")));
         attrsRevision_ = number(model.value(QStringLiteral("attrs")));
     }
-    // The elements' attributes from a model of the same structure: the
-    // elements are in the order readModel() read them.
+    // Reads the elements' attributes from a model of the same structure,
+    // whose elements are in the same order as when readModel() read them.
     void readAttrs(const QJsonObject& model)
     {
         const auto take = [&](const char* kind, auto& elements) {
@@ -2833,7 +2851,8 @@ private:
         const QJsonArray jobs = marking.value(QStringLiteral("jobs")).toArray(), resources = marking.value(QStringLiteral("resources")).toArray(),
                          inputs = marking.value(QStringLiteral("inputs")).toArray(), outputs = marking.value(QStringLiteral("outputs")).toArray(),
                          rules = marking.value(QStringLiteral("rules")).toArray();
-        // The state through the same tables, element by element in the model's order.
+        // The state is read through the same tables, element by element, in the
+        // model's order.
         const auto read = [](auto& elements, const QJsonArray& marked, const auto& fields) {
             for (std::size_t i = 0; i < elements.size() && qsizetype(i) < marked.size(); ++i) desRead<DesMarked>(elements[i], fields, marked.at(qsizetype(i)).toObject());
         };
