@@ -1,38 +1,40 @@
 #pragma once
 
-// A mob of kangaroos living on the cube.
+// This header simulates a mob of kangaroos living on the cube.
 //
-// Everything is computed in the cube's own frame, which turns with the cube.
-// That frame is not inertial, so a body in it feels the cube's attraction, a
+// Everything is computed in the cube's own frame, and that frame turns with
+// the cube. It is not inertial, so a body in it feels the cube's attraction, a
 // centrifugal push away from the axle, a Coriolis force sideways to its
 // motion, and while the spin rate changes an Euler force as the ground turns
-// under it. cube_gravity::SpinningCube supplies all four and nothing here
-// adds anything to them, so whatever a kangaroo does in the air follows from
-// them: hops that curve, slow-motion hops where the push away from the axle
-// nearly cancels gravity, and a planet spun fast enough to throw the mob off.
+// under it. cube_gravity::SpinningCube supplies all four, and the code here
+// uses those four forces alone, so whatever a kangaroo does in the air follows
+// from them: hops that curve, slow-motion hops where the push away from the
+// axle nearly cancels gravity, and a planet spun fast enough to throw the mob
+// off.
 //
 // The animals move in two ways. Hopping is ballistic: a push-off chooses the
-// velocity that should carry the hop to its landing point under the local
+// velocity that should take the hop to its landing point under the local
 // forces, and then the flight is integrated under the real ones, so the
-// landing lands where physics puts it. Walking, the slow five-legged gait
-// with the tail and forepaws planted, never leaves the ground and follows
+// kangaroo lands where the physics puts it. Walking, the slow five-legged
+// gait with the tail and the forepaws planted, stays on the ground and follows
 // the surface over edges like a sheet folded round the cube.
 //
-// Whatever a kangaroo does to its own momentum it does to the planet's,
-// in the opposite sense: the planet turns on a fixed axle, so the component of
-// angular momentum along that axle is conserved between it and the mob. Every
-// substep the change in each animal's axial angular momentum is added, with
-// the sign flipped, to what the planet is owed. The step function collects it
-// and turns it into spin.
+// A kangaroo changes the planet's momentum by the opposite of every change to
+// its own: the planet turns on a fixed axle, so the component of angular
+// momentum along that axle is conserved between the planet and the mob. In
+// every substep the change in each animal's axial angular momentum is added,
+// with the sign flipped, to the impulse owed to the planet. The step function
+// collects that impulse and turns it into spin.
 //
-// Water is not simulated as a fluid. Over the time it takes to watch, it sits
-// where the effective potential (gravity plus the centrifugal term) is lowest,
-// with a level surface on which that potential is constant, so the
+// Water is not simulated as a fluid. On the time scale of someone watching,
+// water sits where the effective potential (gravity plus the centrifugal
+// term) is lowest, with a level surface of constant potential, so the
 // billabongs are found by solving for the one level that holds the planet's
 // water. They pool at the face centres at rest and slide away from the axle
-// when the planet spins up, which is exactly where real water would go.
+// when the planet spins up; real water would go to the same places.
 //
-// Standard library only, so tests drive it without Qt or a display.
+// The header uses only the standard library, so tests run it without Qt or a
+// display.
 
 #include "cube_gravity.h"
 #include "kangaroo_math.h"
@@ -56,47 +58,47 @@ namespace kangaroo {
 struct Water {
     static constexpr int cells = 40;
     static constexpr int stride = cells + 1;
-    // The deepest the water is allowed to stand. The depth comes from the
-    // level's height in potential over the force holding the water down,
-    // which is only a good approximation while that force is firm and the
-    // depth small; past this the water is spread wider instead.
+    // The largest allowed water depth. The depth is the level's height in
+    // potential divided by the force holding the water down, and that is a
+    // good approximation only while the force is firm and the depth is small;
+    // beyond this depth the water is spread wider instead.
     static constexpr float maxDepth = 0.12F;
     // How far below the ground the water's surface is followed where the
-    // ground is dry. Only the sign matters there, but a field that carries on
-    // past the shore crosses zero along a smooth line, which is where the
-    // renderer draws the shore. One clamped to zero at every dry vertex would
-    // put the shore on the grid's triangle edges, as a row of teeth.
+    // ground is dry. Only the sign matters there, but a field that continues
+    // past the shore crosses zero along a smooth line, and the renderer draws
+    // the shore along that line. A field clamped to zero at every dry vertex
+    // would put the shore on the grid's triangle edges, as a row of teeth.
     static constexpr float dryReach = 0.05F;
 
-    // Per face, per grid vertex: where it is, the static part of its potential
-    // and the inward attraction along the face normal. These depend only on
+    // Per face, per grid vertex: its position, the static part of its
+    // potential and the inward attraction along the face normal. These depend only on
     // the gravity, so they are computed once per gravity setting.
     std::array<std::vector<V3>, faceCount> position;
     std::array<std::vector<float>, faceCount> potential;
     std::array<std::vector<float>, faceCount> inward;
-    // The spin's share, which depends on the axle and not on the rate: the
-    // squared distance from the axle, and the outward reach of the
-    // centrifugal push along the face normal. The rate squares into both.
+    // The spin's part depends on the axle and not on the rate: the squared
+    // distance from the axle, and the outward reach of the centrifugal push
+    // along the face normal. Both are multiplied by the square of the rate.
     std::array<std::vector<float>, faceCount> offSquared;
     std::array<std::vector<float>, faceCount> offNormal;
     // Per-vertex potential and holding force at the current rate, filled once
     // per solve.
     std::array<std::vector<float>, faceCount> phiNow;
     std::array<std::vector<float>, faceCount> holdNow;
-    // The water surface's height above the ground at each vertex, negative
-    // where the ground is above it: what the level asks for, and what is
-    // shown, which follows the target over a second or so instead of jumping.
-    // The depth is this where it is positive.
+    // The height of the water surface above the ground at each vertex,
+    // negative where the ground is above it: the target height for the level,
+    // and the shown height. The shown height follows the target over a second
+    // or so instead of jumping. Where the height is positive, it is the depth.
     std::array<std::vector<float>, faceCount> targetHeight;
     std::array<std::vector<float>, faceCount> height;
 
     float volume = 0.0F;
     float level = 0.0F;
     // Ground holds water only where the force holding it down is at least
-    // this. A spinning planet's lowest potential lies far from the axle,
-    // which is where that force is weakest; letting water collect wherever it
-    // was merely positive stood it up in walls at the corners, the depth
-    // formula dividing by almost nothing.
+    // this strong. A spinning planet's lowest potential lies far from the
+    // axle, where that force is weakest; letting water collect wherever the
+    // force was merely positive would raise it into walls at the corners,
+    // because the depth formula would divide by almost zero.
     float firmHold = 3.5F;
     float preparedFor = -1.0F;
     float solvedFor = -1.0F;
@@ -148,8 +150,8 @@ struct Water {
                 }
             }
         }
-        // The volume is whatever fills the planet at rest to `restDepth` at a
-        // face centre, so the parameter means something visible.
+        // The volume is the amount that fills the planet at rest to
+        // `restDepth` at a face centre, so the parameter has a visible meaning.
         const int centre = (cells / 2) * stride + cells / 2;
         const float restLevel = potential[2][centre] + restDepth * inward[2][centre];
         atRate(0.0F);
@@ -162,7 +164,8 @@ struct Water {
         }
     }
 
-    // The potential and holding force at every vertex for a spin rate.
+    // Computes the potential and the holding force at every vertex for a spin
+    // rate.
     void atRate(const float omega)
     {
         const float w2 = omega * omega;
@@ -174,10 +177,10 @@ struct Water {
         }
     }
 
-    // The volume held below a level at the rate atRate() was last given, and
-    // optionally the surface heights that give it. Where the inward effective
-    // gravity is too weak to hold water down the vertex is left dry: that
-    // water has nowhere to sit.
+    // Returns the volume held below a level at the rate last passed to
+    // atRate(), and optionally the surface heights that hold it. Where the
+    // inward effective gravity is too weak to hold water down, the vertex is
+    // left dry, because the water would not stay there.
     float volumeAt(const float candidate, std::array<std::vector<float>, faceCount>* out) const
     {
         float total = 0.0F;
@@ -231,9 +234,9 @@ struct Water {
         level = hi;
         const float held = volumeAt(level, &targetHeight);
         // When the planet spins so fast that too little of the surface can
-        // hold water, the depth cap is reached and some volume has nowhere to
-        // go. It is not lost: the volume is remembered, and the water is back
-        // when the spin comes down.
+        // hold water, the depth cap is reached and some volume does not fit.
+        // It is not lost: the volume is remembered, and the water is back when
+        // the spin comes down.
         spilled = held < volume * 0.98F;
     }
 
@@ -248,7 +251,7 @@ struct Water {
         }
     }
 
-    // Bilinear depth at a point on a face: zero on dry ground.
+    // Returns the bilinear depth at a point on a face: zero on dry ground.
     [[nodiscard]] float depthAt(const V3& p, const int face) const
     {
         if (height[face].empty()) {
@@ -289,8 +292,9 @@ struct Water {
         return total;
     }
 
-    // The nearest point on a face where the water is shallow enough to stand
-    // at and deep enough to drink from, or false if the face is dry.
+    // Finds the nearest point on a face where the water is shallow enough to
+    // stand in and deep enough to drink from, and returns false if the face is
+    // dry.
     bool shoreNear(const V3& from, const int face, V3& shore, V3& towardWater) const
     {
         float best = 1e9F;
@@ -464,7 +468,7 @@ struct Kangaroo {
     V3 p;
     V3 v;
     V3 heading{1.0F, 0.0F, 0.0F};
-    V3 up{0.0F, 1.0F, 0.0F};       // smoothed, what the body is drawn against
+    V3 up{0.0F, 1.0F, 0.0F};       // smoothed; the body is drawn against it
     int face = 2;
 
     Gait gait = Gait::Stand;
@@ -537,27 +541,28 @@ struct Settings {
     float waterDepth = 0.05F;
     // The planet's moment of inertia about its axle, in units where the mob's
     // adult female has mass 1. A real cube of rock this size would outweigh a
-    // kangaroo thousands of times and not notice it; 40 keeps the planet's
-    // answer to a hop near 2 degrees a second and to a stampede near 20, so
-    // it can be seen without the mob shaking the whole scene.
+    // kangaroo thousands of times, and its spin would not change visibly; 40
+    // keeps the planet's response to a hop near 2 degrees a second and to a
+    // stampede near 20, so the response is visible without the mob shaking
+    // the whole scene.
     float planetInertia = 40.0F;
     std::uint64_t seed = 1;
     bool hopEvents = false;
 };
 
-// How the planet answers the mob: the angular impulse they hand it about the
-// axle becomes extra spin, and the motor that drives the cube pulls the rate
-// back to what it was set to over a few seconds, the way a driven axle with
-// some give would. The step function runs this every tick; the tests run the
-// same code with the planet's answer fed back into the mob, which is the loop
-// that once ran away.
+// SpinResponse is the planet's response to the mob: the angular impulse given
+// to the planet by the mob about the axle becomes extra spin, and the motor
+// that drives the cube pulls the rate back to its set value over a few
+// seconds, as a driven axle with some give would. The step function runs this
+// every tick; the tests run the same code with the planet's response fed back
+// into the mob.
 struct SpinResponse {
-    // Radians per second on top of whatever the cube was set to.
+    // Radians per second on top of the cube's set rate.
     double boost = 0.0;
     double largest = 0.0;
-    // How often the limit below was reached. It should never be: the
-    // bookkeeping that feeds this is meant to conserve momentum, and the
-    // limit is there so a fault in it shows up as a count in the status
+    // The number of times the limit below was reached. It should stay at
+    // zero: the bookkeeping behind the boost is meant to conserve momentum,
+    // and the limit makes a fault in it show up as a count in the status
     // instead of a planet turning thousands of times a second.
     int limited = 0;
 
@@ -581,21 +586,22 @@ struct SpinResponse {
     }
 };
 
-// The rate the planet is turning at, for the simulation to feel.
+// RateMeter measures the planet's turning rate for the simulation.
 //
-// The step function sees the turn itself: the angle it was given and the one
-// it returned. That is the rotation. The drawn angle is not: a reset, a
-// property write or a snippet nudging the angle moves it without turning
-// anything, and the step function returns its angle modulo 360, so a plain
-// difference reads one tick of every revolution as a turn of nearly -360
-// degrees. Either mistake hands the mob a rate of thousands of degrees a
-// second for one frame, and the centrifugal term at that rate throws every
-// one of them off the planet within it.
+// The step function sees the turn itself: the angle passed to it and the
+// angle it returned, and their difference is the rotation. The drawn angle is
+// not: a reset, a property write or a snippet nudging the angle moves it
+// without turning anything, and the step function returns its angle modulo
+// 360, so a plain difference reads one tick of every revolution as a turn of
+// nearly -360 degrees. Either mistake gives the mob a rate of thousands of
+// degrees a second for one frame, and the centrifugal term at that rate
+// throws every kangaroo off the planet within that frame.
 //
-// So turns are unwrapped, the step function's record is used whenever it
-// ran, and the drawn angle only when a binding made later stopped calling it.
-// A rate far from the last one is believed only if it lasts: a real change of
-// spin persists, a jump of the angle is one frame.
+// So turns are unwrapped, the step function's record is used whenever the
+// step function ran, and the drawn angle only when a binding made later
+// stopped calling it. A rate far from the last one is accepted only if it
+// lasts: a real change of spin persists, and a jump of the angle lasts one
+// frame.
 struct RateMeter {
     static constexpr float jump = 8.0F;      // radians per second in one frame
     static constexpr int confirmFrames = 3;
@@ -610,15 +616,16 @@ struct RateMeter {
 
     static double wrap(const double degrees) { return degrees - 360.0 * std::round(degrees / 360.0); }
 
-    // From the step function, every tick.
+    // Called by the step function, every tick.
     void stepped(const float inputDegrees, const float outputDegrees, const float dt)
     {
         turnedDegrees += wrap(static_cast<double>(outputDegrees) - static_cast<double>(inputDegrees));
         seconds += static_cast<double>(dt);
     }
 
-    // Once per drawn frame: the drawn angle's change and the clock's step.
-    // Returns the rate to simulate the frame at, in radians per second.
+    // Called once per drawn frame with the drawn angle's change and the
+    // clock's step. Returns the rate for simulating the frame, in radians per
+    // second.
     float frame(const float drawnTurnDegrees, const float dt)
     {
         float measured = rate;
@@ -659,24 +666,25 @@ struct RateMeter {
     }
 };
 
-// How much of what a step function bound before the planet's does to the
-// cube's rate reaches the planet.
+// InheritedSpin computes the share of the rate change, made by a step
+// function bound before the planet's step, that reaches the planet.
 //
 // The planet turns on its own axle at the cube's set rate. A step bound before
 // it can add to that rate or take from it: the beat visualizer kicks it on
-// every beat, the wobble patch halves it. `share` of that difference is
-// passed on, and it is passed on through a short lag, so a kick arrives as a
-// surge the mob can ride and not as a jolt. A jolt is what startles them:
-// the alarm goes on the suddenness of a change, and an airborne animal is
-// thrown by it.
+// every beat, and the wobble patch slows it to 0.55 of the set rate. `share`
+// of that difference is passed on, through a short lag, so a kick arrives as
+// a surge and not as a jolt, and the mob can ride a surge. A jolt startles
+// the kangaroos: the alarm reacts to the suddenness of a change, and a jolt
+// throws an airborne animal.
 struct InheritedSpin {
-    // Half of the beat visualizer's kicks, through a lag of a few frames.
-    // Under a song at 3.7 beats a second with the cube set to 162 degrees a
-    // second, that still speeds the planet up by about 40 degrees a second
-    // with a visible surge on each beat, and costs about 4 kangaroos flung and
-    // 2 alarms in two minutes. The kicks passed on whole and at once cost 54
-    // and 14; without the lag, even at this share, an alarm went on every
-    // eight seconds, which is as often as the mob allows itself one.
+    // The default passes on half of the beat visualizer's kicks, through a
+    // lag of a few frames. Under a song at 3.7 beats a second, with the cube
+    // set to 162 degrees a second, that still speeds the planet up by about 40
+    // degrees a second, with a visible surge on each beat, and costs about 4
+    // kangaroos flung and 2 alarms in two minutes. Passing the kicks on whole
+    // and at once costs 54 and 14; without the lag, even at this share, an
+    // alarm goes off every eight seconds, as often as the mob allows itself
+    // one.
     static constexpr float defaultShare = 0.5F;
     static constexpr float attackSeconds = 0.06F;
 
@@ -685,8 +693,9 @@ struct InheritedSpin {
 
     static double wrap(const double degrees) { return degrees - 360.0 * std::round(degrees / 360.0); }
 
-    // The planet's turn this tick, in degrees, given the angle it started the
-    // tick at and the angle the displaced step function returned for it.
+    // Returns the planet's turn this tick, in degrees, from the angle at the
+    // start of the tick and the angle returned for it by the displaced step
+    // function.
     float turn(const float inputDegrees, const float displacedDegrees, const float setRate,
                const float dt, const float share, const float attackSeconds)
     {
@@ -715,10 +724,10 @@ inline std::string quote(const std::string& s)
     return out + "\"";
 }
 
-// A JSON number. std::to_chars and not printf, because the application runs
-// under the user's locale and printf follows it: under one with a decimal
-// comma, 5.851 came out as 5,851 and every event carrying a number was
-// invalid JSON.
+// Formats a JSON number with std::to_chars and not printf, because the
+// application runs under the user's locale and printf follows it: under a
+// locale with a decimal comma, 5.851 would come out as 5,851, and every event
+// that contains a number would be invalid JSON.
 inline std::string number(const double value)
 {
     if (!std::isfinite(value)) {
@@ -742,8 +751,8 @@ inline float approach(const float value, const float target, const float rate, c
 
 } // namespace sim_detail
 
-// Distance along the surface, exact on one face and across one edge, and an
-// estimate for opposite faces.
+// Returns the distance along the surface: exact on one face and across one
+// edge, and an estimate for opposite faces.
 inline float surfaceDistance(const V3& a, const int fa, const V3& b, const int fb)
 {
     if (fa == fb) {
@@ -774,8 +783,8 @@ public:
     std::vector<Event> events;
 
     double time = 0.0;
-    // Axial angular impulse the mob has given back to the planet, waiting for
-    // the step function to collect it.
+    // The axial angular impulse given back to the planet by the mob, waiting
+    // for the step function to collect it.
     double owedImpulse = 0.0;
     double totalImpulse = 0.0;
     float alarmCooldown = 0.0F;
@@ -785,9 +794,10 @@ public:
     int returnedTotal = 0;
     int boutsTotal = 0;
     int alarmsTotal = 0;
-    // Push-offs planned, and how many of them found no arc that clears the
-    // ground and hopped on the spot instead. The second should be rare: when
-    // it is not, every animal drifts down the local slope one hop at a time.
+    // The number of push-offs planned, and the number of them that did not
+    // find an arc clearing the ground and hopped on the spot instead. The
+    // second should be rare: when it is not, every animal drifts down the
+    // local slope one hop at a time.
     int hopsPlanned = 0;
     int hopsOnTheSpot = 0;
     float largestSpeed = 0.0F;
@@ -832,16 +842,17 @@ public:
     }
 
     // Moves everything on by dt seconds of the planet's own clock. omega is
-    // the rate the planet is turning at right now, in radians per second,
-    // which the caller measures from the angle it actually drew.
+    // the planet's current turning rate in radians per second; the caller
+    // measures it with RateMeter, from the step function's record of each
+    // turn.
     void advance(const float dt, const float omega)
     {
         if (dt <= 0.0F) {
             return;
         }
-        // The rate is taken to change evenly across the frame, from what it was
-        // at the last one to what it is now, and each substep is integrated at
-        // its own share of that ramp. The Euler term is a real effect, not
+        // The rate is taken to change evenly across the frame, from its value
+        // at the last frame to its value now, and each substep is integrated
+        // at its own share of that ramp. The Euler term is a real effect, not
         // noise to filter: when the spin changes, the ground turns under
         // anything in the air, and in this frame that is a shove. Its
         // integral over the frame is exactly the change.
@@ -936,8 +947,9 @@ public:
         return true;
     }
 
-    // Throws a kangaroo from where it stands with the given velocity in the
-    // planet's frame. The planet takes the reaction like any push-off.
+    // Throws a kangaroo from its current position with the given velocity in
+    // the planet's frame. The planet takes the reaction as it does for any
+    // push-off.
     bool launch(const int index, const V3& velocity)
     {
         if (index < 0 || index >= static_cast<int>(roos.size())) {
@@ -963,7 +975,7 @@ public:
         return true;
     }
 
-    // Puts a kangaroo back on the planet, whatever it was doing.
+    // Puts a kangaroo back on the planet, regardless of its activity.
     void recall(Kangaroo& k)
     {
         if (k.activity == Activity::Away || k.activity == Activity::Flung) {
@@ -989,8 +1001,8 @@ private:
     {
         grass.clear();
         trees.clear();
-        // How many tufts each face carries, by what the face is: the salt
-        // lake on -z is nearly bare, the grassland on +y thick.
+        // The number of tufts on each face depends on the face's landscape:
+        // the salt lake on -z is nearly bare, and the grassland on +y is thick.
         const std::array<int, faceCount> tuftsPerFace{38, 52, 70, 34, 40, 14};
         for (int face = 0; face < faceCount; ++face) {
             V3 u;
@@ -1017,8 +1029,9 @@ private:
                 ++placed;
             }
         }
-        // Gum trees: the woodland face has a stand of them, the salt lake
-        // none, the rest one or two, all clear of the water.
+        // Gum trees: the woodland face has a grove of three, the salt lake is
+        // treeless, and the other faces have one or two, all clear of the
+        // water.
         const std::array<int, faceCount> treesPerFace{1, 3, 1, 2, 1, 0};
         for (int face = 0; face < faceCount; ++face) {
             V3 u;
@@ -1032,7 +1045,7 @@ private:
                 trees.push_back(Tree{p, face, staticUp(p), rng.range(0.42F, 0.6F), rng.uniform()});
             }
         }
-        // A road sign on the grassland, near the edge it faces.
+        // A road sign on the grassland, near an edge and facing it.
         sign.face = 2;
         sign.p = V3{0.55F, 1.0F, 0.78F};
         sign.up = staticUp(sign.p);
@@ -1062,8 +1075,8 @@ private:
             {"Yarra", Role::Flyer, 0.285F, false, -1},
             {"Tully", Role::Buck, 0.305F, false, -1},
         }};
-        // The mob starts together on the red desert face, which the camera
-        // sees first.
+        // The mob starts together on the red desert face; the camera sees
+        // that face first.
         const int home = 4;
         V3 u;
         V3 v;
@@ -1097,8 +1110,9 @@ private:
             k.pouchFull = k.pouchJoey ? 1.0F : 0.0F;
             roos.push_back(k);
         }
-        // Mothers of a joey at foot are recorded by index after any joeys
-        // without a mother were skipped, so remap.
+        // A joey's mother was recorded as an index into the members table,
+        // and skipping the joeys without a mother shifts the indices in roos,
+        // so the mother is looked up again by name.
         for (Kangaroo& k : roos) {
             if (k.role == Role::Joey) {
                 const std::string motherName = members[k.mother].name;
@@ -1129,8 +1143,8 @@ private:
         return fromVec(planet.acceleration(toVec(p), toVec(v)));
     }
 
-    // How hard the ground at p holds things down: the effective gravity's
-    // component into the face.
+    // Returns how strongly the ground at p holds things down: the effective
+    // gravity's component into the face.
     [[nodiscard]] float grip(const V3& p, const int face) const
     {
         return -dot(effectiveGravity(p), faceNormal(face));
@@ -1139,11 +1153,11 @@ private:
     // Axial angular momentum in the inertial frame, m (r x (v + w x r)) . axle,
     // for a velocity v measured in a frame turning at `rate`.
     //
-    // The rate has to be the one v was measured against. Evaluated at any
-    // other, the Euler shove a changing spin gives an airborne body looks like
-    // momentum it gained, the planet is billed the opposite, and since that
-    // bill speeds a planet up when it is already speeding up, the loop runs
-    // away. It did: 67,000 degrees a second, with the mob flung into space.
+    // v must have been measured against this rate. Evaluated at any other
+    // rate, a changing spin's Euler shove on an airborne body looks like
+    // momentum gained by the body, the planet is billed the opposite, and
+    // because that bill speeds up a planet that is already speeding up, the
+    // loop runs away until the mob is flung into space.
     [[nodiscard]] double axialMomentum(const Kangaroo& k, const double rate) const
     {
         const V3 axle = fromVec(planet.axle);
@@ -1172,11 +1186,11 @@ private:
         }
         k.teleported = false;
         // An animal on the ground is carried round by the planet: that part of
-        // its momentum is the planet's own and the motor's business, so it is
-        // measured at the substep's closing rate at both ends and a change of
-        // spin bills nothing. One in the air is free of the planet, and its
-        // momentum is measured at the rate its velocity was taken against at
-        // each end, which is what makes the Euler shove cancel.
+        // its momentum belongs to the planet and the motor, so it is measured
+        // at the substep's closing rate at both ends, and a change of spin does
+        // not bill the planet. An animal in the air is free of the planet, and
+        // its momentum is measured at each end against the same rate as its
+        // velocity, and that makes the Euler shove cancel.
         const bool airborneAtStart = k.gait == Gait::Flight;
         const double before = axialMomentum(k, airborneAtStart ? rateStart : rateEnd);
 
@@ -1215,8 +1229,8 @@ private:
             break;
         }
 
-        // Ground that no longer holds: the spin has made the effective gravity
-        // point out of the face here, and the animal lifts off it.
+        // The ground here no longer holds the animal: the spin has made the
+        // effective gravity point out of the face, and the animal lifts off it.
         if (k.grounded() && grip(k.p, k.face) <= 0.0F) {
             k.gait = Gait::Flight;
             k.gaitClock = 0.0F;
@@ -1237,7 +1251,7 @@ private:
         k.gaitClock += h;
         const V3 p0 = k.p;
         // Midpoint integration: Coriolis depends on velocity, so the second
-        // evaluation sees the velocity it acts on.
+        // evaluation uses the midpoint velocity.
         const V3 a1 = acceleration(k.p, k.v);
         const V3 vHalf = k.v + a1 * (0.5F * h);
         const V3 pMid = k.p + k.v * (0.5F * h);
@@ -1252,7 +1266,7 @@ private:
             return;
         }
 
-        // Thrown well clear of anything a hop reaches.
+        // Thrown well beyond the reach of a hop.
         const float altitude = boxNorm(k.p) - 1.0F;
         if (k.activity != Activity::Flung && altitude > 4.0F * k.size
             && dot(k.v, k.p) > 0.0F) {
@@ -1285,12 +1299,12 @@ private:
             const int face = faceOf(contact);
             const V3 n = faceNormal(face);
             if (grip(contact, face) < 0.5F && dot(k.v, n) < 0.0F) {
-                // Ground that cannot hold a body down gives it nothing to
-                // grip, so a landing there is a bounce: most of the speed
-                // into the face is lost and the speed along it is kept.
-                // Landing as if on firm ground would stop all of that
-                // sideways speed against the planet at once, which is a shove
-                // the planet would feel and the ground could not give.
+                // Ground that does not hold a body down does not give it
+                // grip either, so a landing there is a bounce: most of the
+                // speed into the face is lost and the speed along it is kept.
+                // A landing as on firm ground would stop all of that sideways
+                // speed against the planet at once; the planet would feel that
+                // shove, and the ground could not give it.
                 k.p = onFace(contact, face) + n * 1e-4F;
                 k.v = flatten(k.v, n) - n * (0.3F * dot(k.v, n));
                 return;
@@ -1327,11 +1341,11 @@ private:
             printFeet(k, right);
         }
         if (returning) {
-            // It was put back high above the planet with whatever momentum
-            // that position gave it, which is a choice made here and not
-            // anything the planet did. Billing the planet for catching it
-            // would hand it free spin with every return, and returns follow
-            // flings, which follow spin.
+            // The recall put the kangaroo high above the planet, with the
+            // momentum of that position; this code chose that, and the planet
+            // did not cause it. Billing the planet for catching the kangaroo
+            // would give the planet free spin with every return, and returns
+            // follow flings, and flings follow spin.
             k.teleported = true;
             k.activity = Activity::Rest;
             k.activityClock = 0.0F;
@@ -1375,7 +1389,7 @@ private:
         }
     }
 
-    // Choosing the push-off for the next hop: where to land, how high to go,
+    // Chooses the push-off for the next hop: where to land, how high to go,
     // and the velocity that gets there under the local forces.
     void takeOff(Kangaroo& k)
     {
@@ -1426,8 +1440,8 @@ private:
             cleared = clears(k.p, v0, planned, flight);
             apex *= 1.4F;
         }
-        // Nothing reasonable clears, or the hop would be a throw: hop on the
-        // spot instead and let the next one try again.
+        // When every reasonable arc fails to clear the ground, or the hop would
+        // be a throw, hop on the spot instead and let the next hop try again.
         ++hopsPlanned;
         if (!cleared || length(v0) > 2.2F + 1.2F * speed) {
             flight = 2.0F * std::sqrt(2.0F * baseApex / hold);
@@ -1444,10 +1458,10 @@ private:
         dust(k.p, n, k.face, 2, k.size * 0.7F, 0);
     }
 
-    // The velocity that reaches q from p in time t under constant forces,
-    // evaluated at the middle of the arc, and the acceleration that was
-    // assumed. Coriolis depends on that velocity, so it is iterated a few
-    // times.
+    // Returns the velocity that reaches q from p in time t under constant
+    // forces, evaluated at the middle of the arc, and the assumed acceleration
+    // in `planned`. Coriolis depends on that velocity, so the solution is
+    // iterated a few times.
     [[nodiscard]] V3 aim(const V3& p, const V3& q, const float t, const V3& n, const float apex, V3& planned) const
     {
         V3 v0 = (q - p) / t;
@@ -1460,16 +1474,16 @@ private:
         return v0;
     }
 
-    // Whether the planned arc stays outside the cube between take-off and
-    // landing. A hop across an edge must go over the corner, not through the
-    // planet.
+    // Returns whether the planned arc stays outside the cube between take-off
+    // and landing. A hop across an edge must go over the corner, not through
+    // the planet.
     //
-    // The arc checked has to be the one aim() solved for, under the same
-    // acceleration. Checked under any other it ends somewhere else: with the
-    // stronger gravity at the surface it ends just under the ground, every
-    // ordinary hop fails, and the vertical hop it falls back to lands a
-    // little toward the face centre each time, which is where the whole mob
-    // ended up standing on top of itself.
+    // The check must use the arc computed by aim(), under the same
+    // acceleration. Checked under any other acceleration, the arc ends
+    // somewhere else: with the stronger gravity at the surface it ends just
+    // under the ground, every ordinary hop fails, and the vertical hop used
+    // instead lands a little closer to the face centre each time, until the
+    // whole mob stands on top of itself at the centre.
     [[nodiscard]] bool clears(const V3& p, const V3& v0, const V3& a, const float t) const
     {
         for (int i = 1; i < 12; ++i) {
@@ -1483,15 +1497,14 @@ private:
     }
 
     // The slow gait: forepaws and tail planted, hind legs swung forward
-    // together, which is how a grazing kangaroo moves. It never leaves the
-    // ground, and lurches: almost all the progress is made while the hind
-    // legs swing.
+    // together, the way a grazing kangaroo moves. It stays on the ground and
+    // lurches: almost all the progress is made while the hind legs swing.
     void walkStep(Kangaroo& k, const float h)
     {
-        // Walking is only ever on the way somewhere. An activity that changed
-        // underneath it (a hunker-down, a bout ending) leaves no reason to,
-        // and carrying on would walk at whatever speed the last activity set,
-        // which for a flight from danger is a sprint.
+        // Walking always has a destination. When the activity changes during
+        // a walk (a hunker-down, a bout ending), the reason to walk is gone,
+        // and continuing would walk at the speed set by the last activity; for
+        // a flight from danger that is a sprint.
         if (k.move != Move::Walk || k.arrived) {
             k.gait = Gait::Stand;
             k.gaitClock = 0.0F;
@@ -1730,7 +1743,8 @@ private:
     void noticeSpinChange(const float omega, const float dt)
     {
         // A sudden change in spin startles the mob. The slow average follows
-        // over a couple of seconds, so a jump stands out against it.
+        // over a couple of seconds, so a jump is clearly larger than the
+        // average.
         const float jump = std::fabs(omega - omegaSlow);
         omegaSlow += (omega - omegaSlow) * (1.0F - std::exp(-dt / 1.5F));
         if (jump > 0.3F && alarmCooldown <= 0.0F) {
@@ -1759,8 +1773,8 @@ private:
         }
     }
 
-    // A point on k's face some distance away in a random direction, staying
-    // inside the face.
+    // Returns a point on k's face, between lo and hi away in a random
+    // direction, inside the face.
     V3 nearbyPoint(Kangaroo& k, const float lo, const float hi)
     {
         V3 u;
@@ -1804,7 +1818,7 @@ private:
         }
 
         // A kangaroo standing where the ground barely holds hunkers down
-        // instead of hopping, which keeps it on a planet spun close to its
+        // instead of hopping, and that keeps it on a planet spun close to its
         // limit: a hop there would be a launch.
         const float hold = grip(k.p, k.face);
         if (hold < 0.35F * settings.surfaceGravity && k.activity != Activity::Box) {
@@ -1960,7 +1974,8 @@ private:
                 }
             }
             if (k.tuft < 0) {
-                // Nothing in reach: wander a little and look again.
+                // When every tuft is out of reach, wander a little and look
+                // again.
                 const V3 goal = nearbyPoint(k, 0.15F, 0.3F);
                 setGoal(k, goal, k.face, Move::Walk, 0.09F);
                 k.tuft = -2;
@@ -2270,7 +2285,8 @@ private:
         // with distance from the axle faster than gravity falls off, so a drop
         // from high up is thrown straight back out; the drop is then made
         // lower, down to just above the ground, over whichever face holds
-        // best. If nothing holds even there, wait: there is nowhere to land.
+        // best. When even that height does not hold the kangaroo over any
+        // face, wait, because every landing would fail.
         std::array<int, faceCount> order{0, 1, 2, 3, 4, 5};
         std::array<float, faceCount> holds{};
         for (int face = 0; face < faceCount; ++face) {
@@ -2326,9 +2342,9 @@ private:
         }
         const V3 n = faceNormal(k.face);
 
-        // What the body is drawn against: the face while on it, and in the air
-        // the felt gravity, so a kangaroo crossing an edge in flight turns
-        // smoothly and one flung off tumbles freely.
+        // The body is drawn against the face while it is on the face, and
+        // against the felt gravity in the air, so a kangaroo crossing an edge
+        // in flight turns smoothly and one flung off tumbles freely.
         const V3 g = effectiveGravity(k.p);
         V3 upTarget = k.grounded() ? n : normalize(-g, n);
         if (k.activity == Activity::Flung) {
@@ -2541,8 +2557,8 @@ private:
     }
 
 public:
-    // From the kangaroo's own frame to the planet's: x forward, y up, z right,
-    // scaled by its size, around the point it stands on.
+    // Converts a point from the kangaroo's own frame to the planet's: x
+    // forward, y up, z right, scaled by its size, around its standing point.
     [[nodiscard]] static V3 toPlanet(const Kangaroo& k, const V3& local)
     {
         const V3 right = cross(k.heading, k.up);
