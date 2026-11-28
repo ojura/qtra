@@ -126,32 +126,37 @@ service is connected through Spotify's own debugging endpoint (`mode` is
 
 `reorderQueue(orderedQueuedUids, expectedQueuedUids, expectedCurrentUid,
 expectedDeviceId)` applies the complete desired order in one revision-checked
-command. Python exposes `reorder_queue(ordered_queued_uids, expected_queued_uids,
-expected_current_uid, expected_device_id)` through the same client lock used by
-status, search and queue writes.
+command. Python exposes it as `reorder_queue(ordered_queued_uids, expected_queued_uids,
+expected_current_uid, expected_device_id)`, under the same client lock as status
+reads, searches and queue writes.
 
-All four arguments are required. The two lists must contain unique, nonempty
-UIDs and be exact permutations of each other; no occurrence is added, removed or
-matched by URI. The expected list must equal the entire freshly observed explicit
-queue. The current occurrence UID and active controllable/observable device ID
-must match the supplied expectations before the operation proceeds. Empty,
-single-item and already matching queues return a guarded no-op with fresh state.
-The no-op resamples playback and revalidates the device, current occurrence,
-revision and full order immediately before returning, so a pause during preflight
-is published without sending a queue command.
+All four arguments are required. The two lists must contain unique UIDs that
+are not empty, and each list must be an exact permutation of the other; the
+reorder keeps every occurrence and identifies each one by its UID, not by its
+URI. The expected list must equal the whole explicit queue in a fresh
+observation. The current occurrence's UID and the ID of the active device must
+match the expectations given by the caller before the operation goes on, and
+that device must be controllable and observable. An empty queue, a queue with one
+item and a queue already in the desired order return a no-op with fresh state,
+after the same checks. Immediately before it returns, the no-op reads the
+playback state again and checks the device, the current occurrence, the queue
+revision and the full order again, so a pause that happens during the checks
+is published, and the bridge does not send a queue command.
 
-The shared queue implementation replaces only visible explicit-queue slots with
-the existing objects in their requested order. Hidden items, context entries,
-repeated context UIDs, delimiters and their positions are retained along with
-the current occurrence and playback history. It never reconstructs the full
-queue from the public context preview. The final current/device/revision/order
-checks, one targeted manager dispatch and observed confirmation are the same
-ones used for a single move below.
+The queue code shared with the move below replaces only the visible slots of
+the explicit queue, with the existing queue objects in the requested order. It
+keeps hidden items, context entries, repeated context UIDs, delimiters and
+their positions, as well as the current occurrence and the playback history. It
+builds the new queue from Spotify's internal queue and does not reconstruct it
+from the public context preview. The final checks of the current occurrence,
+the device, the revision and the order, the one targeted dispatch to the queue
+manager and the observed confirmation are the same as for a single move below.
 
 Success returns `{ok: true, action: 'reorderQueue', moved, orderedQueuedUids,
-device, status}`. Errors carry the same `dispatched` flag as a move. A stale
-precondition, manual queue change or unconfirmed result requires a new
-observation and a new decision; neither wrapper retries the operation.
+device, status}`. An error contains the same `dispatched` flag as a move's. A
+stale precondition, a manual change of the queue or an unconfirmed result
+requires a new observation and a new decision; the bridge, the Python client
+and the service do not retry the operation.
 
 The authenticated service endpoint is `POST /api/admin/reorder`, with the four
 preconditions in its JSON body:
@@ -160,59 +165,66 @@ preconditions in its JSON body:
 {"orderedQueuedUids":["q-three","q-one","q-two"],"expectedQueuedUids":["q-one","q-two","q-three"],"expectedCurrentUid":"q-current","expectedDeviceId":"active-device-id"}
 ```
 
-The reusable desk obtains a fresh observation and can save a reviewable plan:
+`booth/service/desk.py` reads a fresh observation and can save the plan, so
+that it can be reviewed before it is applied:
 
 ```sh
 python3 booth/service/desk.py front q-three --save queue-plan.json
 python3 booth/service/desk.py apply queue-plan.json
 ```
 
-Use actual occurrence UIDs from `desk.py queue`; `order` accepts the complete
-desired list while `front` preserves the relative order of the remaining items.
-Applying a saved plan sends its original preconditions once. If another person
-has changed the queue, current occurrence or device, inspect the new observation
-and make a new plan. A failed or lost response never causes an automatic replay.
+Take the occurrence UIDs from `desk.py queue`. `order` takes the complete
+desired list, and `front` moves the given occurrences to the front and keeps
+the relative order of the remaining items. Applying a saved plan sends its
+original preconditions once. If another person has changed the queue, the
+current occurrence or the device, inspect the new observation and make a new
+plan. The desk does not replay a plan after a failed or lost response.
 
 ## Moving an existing queue occurrence
 
-`moveQueue(uid, beforeUid, expectedQueuedUids)` moves one explicit queue occurrence
-immediately before another. The Python client exposes the same operation as
-`move_queue(uid, before_uid, expected_queued_uids)` under its existing shared lock.
-This compatible three-argument operation derives a desired order and uses the
-same guarded implementation as the complete reorder. It captures current/device
-expectations from its initial observation; new complete-reorder callers must
-supply those preconditions explicitly.
-Callers supply the complete ordered list of explicit queue UIDs from a fresh
-observation. Both selected UIDs must occur exactly once; repeated recordings with
-different UIDs remain separate requests. Missing or ambiguous occurrences,
-URI-only identities and stale expected order are rejected before dispatch.
+`moveQueue(uid, beforeUid, expectedQueuedUids)` moves one explicit queue
+occurrence to the place immediately before another. The Python client exposes
+the same operation as `move_queue(uid, before_uid, expected_queued_uids)`, under
+its shared lock. The operation takes three arguments, computes the desired
+order from them, and runs the same guarded code as the complete reorder. It
+takes the expected current occurrence and device from its own first
+observation; `reorderQueue` requires the caller to supply them. The caller
+supplies the complete ordered list of explicit queue UIDs from a fresh
+observation. Both selected UIDs must occur exactly once; repeated recordings
+with different UIDs remain separate requests. Missing or ambiguous
+occurrences, identities given only by URI and a stale expected order are
+rejected before the dispatch.
 
-The inspected UI API is `PlayerAPI.reorderQueue(items, {before: anchor})`, but its
-current implementation drops the promise returned by its queue manager. The
-bridge instead awaits that same manager's
-`setInternalPlayerQueue({revision, next_items, previous_items}, deviceId,
-{ignoreRevision: false})`. It supplies the explicitly observed active device and
-retains the normal revision check. If this API is unavailable, the operation
-fails without an untargeted fallback.
+Spotify's own `PlayerAPI.reorderQueue(items, {before: anchor})` drops the
+promise returned by its queue manager. The bridge therefore awaits that
+manager's `setInternalPlayerQueue({revision, next_items, previous_items}, deviceId,
+{ignoreRevision: false})` directly. It supplies the observed active device and
+keeps the normal revision check. When the manager does not offer
+this method, the operation fails, and the bridge does not fall back to an
+untargeted command.
 
-The move reuses the full internal queue objects and changes only their ordering.
-Current playback, previous items, context tracks, repeated context UIDs and
-delimiters are retained. The public status contains only a short context preview
-and is never used to reconstruct the internal queue. Immediately before sending,
-the bridge rereads the current occurrence, active controllable/observable device,
-queue revision and complete internal order. Synthetic state, restrictions or a
-concurrent change cancel the dispatch.
+The move reuses the full internal queue objects and changes only their order.
+It keeps the current playback, the previous items, the context tracks, repeated
+context UIDs and delimiters. The public status contains only a short context
+preview, and the bridge does not use it to reconstruct the internal queue.
+Immediately before sending, the bridge reads the current occurrence, the active
+device, the queue revision and the complete internal order again, and the
+device must still be controllable and observable. Synthetic state, a restriction or a concurrent
+change cancels the dispatch.
 
-Exactly one targeted command is sent. Its acknowledgement is followed by up to
-eight seconds of observation of the desired explicit UID order and the complete
-internal sequence, with the current occurrence, history and device unchanged.
-Success returns `{ok: true, action: 'moveQueue', moved, device, status}` with fresh
-state for backend publication. An already satisfied order returns `moved: false`
-without a command. An error carries `dispatched: false` before a command and
-`dispatched: true` after dispatch may have occurred; the Python wrapper preserves
-that flag in `SpotifyError`. Bootstrap or argument-encoding failure is definitely
-undispatched; a lost response after method evaluation remains uncertain. A timeout
-or concurrent change is not retried.
+The bridge sends exactly one targeted command. After its acknowledgement, the
+bridge observes for up to eight seconds until the explicit UIDs appear in the
+desired order and the complete internal sequence matches, with the current
+occurrence, the history and the device unchanged. Success returns
+`{ok: true, action: 'moveQueue', moved, device, status}`, and the result also
+contains `uid` and `beforeUid`; the service publishes the fresh `status`. An
+order that is already satisfied returns `moved: false` without a command. An
+error contains `dispatched: false` when it happened before a command and
+`dispatched: true` once the dispatch may have happened; the Python wrapper
+keeps that flag in `SpotifyError`. A failure of the bootstrap or of encoding
+the arguments means that the command was not sent, and a response lost after
+the method was evaluated leaves the outcome uncertain. The bridge does not
+retry after a timeout or a concurrent change.
 
 The authenticated service endpoint is `POST /api/admin/move`; `djctl move`
 accepts the same JSON body through `--json` or `--file`:
@@ -221,74 +233,90 @@ accepts the same JSON body through `--json` or `--file`:
 {"uid":"q-new","beforeUid":"q-anchor","expectedQueuedUids":["q-anchor","q-middle","q-new"]}
 ```
 
-Replace these example UIDs with the complete explicit order in fresh state, then
-pass the body to `python3 booth/service/djctl.py move --file move.json`.
-The service reconciles the confirmed `result.status` and publishes public state
-before responding. Its Spotify-error response includes `dispatched`, including
-an unconfirmed command; callers must inspect fresh state instead of replaying it.
+Replace these example UIDs with the complete explicit order from a fresh
+state, then pass the body to `python3 booth/service/djctl.py move --file move.json`.
+The service reconciles the confirmed `result.status` and publishes its public
+state before it responds. When the operation ends with a Spotify error,
+including an unconfirmed command, the service's response includes `dispatched`;
+a caller inspects fresh state and does not replay the command.
 
 ## Confirming a new queue addition
 
-`enqueue(uri, operationId)`, exposed by Python as
-`SpotifyClient.enqueue(uri, request_id)`, retains the operation ID and its
-cached outcome. The request service normally uses the saved request UUID as this
-ID. The Python client keeps queue writes serialized through acknowledgement and
-confirmation.
+The bridge's `enqueue(uri, operationId)` is exposed in Python as
+`SpotifyClient.enqueue(uri, request_id)`. The bridge keeps each operation's
+outcome under its ID and returns the kept outcome when it is called again with
+the same ID. An outcome with `dispatched:false` is dropped, so that the same ID
+can be sent again. The bridge keeps the outcomes of the 500 most recent IDs, and
+they stay in the page when a new bridge version replaces the old one. The request
+service uses the saved request's UUID as the ID. The Python client holds its
+lock from the dispatch through the acknowledgement and the confirmation, so
+queue writes do not overlap.
 
-The bridge awaits the existing queue manager's
-`addToQueue([uri], deviceId)`. The public `PlayerAPI.addToQueue` wrapper delegates
-to an async queue wrapper that drops the manager's promise and omits its device.
-That omission lets Harmony select its local streamer path. Supplying the observed
-standalone device and awaiting the manager preserves the actual command result.
+The bridge awaits the queue manager's `addToQueue([uri], deviceId)`. Spotify's
+public `PlayerAPI.addToQueue` passes the call to an asynchronous queue wrapper
+that drops the manager's promise and leaves out the device, and without a
+device Harmony can choose its local streamer. The bridge supplies the observed
+standalone device and awaits the manager, so it gets the actual result of the
+command.
 
-Before dispatch, the bridge requires actual Harmony state, a known current
-occurrence UID, a complete explicit queue, and one active device that is both
-controllable and observable. A browser controller must target a standalone
-device. It compares the actual current occurrence and observed device, rereads
-the active target, then synchronously checks the internal current occurrence,
-explicit queue order and add restrictions immediately before the manager call.
-Synthetic state, a changed observation, missing targeted access or a restriction
-returns `dispatched:false`; the public wrapper is not a fallback.
+Before the dispatch, the bridge requires Harmony's actual state, a known UID
+for the current occurrence, a complete explicit queue, and one active device
+that is both controllable and observable. A browser controller must target a
+standalone device. The bridge compares the actual current occurrence and the
+observed device, reads the active target again, and then, immediately before
+the manager call, synchronously checks the internal current occurrence, the
+order of the explicit queue and the restrictions on additions. Synthetic
+state, a changed observation, a missing targeted method or a restriction
+returns `dispatched:false`; the bridge does not fall back to the public
+wrapper.
 
-After the one targeted call completes, confirmation continues on the same actual
-device. Success requires either an increased count of the requested recording
-with exactly one new queued UID, or a different known current UID for that
-recording which was not already in the initial queue. The recording that was
-already playing cannot confirm its own new request. An ambiguous pair of new
-UIDs remains unconfirmed. Success returns `{queued:true, uri, requestId, uid}`.
+After the one targeted call completes, the confirmation continues on the same
+actual device for up to six seconds. Success requires either a higher count of
+the requested recording in the queue with exactly one new queued UID, or a new
+known current UID for that recording that was not in the initial queue. So the
+recording that was already playing does not confirm its own new request, and
+two new UIDs at once leave the addition unconfirmed. Success returns
+`{queued:true, uri, requestId, uid}`.
 
-An explicit false acknowledgement, rejected promise, lost response, malformed
-observation, device change or confirmation timeout carries `dispatched:true` and
-retains the operation's cached outcome. The Python wrapper also treats a
-malformed success object or missing occurrence UID as uncertain. These outcomes
-require fresh observation and an operator decision before another command.
+An explicit false acknowledgement, a rejected promise, a lost response, a
+malformed observation, a device change or a confirmation timeout returns
+`dispatched:true`, and the bridge keeps that outcome under the operation's ID.
+The Python wrapper also treats a malformed success object or a missing
+occurrence UID as uncertain. After any of these outcomes, a new command needs a
+fresh observation and an operator's decision first.
 
-### Deliberately recovering an absent uncertain request
+### Recovering an uncertain request that is missing from Spotify
 
-Keep the original saved request and cached operation outcome intact. Repeating
-the same operation ID returns its cached result. Creating another service request
-for the same recording can also return the existing request through URI
-deduplication.
+Keep the original saved request and the operation's kept outcome as they are.
+Repeating the same operation ID returns the kept result. A new service request
+for the same recording can also return the existing request, because the
+service looks up an active request with the same URI before it creates a new
+one.
 
-The sole queue operator can assess a new addition using this sequence:
+When one operator alone controls the queue, that operator can decide on a new
+addition in these steps:
 
-1. Read fresh actual current-track/device state, the complete internal upcoming
-   queue and all retained previous items, together with retained service track
-   observations. Inspect the exact requested URI. The public context preview is
-   truncated; use the existing controller's `getInternalQueue()` for complete
-   `next_items` and `previous_items`. A disconnected or synthetic observation
-   cannot establish absence.
-2. If the requested occurrence is present, let ordinary observation reconcile its
-   UID. If the item is absent and the operator deliberately decides to add it,
-   choose one new stable operator operation ID associated with the saved request.
-3. Call the existing Python enqueue API exactly once with that new operation ID.
-   Leave the original UUID, database row and cached result unchanged.
-4. Verify the returned UID in actual playback/queue state and verify that normal
-   service observation attaches it to the original uncertain request. A lost,
-   rejected or unconfirmed result returns to observation; do not blindly replay
-   it or generate successive operation IDs.
+1. Read a fresh observation of the actual current track and device, the
+   complete internal queue of upcoming items, all previous items retained by
+   Spotify, and the track observations kept by the service. Look for the exact
+   requested URI. The public context preview is truncated, so read the
+   complete `next_items` and `previous_items` with the controller's
+   `getInternalQueue()`. A disconnected or synthetic observation does not show
+   that the item is absent.
+2. If the requested occurrence is present, let the service's ordinary
+   observation reconcile its UID with the request. If the item is absent and
+   the operator decides to add it, choose one new operation ID for this
+   addition, tied to the saved request.
+3. Call `SpotifyClient.enqueue` exactly once with that new operation ID. Leave
+   the original request's UUID, its database row and its kept result as they
+   are.
+4. Check the returned UID in the actual playback and queue state, and check
+   that the service's ordinary observation attaches it to the original
+   uncertain request. After a lost, rejected or unconfirmed result, go back to
+   step 1; do not send the addition again, and do not try one operation ID
+   after another.
 
-From the repository root, after that assessment, the supported invocation is:
+After these steps, run the addition from the repository root:
 
 ```sh
 python3 - 'spotify:track:TRACK_ID' 'assessed-REQUEST_ID-1' <<'PY'
@@ -305,8 +333,9 @@ PY
 ```
 
 Replace both placeholders with the verified URI and the operation ID chosen for
-that single assessed action. This uses the maintained client and ordinary
-request reconciliation; it does not require a database or cache repair.
+this one addition. The command goes through `SpotifyClient`, and the service's
+ordinary request reconciliation attaches the new occurrence to the request, so
+the database and the cache are left as they are.
 
 ## Playback clock
 
