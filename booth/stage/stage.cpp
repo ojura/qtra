@@ -6958,10 +6958,11 @@ private:
         if ((photoToken_ || photoWaiting_) && photoExpires_ > 0 && QDateTime::currentMSecsSinceEpoch() >= photoExpires_) endPhoto();
         // The photograph fades in and out, a cover that arrived late comes in,
         // and the queue's cards pass to new places, at the scene's pace
-        // (scene::Fade). An element at rest is part of the cached layer; one
-        // in motion is drawn in the time-driven pass from a sprite, over its
-        // own region only (paintAnimated). So the layer is drawn again when an
-        // element starts or ends a move, not on every frame of it.
+        // (scene::Fade). An element at rest is part of the cached layer; an
+        // element in motion is drawn in the time-driven pass from a sprite,
+        // over its own region only (paintAnimated). The layer is therefore
+        // drawn again when an element starts or ends a move, and not on every
+        // frame of the move.
         bookShown_.advance(bookVisible(), lapSeconds(bookClock_));
         QString rest;
         for (const auto& mover : movers_) rest += mover.leaves() ? QLatin1Char('m') : QLatin1Char('r');
@@ -7035,7 +7036,7 @@ private:
         using C = Caption;
         const double widest = std::min(w * C::widthShare, C::widest * u), padX = 2 * C::padX * u, padY = 2 * C::padY * u;
         // The card holds the caption's fitted words: at most C::lines lines,
-        // and a caption too long for them is cut rather than shrunk below
+        // and a caption too long for them is cut, and not shrunk below
         // smallestShare.
         const auto words = text_fit::fit(cue_.text, stageFont(C::pixels * u, true), QRectF(0, 0, widest - padX, C::tallest * u - padY),
                                            Qt::AlignCenter, C::lines, captionMinimum(u));
@@ -7043,8 +7044,8 @@ private:
         const double height = std::min(C::tallest * u, words.bounds.height() + padY);
         return QRectF((w - width) / 2, h - C::bottom * u - height, width, height);
     }
-    // The top of the stage's content, below the header's cards: lyrics, the
-    // delivery robot and its bubble stay under it.
+    // Returns the top of the stage's content, below the header's cards:
+    // lyrics, the delivery robot and its bubble stay under it.
     static double contentTop(double u) { return LyricsCard::contentTop * u; }
     double graphicsBottom(double w, double h, double u) const
     {
@@ -7078,13 +7079,14 @@ private:
         const QString mode = sceneMode();
         using A = Ambience;
         const double energy = unit(number(state_.value(QStringLiteral("scene")).toObject(), "energy", booth::sceneDefaults().energy));
-        // The host's audio snippet owns scale and tint. The fleet reads those
-        // outputs instead of opening a second audio stream.
+        // The host's audio module sets the cube's scale and tint, and the
+        // fleet reads those values instead of opening a second audio stream.
         const double pulse = unit((cube_->m_tint.y() - A::tintRest) * A::tintGain), reaction = A::calm + energy * (1 - A::calm);
-        // Ambient marks live on one far plane. Bodies are separate submissions,
-        // so foreground dancers and the existing 3-D depth can cross the fleet.
-        // The ambience and the fleet are fade groups of the scene
-        // (scene::Fade): a change of scene mode fades them in and out.
+        // The ambient marks are drawn on one far plane. The robots' bodies are
+        // separate submissions, so foreground dancers and the scene's 3-D
+        // objects can cross the fleet. The ambience and the fleet are fade
+        // groups of the scene (scene::Fade): a change of scene mode fades them
+        // in and out.
         if (mode != QStringLiteral("quiet")) {
             const auto ambience = frame.group(QStringLiteral("stage.ambience.") + mode);
             frame.add(QStringLiteral("fleet-ambience"), A::depth, [&](QPainter& p) {
@@ -7115,10 +7117,10 @@ private:
             });
         }
         const auto formation = formations_ ? formations_->current() : party::Formation{};
-        // Visiting performers keep clear of the kinds of region clearRules
-        // lists, the act's text (clearShift), and pass the act's
-        // performers, props and scenery by depth (OverlapSides). Those
-        // regions are there for the act's own props.
+        // Visiting performers keep clear of the kinds of region listed by
+        // clearRules, the act's text (clearShift), and pass the act's
+        // performers, props and scenery by depth (OverlapSides); the regions
+        // of those kinds are there for the act's own props.
         keepClear_.clear();
         for (const auto& region : formation.keepClear)
             if (keptClear(region)) keepClear_.push_back(region);
@@ -7143,8 +7145,8 @@ private:
         // cover follow with the next frame (requestRepaint, controlsDue_).
         if (layerDirty_) { requestRepaint(); controlsDue_ = true; }
         const QRectF stageArea(0, 0, w, h);
-        // The scene's actors of the frame before, which every performer takes
-        // its sides of (OverlapSides).
+        // The scene's actors of the previous frame; every performer takes its
+        // sides of these actors (OverlapSides).
         static const std::vector<scene::Sprite> none;
         const auto& composed = scene_ ? scene_->composed() : none;
         overlapSides_.beginFrame();
@@ -7167,8 +7169,9 @@ private:
                                                   std::max(drawn.width() * S::approachShare, S::approach * u), stageArea, t), h);
                 pose.depth = overlapSides_.hold(id, pose.depth, !pose.flying, drawn.translated(pose.at - raw.at), composed, id);
                 if (pose.flying) frame.ground(id + QStringLiteral("-shadow"), [&](QPainter& p) {
-                    // A flyer's shadow marks the floor point its depth comes
-                    // from, apart from the sides it holds (OverlapSides).
+                    // A flyer's shadow marks the floor point that gives the
+                    // flyer its depth, independently of the sides held by the
+                    // flyer (OverlapSides).
                     p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, int(S::shadowAlpha * present)));
                     p.drawEllipse(pose.floor, S::shadowWidth * pose.scale, S::shadowHeight * pose.scale);
                 });
@@ -7240,12 +7243,12 @@ private:
         for (auto it = tags_.begin(); it != tags_.end();)
             it = clearings_.count(it->chopped(tagSuffix.size())) ? std::next(it) : tags_.erase(it);
     }
-    // The ambience behind the fleet, on one far plane at `depth`: the scene's
-    // energy (booth::sceneDefaults().energy when unset) and the audio pulse, read from the cube's
-    // tint around tintRest with tintGain, light it; at no energy it is at
-    // `calm`. In the laser mode, `lasers` beams rise from the floor's sides
-    // (laserFoot from each edge, at laserRow) and sweep across; otherwise
-    // `sparks` sparks of sparkSizes sizes circle the centre.
+    // The ambience behind the fleet, on one far plane at `depth`. The scene's
+    // energy (booth::sceneDefaults().energy when unset) and the audio pulse,
+    // read from the cube's tint around tintRest with tintGain, light it, and
+    // at zero energy it is at `calm`. In the laser mode, `lasers` beams rise
+    // from the floor's sides (laserFoot from each edge, at laserRow) and sweep
+    // across; otherwise `sparks` sparks of sparkSizes sizes circle the centre.
     struct Ambience {
         static constexpr float depth = 35.F;
         static constexpr double tintRest = .5, tintGain = 2.2, calm = .20;
@@ -7259,15 +7262,15 @@ private:
     // How the scene shows the fleet. A robot on its mark rolls its wheels
     // rollSpeed units a second and starts to move out of the act's text
     // `approach` layout units away, or approachShare of its width
-    // (clearRules); a flyer's shadow is shadowWidth x shadowHeight robot
-    // units at shadowAlpha; a tag shows while the robot is more than tagFrom
+    // (clearRules); a flyer's shadow is shadowWidth x shadowHeight robot units
+    // at shadowAlpha; a tag shows while the robot is more than tagFrom
     // present. A delivery robot moves out together with its bubble from
     // bubbleLead seconds before the bubble shows, from deliveryApproach away
-    // from the act's text. The record it hands over
-    // flies to the deck (at deckRow of the height) in recordLands seconds,
-    // spinning recordSpin degrees a second, is `record` layout units in
-    // radius at the graphics scale, and fades over the last recordFade of
-    // recordFlight seconds.
+    // from the act's text. The record handed over by the robot flies to the
+    // deck (at deckRow of the height) in recordLands seconds, spinning
+    // recordSpin degrees a second, is `record` layout units in radius at the
+    // graphics scale, and fades over the last recordFade of recordFlight
+    // seconds.
     struct FleetScene {
         static constexpr double rollSpeed = 18, approach = 120, approachShare = .5, shadowWidth = 30, shadowHeight = 6, tagFrom = .5;
         static constexpr int shadowAlpha = 72;
@@ -7290,8 +7293,9 @@ private:
     struct FleetTag {
         static constexpr double pixelsPerScale = 10, smallest = 14, largest = 32, widestChars = 12, gap = 3, largestGap = 5.5, bottom = 78, edge = .55;
     };
-    // Where a fleet robot stands this frame. An act's marks take precedence;
-    // without them the fleet keeps its original spread across the stage.
+    // A fleet robot's place in this frame. An act's marks take precedence;
+    // without them the fleet keeps its resting spread across the stage
+    // (FleetRest).
     struct FleetPose {
         QPointF at, floor;        // body reference point and the floor point that sets the depth
         double scale = 1, facing = 0;
@@ -7320,14 +7324,14 @@ private:
         pose.depth = scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
-    // Each tag sits against what its robot drew this frame (scene::placeTag).
-    // A walker's tag stands on the floor just in front of its wheels, so the
-    // floor never covers it. A flyer's tag sits above its rotors, because a
-    // carried record hangs below it. A tag placed above stays at its robot's
-    // depth; one below a walker takes the floor's depth at its own bottom. A
-    // tag keeps clear of the kinds of region its robot keeps clear of, the
-    // act's text (clearRules), and passes props by depth with its robot,
-    // which it cannot leave.
+    // Each tag is placed against its robot's drawing in this frame
+    // (scene::placeTag). A walker's tag is on the floor just in front of its
+    // wheels, so the floor does not cover it. A flyer's tag is above its
+    // rotors, because a carried record hangs below the flyer. A tag placed
+    // above stays at its robot's depth, and a tag below a walker takes the
+    // floor's depth at its own bottom. A tag keeps clear of the same kinds of
+    // region as its robot, the act's text (clearRules), and passes props by
+    // depth together with its robot.
     void fleetTag(scene::Frame& frame, const QString& id, int kind, const FleetPose& pose, double h, double u, QColor accent) const
     {
         using T = FleetTag;
@@ -7347,19 +7351,20 @@ private:
         scene::addTag(frame, placed.name, depth, QPointF(placed.box.center().x(), placed.box.top()), name, font,
                             StageInk::tag(), alpha(accent, T::edge), widest);
     }
-    // A delivery on stage. Its three jobs are the controller's: the robot
-    // arrives, tells its message at the stage centre and leaves. Its place on
-    // the lane is a number: 0 is off stage on the left, 1 the centre and 2 off
-    // stage on the right.
-    // A delivery robot's largest scale on the act's lane (fitDelivery).
-    // `size` follows the target scale by the motion rule (scene::motion); `texts` are the
-    // act's text regions of the last frame, so text that appears shown already
-    // is noticed.
+    // A delivery robot's largest scale on the act's lane (fitDelivery). `size`
+    // follows the target scale by the motion rule (scene::motion), and `texts`
+    // holds the act's text regions of the last frame, so a text that appears
+    // already shown is noticed.
     struct DeliveryFit { double scale = std::numeric_limits<double>::infinity(); scene::motion::Scale size; QStringList texts; };
-    // A delivery arrives, waits for the centre, tells its message, leaves,
-    // and is told; deliveryPhases names each phase in the status.
+    // A delivery arrives, waits for the centre, tells its message, leaves, and
+    // is then done (Told); deliveryPhases holds each phase's name for the
+    // status.
     enum DeliveryPhase { Arriving, Waiting, Telling, Leaving, Told };
     static constexpr std::array<const char*, Told + 1> deliveryPhases{"arriving", "waiting", "telling", "leaving", "told"};
+    // A delivery on stage. Its three jobs belong to the controller: the robot
+    // arrives, tells its message at the stage centre and leaves. Its place on
+    // the lane is a number: 0 is off stage on the left, 1 the centre and 2 off
+    // stage on the right (DeliveryLane).
     struct Delivery {
         quint64 token = 0;
         DeliveryFit fit;
@@ -7381,10 +7386,11 @@ private:
         static constexpr double offLeft = 0, centre = 1, offRight = 2;
         static constexpr double shortestMove = .9, smallestMove = .05, queueSpacing = .30, nearestPlace = .08, queueSpeed = 4.5;
         static constexpr double tellSpeed = 4.0, tellLead = .5, atCentre = .02, leaveSeconds = 5.5, sameTarget = 1e-6;
-        // Its size and place: how tall a flyer and a walker are in robot
+        // Its size and place: the heights of a flyer and a walker in robot
         // units, the pixels it keeps free, how far off stage it starts, a
-        // flyer's hop in layout units, the rows it flies or drives on without
-        // the act's lane, and how far it keeps from the header and the bottom.
+        // flyer's hop in layout units, the rows used for flying or driving
+        // without the act's lane, and its distances from the header and the
+        // bottom.
         static constexpr double flyerHeight = 112, walkerHeight = 90, slack = 36, offstage = 78, hop = 32;
         static constexpr double flyerRow = .40, walkerRow = .69, flyerFloor = .68, belowHeader = 32, flyerBelow = 80, walkerBelow = 42;
         // fitDelivery's bisection steps.
@@ -7401,8 +7407,9 @@ private:
         static constexpr double smallestPixels = 11, smallestShare = .8, rise = 42, riseUnits = 58, tipRise = 28, pointerInset = 12;
         static constexpr double opacity = .94, pointer = .55, pointerWidth = 1.2;
     };
-    // Where the stage centre is, as a fraction of the pane's width: the
-    // robots tell their messages there, and the centre resource says so.
+    // The stage centre's place, as a fraction of the pane's width: the robots
+    // tell their messages there, and the centre resource publishes the place
+    // as its "x" attribute.
     static constexpr double centreX = .5;
     double lanePlace(const Delivery& delivery, double t) const
     {
@@ -7419,7 +7426,8 @@ private:
     {
         return delivery.phase == Telling ? delivery.phaseStart + handoverAfter : delivery.handover;
     }
-    // Whether the robot is telling its message now, with a margin for repaints.
+    // Returns whether the robot is telling its message now, with a margin for
+    // repaints.
     bool telling(const Delivery& delivery, double t, double margin = 0) const
     {
         return delivery.phase == Telling && t - delivery.phaseStart > -margin && t - delivery.phaseStart < tellSeconds + margin;
@@ -7430,8 +7438,8 @@ private:
         return nullptr;
     }
     // Robots that have not told their message yet line up left of the centre,
-    // in the order they set off. The first one goes straight to the centre
-    // while nobody holds it.
+    // in the order of setting off. The first one goes straight to the centre
+    // while the centre is free.
     void placeDeliveries(double t)
     {
         const bool free = des_ && des_->idle(QStringLiteral("centre"));
@@ -7446,8 +7454,8 @@ private:
             ++rank;
         }
     }
-    // Jobs end where their motion or their time ends; the controller hears it
-    // as a completion event and decides what follows.
+    // Jobs end where their motion or their time ends; the controller receives
+    // the end as a completion event and decides what follows.
     void advanceDeliveries(double t)
     {
         if (!des_ || deliveries_.empty()) return;
@@ -7455,9 +7463,9 @@ private:
         struct Done { QString job; quint64 token; bool left; };
         std::vector<Done> complete;
         // The controller gives the centre to the robot that reported arriving
-        // first, so robots report in the order they set off: one sent later
-        // that reaches a nearer place in the queue first reports once those
-        // ahead of it have.
+        // first, so robots report in the order of setting off: a robot sent
+        // later that reaches a nearer place in the queue first waits to report
+        // until the robots ahead of it have reported.
         bool aheadArriving = false;
         for (auto& delivery : deliveries_) {
             if (delivery.phase == Arriving && (aheadArriving || t < delivery.moveStart + delivery.moveSeconds)) aheadArriving = true;
@@ -7480,7 +7488,8 @@ private:
             des_->complete(job, token);
         }
     }
-    // v_s: a robot sets off. The dispatcher chose it, or a command named it.
+    // v_s: a robot sets off. The dispatcher chose it, or a command asked for
+    // it.
     void deliveryArrives(int kind, const qtra::DesToken& part)
     {
         const double t = seconds();
@@ -7517,11 +7526,13 @@ private:
         found->from = lanePlace(*found, t); found->to = DeliveryLane::offRight; found->moveStart = t; found->moveSeconds = DeliveryLane::leaveSeconds;
         placeDeliveries(t);
     }
-    // The dispatching rule for deliveries that name no robot: the robot the
-    // part prefers when it is free, otherwise the next free one in turn.
+    // The dispatching rule for deliveries that do not ask for a robot: the
+    // part's preferred robot when it is free, and otherwise the next free
+    // robot in turn.
     int chooseCarrier(const qtra::DesToken& part, const std::vector<qtra::DesChoice>& choices) const
     {
-        // A candidate is known by the robot it needs, whatever its rule is called.
+        // A candidate is identified by its needed robot, whatever the name of
+        // its rule.
         const auto candidate = [&](int kind) {
             for (std::size_t i = 0; i < choices.size(); ++i)
                 if (choices[i].needs.contains(robotResource(kind))) return int(i);
@@ -7533,7 +7544,7 @@ private:
             if (const int pick = candidate((lastCarrier_ + step) % fleetSize); pick >= 0) return pick;
         return -1;
     }
-    // 1 while a fleet robot stands on its mark, 0 while it is out on a
+    // Returns 1 while a fleet robot is on its mark and 0 while it is out on a
     // delivery, with a short fade as it goes and as it returns.
     double fleetPresence(int kind, double t) const
     {
@@ -7541,8 +7552,9 @@ private:
         using scene::Fade;
         return away >= 0 ? 1 - Ease::inOut((t - away) / Fade::seconds) : Ease::inOut((t - backSince_[std::size_t(kind)]) / Fade::seconds);
     }
-    // A record or a message delivered automatically, by whichever robot the
-    // dispatcher picks. A newer one replaces one that is still waiting.
+    // Announces a record or a message for automatic delivery, by the robot
+    // picked by the dispatcher. A newer announcement replaces one that is
+    // still waiting.
     void announce(const QString& words)
     {
         if (!des_) return;
@@ -7550,7 +7562,7 @@ private:
         des_->post(QStringLiteral("news"), {{QStringLiteral("text"), words}});
     }
     // A delivery asked for by a command. The run answers when the robot sets
-    // off; until then its console row says what it waits for.
+    // off; until then its console row shows the missing elements.
     void askDelivery(const party::DesCommand& command, QJsonObject data, const party::CommandCall& call, party::CommandReply reply)
     {
         const qint64 run = keepRun({call, reply, {}});
@@ -7585,12 +7597,12 @@ private:
         pose.depth = scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
-    // The delivery robot is as large as the room the act's text leaves on its
+    // The delivery robot is as large as the room left by the act's text on its
     // lane: its bubble, its body and its carried record fit in the stretch of
-    // the frame's height, below the header, that the text leaves free where the
+    // the frame's height below the header that is free of the text where the
     // robot is. A robot that fits keeps its size. The size follows its target
-    // by the motion rule (scene::motion), and changes at once when text appears shown
-    // already.
+    // by the motion rule (scene::motion), and changes at once when text
+    // appears already shown.
     void fitDelivery(scene::Frame& frame, double w, double h, double u, Delivery& delivery,
                      const party::Formation& formation, double now)
     {
@@ -7657,30 +7669,31 @@ private:
         pose.depth = scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
-    // What the stage's visiting performers and their name tags keep clear of,
-    // by the kind of region the act publishes: the act's text. Shown, it is
-    // never covered: a performer starts to leave it `approach` pixels before
-    // reaching it, so it is gone before the text shows, and moves off it at
-    // once when the drift is behind; the delivery robot is drawn smaller to
-    // fit between such regions. Every other kind (the act's performers,
-    // props and scenery) a performer passes in front of or behind by depth
-    // (OverlapSides), as EagleRed circles the disco ball and as a walker
-    // passes a dancer's raised prop.
+    // The kinds of region kept clear by the stage's visiting performers and
+    // their name tags, by the kind of region the act publishes: the act's
+    // text. Shown text is not covered: a performer starts to leave a text
+    // region `approach` pixels before reaching it, so it is gone before the
+    // text shows, and moves off it at once when the drift lags behind; the
+    // delivery robot is drawn smaller to fit between such regions. A performer
+    // passes every other kind of region (the act's performers, props and
+    // scenery) in front or behind by depth (OverlapSides), as EagleRed circles
+    // the disco ball and as a walker passes a dancer's raised prop.
     static constexpr const char* clearRules[] = {"text"};
     static bool keptClear(const party::KeepClear& region)
     {
         for (const auto* kind : clearRules) if (region.kind == QLatin1String(kind)) return true;
         return false;
     }
-    // The kinds a performer and a tag keep clear of, as reported in
-    // keepClear.avoids and keepClear.tagAvoids.
+    // Returns the kinds of region kept clear by a performer and a tag, as
+    // reported in keepClear.avoids and keepClear.tagAvoids.
     static QJsonArray avoidedKinds()
     {
         QJsonArray kinds;
         for (const auto* kind : clearRules) kinds.append(QString::fromLatin1(kind));
         return kinds;
     }
-    // The act's keep-clear regions, all of them or only those shown now.
+    // Returns the act's keep-clear regions, all of them or only the ones shown
+    // now.
     std::vector<QRectF> keepClearBoxes(bool shownOnly = false) const
     {
         std::vector<QRectF> boxes;
@@ -7688,24 +7701,25 @@ private:
             if (keptClear(region) && (!shownOnly || region.shown)) boxes.push_back(region.box);
         return boxes;
     }
-    // The regions shown now, the act's text. A performer that would cover one
-    // is moved off it at once: the one instant move the motion rule
-    // (scene::motion) leaves.
+    // Returns the regions shown now: the act's text. A performer that would
+    // cover one is moved off it at once; this is the only instant move allowed
+    // by the motion rule (scene::motion).
     std::vector<QRectF> shownTextBoxes() const { return keepClearBoxes(true); }
-    // How far a performer moves out of the act's keep-clear regions this frame.
-    // `cover(shift)` is what it covers when moved by `shift`: its measured
-    // drawing, and for the delivery robot its speech bubble. A performer
-    // starts to leave the act's text `approach` pixels before reaching it.
-    // The regions repel it through a potential field (party::clearPush) and a
-    // weak spring (keepClearSpring) draws it back toward its mark, so it
-    // drifts around a region that moves instead of flipping between exits;
-    // the drift follows the motion rule (scene::motion). The drift never
-    // takes a performer off the stage, and it does not hold one on it either:
-    // a performer whose own path leaves the stage, as EagleRed's does in the
-    // conga and a delivery robot's does as it arrives and leaves, follows that
-    // path off and back. Text that is shown is never covered: when the drift
-    // has not got far enough, or text appears shown already, as when the act
-    // changes, the performer moves off it at once (party::clearOffset).
+    // Returns how far a performer moves out of the act's keep-clear regions in
+    // this frame. `cover(shift)` returns the area covered by the performer
+    // when moved by `shift`: its measured drawing, and for the delivery robot
+    // also its speech bubble. A performer starts to leave the act's text
+    // `approach` pixels before reaching it. The regions repel it through a
+    // potential field (party::clearPush) and a weak spring (keepClearSpring)
+    // draws it back toward its mark, so it drifts around a moving region and
+    // does not flip between ways out; the drift follows the motion rule
+    // (scene::motion). The drift does not take a performer off the stage, and
+    // it does not hold one on it either: a performer whose own path leaves the
+    // stage, as EagleRed's does in the conga and a delivery robot's does as it
+    // arrives and leaves, follows that path off and back. Shown text is not
+    // covered: when the drift has not got far enough, or text appears already
+    // shown, as when the act changes, the performer moves off it at once
+    // (party::clearOffset).
     QPointF clearShift(const QString& key, const std::function<QRectF(QPointF)>& cover, double approach, const QRectF& limit,
                        double now, QPointF prefer = {}) const
     {
@@ -7714,15 +7728,17 @@ private:
         const auto early = keepClearBoxes(), text = keepClearBoxes(true);
         const QPointF from = state.motion.placed() ? state.offset : QPointF();
         const QPointF side = prefer.isNull() ? from : prefer;
-        // The spring draws the performer back toward its mark by the time this
-        // step lasts, the same distance a second at any frame rate, and the
-        // field then moves that place out of the regions it reaches, so where
-        // a region holds the performer off its mark it rests at the field's
-        // edge, outside the gap, however far the spring drew it this step.
+        // The spring draws the performer back toward its mark for the duration
+        // of this step, the same distance a second at any frame rate, and the
+        // field then moves that place out of the regions it reaches. So where
+        // a region holds the performer off its mark, the performer rests at
+        // the field's edge, outside the gap, however far the spring drew it in
+        // this step.
         const QPointF pulled = from + scene::motion::springBack(from, keepClearSpring, keepClearDrift,
                                                                 scene::motion::stepSeconds(state.motion, now));
         QPointF target = pulled + party::clearPush(cover(pulled), early, gap, approach, side);
-        // The stage, widened by where the performer's own path puts it.
+        // The stage, widened to include the place given to the performer by
+        // its own path.
         const QRectF drawn = cover(target), allowed = limit.united(cover(QPointF()));
         target += QPointF(std::max(allowed.left() - drawn.left(), std::min(0.0, allowed.right() - drawn.right())),
                           std::max(allowed.top() - drawn.top(), std::min(0.0, allowed.bottom() - drawn.bottom())));
@@ -7740,9 +7756,10 @@ private:
     {
         return t < handoverAt(delivery) || delivery.holdsText ? delivery.words : QStringLiteral("Na tri!  Jedan, dva... refren.");
     }
-    // The bubble where the delivery robot is this frame: its lane, moved out of
-    // the act's text as the scene placed it. Shown text the bubble would
-    // still cover pushes the bubble off it at once (shownTextBoxes).
+    // Returns the bubble at the delivery robot's place in this frame: on its
+    // lane, moved out of the act's text as the scene placed it. When the
+    // bubble would still cover shown text, the text pushes the bubble off at
+    // once (shownTextBoxes).
     Bubble deliveryBubble(double w, double h, double u, const Delivery& delivery, double t) const
     {
         const auto raw = deliveryPose(w, h, u, delivery, t, formations_ ? formations_->current() : party::Formation{});
@@ -7780,10 +7797,11 @@ private:
         return {box, QPointF(std::clamp(pose.at.x(), box.left() + B::pointerInset, box.right() - B::pointerInset), box.bottom()),
                 QPointF(pose.at.x(), pose.at.y() - B::tipRise * pose.scale)};
     }
-    // The bubble is open while its robot holds the stage centre, which it
-    // shares with the photographs; the two are never on screen together.
-    // The bubble fades in as the robot starts telling and out before it
-    // stops, at the scene's pace (scene::Fade).
+    // The bubble is open while its robot holds the stage centre. The centre is
+    // shared with the photographs, and the controller gives it to one of them
+    // at a time, so the bubble and a photograph are not on screen together.
+    // The bubble fades in as the robot starts telling and out before it stops,
+    // at the scene's pace (scene::Fade).
     void drawDeliveryBubble(QPainter& p, double w, double h, double u, QColor orange, const Delivery& delivery, double t)
     {
         using scene::Fade;
@@ -7798,12 +7816,13 @@ private:
                    bubble.box.adjusted(B::padX * u, B::padY * u, -B::padX * u, -B::padY * u), Qt::AlignCenter, B::lines);
         p.restore();
     }
-    // The party service the stage controls as the native operator: only a
-    // loopback one, with the admin token in the file beside the state file. A
-    // token is at most longestToken bytes on one line. A call names the
-    // operator, follows no redirect and gives up after its timeout: a
-    // playback change or a command after controlMs, a karaoke report or a
-    // state read after reportMs, a lyrics read after lyricsMs.
+    // The party service controlled by the stage as the native operator: only a
+    // loopback service, with the admin token in the file beside the state
+    // file. A token is at most longestToken bytes on one line. A call
+    // identifies the operator, does not follow redirects and is abandoned
+    // after its timeout: a playback change or a command after controlMs, a
+    // karaoke report or a state read after reportMs, and a lyrics read after
+    // lyricsMs.
     struct AdminService {
         static constexpr qsizetype longestToken = 4096;
         static constexpr int controlMs = 12000, reportMs = 8000, lyricsMs = 15000;
@@ -7815,8 +7834,8 @@ private:
         return (base.scheme() == QStringLiteral("http") || base.scheme() == QStringLiteral("https"))
             && (base.host() == QStringLiteral("127.0.0.1") || base.host() == QStringLiteral("localhost") || base.host() == QStringLiteral("::1"));
     }
-    // The admin token, or empty when its file is missing, empty, too long or
-    // more than one line.
+    // Returns the admin token, or an empty token when its file is missing,
+    // empty, too long or more than one line.
     QByteArray adminToken() const
     {
         QFile file(adminTokenFile());
@@ -7850,16 +7869,17 @@ private:
             done(object, error); reply->deleteLater();
         });
     }
-    // Speaks over the playing song through the service's mixer. The voice is
-    // a resource that is in service only while speech is switched on, so a
-    // line asked for while it is off is not sent to the mixer at all: the
-    // words go on screen as a caption, and the run names the missing resource
-    // in its console row.
+    // Speaks over the playing song through the service's mixer. The voice is a
+    // resource that is in service only while speech is switched on, so a line
+    // asked for while speech is off is not sent to the mixer at all: the words
+    // go on screen as a caption, and the run shows the missing resource in its
+    // console row.
     void speakLine(const QString& words, party::CommandReply reply, const party::CommandCall* call = nullptr)
     {
         const party::CommandCall run = call ? *call : party::CommandCall{};
         const qint64 id = keepRun({run, reply, {}});
-        // A refused line names on its run what the voice lacked; it is shown anyway.
+        // A refused line's run shows the voice's missing element; the line is
+        // shown anyway.
         const auto offer = sayCommand_.post(des_, run, {{QStringLiteral("run"), id}, {QStringLiteral("text"), words}});
         if (offer.started) return;
         runs_.remove(id);
@@ -7885,8 +7905,9 @@ private:
                 run.reply(true, QStringLiteral("Tekst je na ekranu, bez izgovora: ") + text(data, "error", voiceLabel() + QStringLiteral(" nije dostupan.")));
             });
     }
-    // A caption through the party service, which decides how long it shows
-    // (booth::captionSeconds): at least askedSeconds when that is above 0.
+    // Sends a caption through the party service; the service decides its
+    // duration (booth::captionSeconds), at least askedSeconds when that is
+    // above 0.
     void caption(const QString& words, double askedSeconds, party::CommandReply reply)
     {
         QJsonObject cue{{QStringLiteral("text"), words}};
@@ -7903,8 +7924,8 @@ private:
         });
     }
     // v_s: the countdown has the dial. Each second is a console line under its
-    // run; at zero the job is complete, and the input that says it reached
-    // zero lets the finale's rule fire.
+    // run; at zero the job is complete, and the input posted at zero lets the
+    // finale's rule fire.
     void countdownStarts(const qtra::DesToken& part)
     {
         const Run run = takeRun(part);
@@ -7994,8 +8015,8 @@ private:
         else if (photoWaiting_) des_->withdraw(photoCommand_.input(), photoWaiting_);
         photoWaiting_ = 0;
     }
-    // What a command's run waits for: its console call and reply, kept until
-    // the job the controller starts for it picks them up.
+    // A command run's pending call and reply, kept until the job started for
+    // the run by the controller picks them up.
     struct Run { party::CommandCall call; party::CommandReply reply; std::function<void(bool, const QString&)> done; };
     qint64 keepRun(Run run) { runs_.insert(++runIds_, std::move(run)); return runIds_; }
     Run takeRun(const qtra::DesToken& part) { return runs_.take(qint64(part.data.value(QStringLiteral("run")).toDouble())); }
@@ -8005,12 +8026,12 @@ private:
         const auto ready = playbackView(true);
         des_->setUp(QStringLiteral("spotify"), ready.enabled, ready.reason);
     }
-    // The stage's part of the party's discrete-event model. Everything it
-    // shows or sends that needs something shared is a job here: it starts when
-    // the controller's rule fires, and the stage reports when it is over. The
-    // elements are declared in code, because each has code behind it; the
-    // rules are text, and the overlay can replace any of them while the stage
-    // runs.
+    // The stage's part of the party's discrete-event model. Everything shown
+    // or sent by the stage that needs something shared is a job here: it
+    // starts when the controller's rule fires, and the stage reports when it
+    // is over. The elements are declared in code, because each has code behind
+    // it; the rules are text, and the overlay can replace any of them while
+    // the stage runs.
     void registerDes()
     {
         if (!des_) return;
@@ -8021,10 +8042,11 @@ private:
         using qtra::DesInput;
         using qtra::DesToken;
 
-        // The scene's state. While the scene is quiet the stage does nothing
-        // unprompted: the rules for a photograph, for the stage's own aside
-        // and for the playlist's news read this condition, and a job that
-        // started under it is asked to finish when it drops.
+        // The scene's state. While the scene is quiet, the stage does not act
+        // of its own accord: the rules for a photograph, for the stage's own
+        // aside and for the playlist's news read this condition, and a job
+        // that started under it is asked to finish when the condition is
+        // cleared.
         des_->addInput(this, {u"awake"_s, u"živa scena"_s, u"pozornica"_s, DesInput::Condition});
         reportScene();
 
