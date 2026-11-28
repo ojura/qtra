@@ -10,8 +10,9 @@ namespace runtime_agent {
 
 GotRegistry& GotRegistry::instance()
 {
-    // Never destroyed. See the header: slots in loaded objects name what this
-    // holds the originals for, and they outlive everything that asked.
+    // Not destroyed (got_registry.h): slots in loaded objects hold the
+    // replacements whose originals this registry keeps, and the slots outlive
+    // every caller that asked for a redirect.
     static GotRegistry* const registry = new GotRegistry();
     return *registry;
 }
@@ -71,9 +72,9 @@ bool GotRegistry::publish(Slot& slot, std::string& error)
         : restoreGotSlot(slot.site, m_protect);
 
     if (written.outcome == SlotWriteOutcome::WrittenProtectionNotRestored) {
-        // The slot names what it was asked to. What is wrong is a page that
-        // should not be writable, which putting back needs no store, so this is
-        // recorded and reported and not treated as the write having failed.
+        // The slot holds the requested value. Only the page's permission is
+        // wrong, and restoring it does not need a store into the slot, so this
+        // is recorded and reported, and the write counts as done.
         recordWritablePage(slot.site.slot);
         error = written.error;
         return true;
@@ -116,13 +117,14 @@ bool GotRegistry::bind(const GotSite& site,
 
     std::unique_ptr<Slot>& slot = m_slots[site.slot];
     const bool fresh = slot == nullptr;
-    // A word holding a function's address is resolved as what the loader wrote
-    // there. While no binding is live on it, it holds that, as the loader left
-    // it or as this registry put it back at the last release; one that holds
-    // something else was written by something this registry does not know, and
-    // selecting over it would hand that value to every replacement as the
-    // original. A slot's record outlives its last binding, so the check is
-    // made for every binding that finds none live, not only the first ever.
+    // An address word is resolved as the value written there by the loader.
+    // While every binding on it is released, the word holds that value, as the
+    // loader left it or as this registry put it back at the last release. A
+    // word that holds another value was written by code unknown to this
+    // registry, and selecting over it would give that value to every
+    // replacement as the original. A slot's record outlives its last binding,
+    // so the check runs for every bind while all of the slot's bindings are
+    // released, not only for the first bind.
     if (site.kind == CallKind::AddressWord && (fresh || slot->newestLive() == nullptr)) {
         void* const expected = fresh ? site.resolved : slot->original;
         void* const now = std::atomic_ref<void*>(*site.slot).load(std::memory_order_acquire);
@@ -142,8 +144,8 @@ bool GotRegistry::bind(const GotSite& site,
     if (fresh) {
         slot = std::make_unique<Slot>();
         slot->site = site;
-        // Captured once, from the first site anybody brought. Reading it again
-        // later would read whatever is selected now.
+        // Captured once, from the first site brought to bind. Reading the slot
+        // later would read whatever is selected then.
         slot->original = site.resolved;
     }
 
@@ -158,8 +160,8 @@ bool GotRegistry::bind(const GotSite& site,
     }
 
     if (!publish(*slot, error)) {
-        // Nothing was written, so this generation never took effect and is not
-        // left behind for a later release to trip over.
+        // The slot was not written, so this generation did not take effect. It
+        // is removed so that a later release does not find it.
         slot->generations.pop_back();
         binding = GotBinding{};
         return false;

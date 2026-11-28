@@ -22,20 +22,20 @@
 namespace runtime_agent {
 namespace {
 
-// One object's relocations, from its own dynamic section.
+// One object's relocation tables, read from its own dynamic section.
 //
-// Two tables, because a caller reaches a function in two ways. The jump slots
-// are what a call through the procedure linkage table uses. The ordinary data
-// relocations hold the rest, and among them are the slots a call reaches
-// straight through when the object was built without stubs.
+// There are two tables, because a caller reaches a function in two ways. A
+// call through the procedure linkage table uses the jump slots. The ordinary
+// data relocations hold the rest, and in an object built without stubs, its
+// calls go straight through slots among these relocations.
 struct DynamicTables {
     const ElfW(Rela)* jumpSlots = nullptr;
     std::size_t jumpSlotBytes = 0;
     const ElfW(Rela)* data = nullptr;
     std::size_t dataBytes = 0;
     std::size_t dataEntryBytes = sizeof(ElfW(Rela));
-    // Relative relocations packed into a bitmap (DT_RELR), which a linker
-    // writes instead of R_X86_64_RELATIVE entries in the table above.
+    // Relative relocations packed into a bitmap (DT_RELR). A linker writes
+    // these in place of R_X86_64_RELATIVE entries in the table above.
     const ElfW(Relr)* packed = nullptr;
     std::size_t packedBytes = 0;
     const ElfW(Sym)* symbols = nullptr;
@@ -47,12 +47,13 @@ struct DynamicTables {
     }
 };
 
-// A dynamic entry's pointer, as an address in this process.
+// Converts a dynamic entry's pointer to an address in this process.
 //
-// The loader leaves these already relocated for most objects, and link-time
-// values for some. Both happen in practice, so the base is added only where the
-// value is plainly not an address yet. An object's own load address is the
-// lowest thing it can contain, so anything below it has not been adjusted.
+// For most objects the loader relocates these pointers, and for some it
+// leaves the link-time values. Both happen in practice, so the base is added
+// only when the value is clearly not an address in the process yet. An
+// object's load address is the lowest address inside it, so a value below the
+// load address has not been relocated.
 const void* asLoadedAddress(const ElfW(Addr) value, const ElfW(Addr) base)
 {
     const ElfW(Addr) resolved = value < base ? value + base : value;
@@ -118,9 +119,10 @@ DynamicTables tablesOf(const dl_phdr_info& object)
     }
 
     if (!jumpSlotsAreRela) {
-        // Every x86-64 object uses addend-carrying relocations. One that does
-        // not is a shape this has not been written for, and guessing at it
-        // would be reading a different struct through the same pointer.
+        // x86-64 objects use relocations with addends (DT_RELA). This code
+        // does not handle jump slots in the other format (DT_REL), and reading
+        // them as Rela entries would read a different struct through the same
+        // pointer.
         tables.jumpSlots = nullptr;
         tables.jumpSlotBytes = 0;
     }
@@ -131,7 +133,8 @@ DynamicTables tablesOf(const dl_phdr_info& object)
     return tables;
 }
 
-// Where an object's code is, which is what a resolver stub sits in.
+// The address range of an object's executable segments, where its resolver
+// stubs are.
 struct Span {
     ElfW(Addr) lowest = ~ElfW(Addr){0};
     ElfW(Addr) highest = 0;
@@ -166,7 +169,7 @@ bool namesObject(const dl_phdr_info& object, const CallerQuery& query)
     }
     const std::string name = object.dlpi_name != nullptr ? object.dlpi_name : "";
     if (query.nameSuffix.empty()) {
-        // The loader calls the main executable by an empty name.
+        // dl_iterate_phdr reports the main executable with an empty name.
         return name.empty();
     }
     return name.size() >= query.nameSuffix.size()
@@ -185,7 +188,7 @@ CallerIdentity identityOf(const dl_phdr_info& object)
 
 // A request for the words that hold a function's address
 // (got_site.h, resolveGotSlots): "&name" or "&0x<address>", and "@0x<offset>"
-// after either to keep the one word at that offset from the object's base.
+// after either to select the one word at that offset from the object's base.
 struct AddressWords {
     bool requested = false;
     std::string name;
@@ -243,9 +246,11 @@ struct Search {
     std::string failure;
 };
 
-// Where the function a name means for this object is: the one it defines by a
-// dynamic symbol, else the one the process resolves the name to, which is what
-// the object's own relocations naming it were bound to. 0 when neither has it.
+// Returns the address of the function referred to by a name in this object:
+// the function defined by the object under that dynamic symbol, and otherwise
+// the process's resolution of the name (dlsym with RTLD_DEFAULT), because the
+// object's relocations that refer to the name were bound to that function.
+// Returns 0 when neither lookup finds the name.
 std::uintptr_t addressFor(const dl_phdr_info& object, const std::string& name)
 {
     const bool main = object.dlpi_name == nullptr || object.dlpi_name[0] == '\0';
@@ -262,7 +267,8 @@ std::uintptr_t addressFor(const dl_phdr_info& object, const std::string& name)
     return reinterpret_cast<std::uintptr_t>(::dlsym(RTLD_DEFAULT, name.c_str()));
 }
 
-// One word that held the function's address when the loader relocated it.
+// Records one word that held the function's address when the loader
+// relocated it.
 void considerWord(const dl_phdr_info& object, const ElfW(Addr) offset, const std::uintptr_t target,
                   Search& search)
 {
@@ -276,10 +282,10 @@ void considerWord(const dl_phdr_info& object, const ElfW(Addr) offset, const std
     site.symbol = words.name;
     site.kind = CallKind::AddressWord;
     site.slot = slot;
-    // What the loader wrote there, the function's address, whatever the word
-    // holds now: a binding already on it holds its replacement there.
-    // GotRegistry::bind refuses a first binding on a word that holds anything
-    // else.
+    // The function's address, as written there by the loader, whatever the
+    // word holds now: a binding already on the word has put its replacement
+    // there. GotRegistry::bind refuses a first binding on a word that holds
+    // any other value.
     site.resolved = reinterpret_cast<void*>(target);
     if (!pageProtectionOf(slot, site.pageProtection, search.failure)) {
         return;
@@ -287,9 +293,10 @@ void considerWord(const dl_phdr_info& object, const ElfW(Addr) offset, const std
     search.sites->push_back(std::move(site));
 }
 
-// Every data word of the object the loader relocated to hold target: a
-// relative relocation whose result is target (in the relocation table or
-// packed), or an absolute or GOT relocation naming the function.
+// Finds every data word of the object relocated by the loader to hold target:
+// a relative relocation whose result is target (in the relocation table or
+// packed), or an absolute or GOT relocation that refers to the function by its
+// symbol.
 void visitWords(const dl_phdr_info& object, const DynamicTables& tables, Search& search)
 {
     const AddressWords& words = *search.words;
@@ -319,13 +326,14 @@ void visitWords(const dl_phdr_info& object, const DynamicTables& tables, Search&
             }
         }
     }
-    // A packed list: an even entry is the offset of a word to relocate, and the
-    // next word is where a bitmap entry starts; an odd entry is a bitmap of the
-    // 63 words that follow, bit n set for the word n - 1 after the position.
-    // Such a relocation has no addend of its own: the loader adds the load
-    // bias to what the file holds in the word. So the word's link-time content
-    // is read from the file, which a binding's store into the word leaves as
-    // it was, and a word a binding holds now is found like one it does not.
+    // In a packed list, an even entry is the offset of a word to relocate, and
+    // the word after it is where the next bitmap entry starts; an odd entry is
+    // a bitmap of the 63 words that follow the position, with bit n set for
+    // the word n - 1 words after it. A packed relocation does not have its own
+    // addend: the loader adds the load bias to the word's value in the file.
+    // So the word's link-time content is read from the file. A binding's store
+    // into the word does not change the file, so a word is found like any
+    // other even while it holds a binding's replacement.
     const std::size_t packedEntries = tables.packed != nullptr
         ? tables.packedBytes / sizeof(ElfW(Relr))
         : 0;
@@ -362,7 +370,8 @@ void visitWords(const dl_phdr_info& object, const DynamicTables& tables, Search&
     }
 }
 
-// One relocation, offered to whatever the search is collecting.
+// Offers one relocation to the search. The search collects either the
+// matching slots or every callable symbol.
 void consider(const dl_phdr_info& object,
               const DynamicTables& tables,
               const Span& code,
@@ -393,23 +402,26 @@ void consider(const dl_phdr_info& object,
     site.slot = slot;
     site.resolved = *slot;
 
-    // Recorded at resolve time, so a restore puts back what the loader chose.
-    // Failing to read it fails the resolve: defaulting to read-only is how the
-    // permissions get downgraded, which is the thing this field exists to
-    // prevent, and a site that cannot be restored correctly is not one anybody
-    // should be handed.
+    // The page's permissions are recorded at resolve time, so a restore puts
+    // back the permissions chosen by the loader. When they cannot be read, the
+    // resolve fails: assuming read-only would downgrade the permissions of a
+    // lazily bound object's table, and this field exists to prevent that. A
+    // site whose restore would set the wrong permissions is not handed to a
+    // caller.
     if (!pageProtectionOf(slot, site.pageProtection, search.failure)) {
         return;
     }
 
-    // A jump slot still pointing into its own object's code holds that object's
-    // resolver stub, so the loader has not finished with it and will write the
-    // real answer there on first call. A slot reached without a stub is filled
-    // before anything runs, so there is nothing of the sort to find.
+    // A jump slot that still points into its own object's code holds that
+    // object's resolver stub, so the loader has not bound it yet and will
+    // write the function's address there on the first call. A slot reached
+    // without a stub is filled before any code runs, so this check applies
+    // only to jump slots.
     //
-    // An object that resolves a symbol to itself would look the same. That is a
-    // refusal where a redirect would have worked, which is the direction to be
-    // wrong in: the caller is told what was found and can say what it meant.
+    // The jump slot of an object that resolves a symbol to its own definition
+    // looks the same, and it is refused although a redirect would have worked.
+    // That is the safer error: the refusal tells the caller what was found, and
+    // the caller can then make a more specific request.
     if (kind == CallKind::ProcedureLinkageTable && code.contains(site.resolved)) {
         search.sawUnbound = true;
         return;
@@ -447,10 +459,11 @@ int visit(dl_phdr_info* object, std::size_t, void* opaque)
         consider(*object, tables, code, relocation, CallKind::ProcedureLinkageTable, search);
     }
 
-    // The same object's ordinary data relocations, where a build without stubs
-    // puts the slots its calls go through. Only the ones naming a function:
-    // this table also holds slots for data, and storing a function address into
-    // one of those would be redirecting something that is not a call.
+    // Then the same object's ordinary data relocations: a build without stubs
+    // puts the slots for its calls there. Only the relocations whose symbol is
+    // a function are considered: this table also holds slots for data, and
+    // storing a function address into one of those would redirect something
+    // that is not a call.
     const std::size_t dataEntries = tables.data != nullptr
         ? tables.dataBytes / sizeof(ElfW(Rela))
         : 0;
@@ -483,11 +496,12 @@ bool slotPage(void** slot, std::uintptr_t& base, std::size_t& span, std::string&
     return true;
 }
 
-// Writes one pointer, leaving the mapping as the loader had it.
+// Writes one pointer and leaves the mapping as the loader had it.
 //
-// Making it writable is skipped where it already is, which is the common case
-// for a lazily bound object and the case where forcing it back to read-only
-// would break the next lazy resolution on that page.
+// A page that is already writable is not made writable again, and not made
+// read-only afterwards. That is the common case for a lazily bound object, and
+// making its page read-only would break the next lazy resolution on that
+// page.
 SlotWriteResult storeIntoSlot(void** slot, void* value, const int protection,
                               SlotProtectFunction protect)
 {
@@ -510,7 +524,7 @@ SlotWriteResult storeIntoSlot(void** slot, void* value, const int protection,
     }
 
     // One aligned pointer word, stored atomically, so a caller loading it gets
-    // the old destination or the new one and never a mixture.
+    // either the old destination or the new one.
     static_assert(std::atomic_ref<void*>::is_always_lock_free);
     std::atomic_ref<void*>(*slot).store(value, std::memory_order_release);
     result.outcome = SlotWriteOutcome::Written;
@@ -540,12 +554,13 @@ const char* describe(const CallKind kind) noexcept
     return "unknown";
 }
 
-// What the kernel says about the mapping holding an address.
+// Reads the kernel's record of the mapping that holds an address.
 //
-// Read, not assumed. An object the loader bound eagerly has its table mapped
-// read-only when it finishes; one bound lazily keeps it writable because the
-// loader still has symbols to resolve into it. Handing the second kind back as
-// read-only would fault the next call it tried to resolve.
+// The permissions are read because they differ between objects: the loader
+// maps the table of an eagerly bound object read-only when it has finished,
+// and keeps the table of a lazily bound object writable because it still has
+// symbols to resolve into it. Making a lazily bound object's table read-only
+// would make the loader fault when it resolves the next call.
 bool pageProtectionOf(const void* address, int& protection, std::string& error)
 {
     std::FILE* maps = std::fopen("/proc/self/maps", "re");
@@ -585,7 +600,8 @@ bool hasLandingPad(const void* destination) noexcept
     if (destination == nullptr) {
         return false;
     }
-    // endbr64, which is what an indirect branch is permitted to land on.
+    // ENDBR64 is the instruction where an indirect branch is permitted to
+    // arrive.
     const auto* bytes = static_cast<const std::uint8_t*>(destination);
     return std::memcmp(bytes, endbr64Bytes, sizeof(endbr64Bytes)) == 0;
 }
@@ -630,14 +646,14 @@ bool resolveGotSlots(const CallerQuery& caller,
         sites.clear();
         return false;
     }
-    // An unbound slot is refused whether or not others were found.
+    // An unbound slot is refused whether or not bound slots were found.
     //
-    // Answering with the bound ones alone would be a partial redirect reported
-    // as a complete one: the caller redirects what it was handed, the resolver
-    // later writes the real function into the slots that were left out, and
-    // those calls reach the original with nothing to say why. A caller asking
-    // for every slot has no way to tell that from a caller whose object only
-    // ever had these.
+    // Answering with the bound slots alone would report a partial redirect as
+    // a complete one: the caller redirects the slots it was given, the
+    // resolver later writes the function's address into the slots that were
+    // left out, and those calls reach the original without the caller being
+    // told why. A caller that asks for every slot could not tell that answer
+    // apart from the answer for an object that has only the bound slots.
     if (search.sawUnbound) {
         error = sites.empty()
             ? "'" + symbol + "' is not bound yet in that object, so its slot holds the "
@@ -688,8 +704,8 @@ bool resolveGotSlot(const CallerQuery& caller,
             + " slots matching that caller, so which one was meant is not something this "
               "can decide. Ask for all of them, or name one object exactly";
         if (found.front().kind == CallKind::AddressWord) {
-            // Each word by its offset, so a caller can bind every one of them,
-            // or none, by name.
+            // List each word by its offset, so a caller can bind every one of
+            // them by name, or none of them.
             error += "; the words are at offsets";
             for (const GotSite& each : found) {
                 char text[32];

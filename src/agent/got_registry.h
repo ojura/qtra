@@ -1,34 +1,38 @@
 #pragma once
 
-// Who owns a redirected slot, and what happens when several want it.
+// GotRegistry owns every redirected slot and decides the slot's destination
+// when several callers redirect it.
 //
-// The functions in got_site.h are one store each, over a site the caller holds.
-// That is enough to redirect a call and not enough for two callers, or one
-// caller twice, or a caller that lets go while another is still using it:
+// Each function in got_site.h makes one store into a site held by the caller.
+// That redirects a call, but it does not work for two callers, for one caller
+// redirecting twice, or for a caller that releases its redirect while another
+// caller still uses the slot:
 //
 //   Resolving again after a redirect reads the replacement and records it as
-//   the original, so restoring from that site installs the replacement for
-//   good.
+//   the original, so restoring from that site installs the replacement
+//   permanently.
 //
 //   Restoring from an older site overwrites a newer redirect, and the module
-//   that made the newer one has no way to know.
+//   that made the newer redirect is not told.
 //
-//   Nothing says whose a redirect is, so nothing can refuse a release from
-//   somebody else.
+//   A site does not record which caller made a redirect, so a release from
+//   another caller is not refused.
 //
-// So a slot has one owner for the life of the process, which captures what the
-// loader put there once and never reads it again. Everything after that is a
-// generation: an ordered list of what each caller asked for, where the newest
-// one still live is what the slot names. Releasing is safe in any order,
-// because releasing something that is not selected leaves the slot alone, and
-// releasing what is selected falls back to the newest predecessor still live
-// and only then to the original.
+// So each slot has one owner for the life of the process: its record in this
+// registry. The record captures the loader's value once and does not capture
+// it again. Every redirect after that is a generation in an ordered list of
+// the callers' requests, and the slot holds the replacement of the newest
+// live generation. Releases are safe in any order: releasing a generation
+// that is not selected leaves the slot as it is, and releasing the selected
+// one selects the newest earlier generation still live, or the original when
+// every earlier generation is released.
 //
-// This is the same shape the patched entries use, for the same reason, and
-// deliberately not the same code: an entry's owner also holds saved bytes, a
-// quiescence lease and a write admission, none of which a slot has. What they
-// share is the ordering rule, which is small enough to say twice and clearer
-// than one type serving both.
+// Patched entries order their bindings by the same rule, so that their
+// releases are safe in any order too, but in separate code: an entry's owner
+// (PatchManager) also holds saved bytes, a quiescence lease and a write
+// admission, while a slot's record holds only its site, its original and its
+// generations. The two share only the ordering rule, and that rule is small
+// enough that writing it twice is clearer than one type serving both.
 
 #include "agent/got_site.h"
 
@@ -44,22 +48,22 @@
 
 namespace runtime_agent {
 
-// What a caller gets back when it redirects a slot.
+// GotRegistry::bind returns this to a caller that redirects a slot.
 struct GotBinding {
     std::uint64_t id = 0;
 
-    // What the loader put in the slot, which is what a replacement calls to
-    // reach the function it replaced. The same for every generation on a slot,
+    // The loader's value of the slot. A replacement calls it to reach the
+    // replaced function. It is the same for every generation on a slot,
     // because it is captured once.
     void* original = nullptr;
 
-    // What this binding displaced, which is the original when nothing else was
-    // selected. A replacement that wants to chain to whoever it displaced calls
-    // this instead.
+    // The destination displaced by this binding: the original when the slot
+    // held the original. A replacement that chains to the displaced binding
+    // calls this instead.
     void* previous = nullptr;
 };
 
-// What one slot currently holds, for reporting.
+// The current state of one slot, for reporting.
 struct GotSlotStatus {
     CallerIdentity caller;
     std::string symbol;
@@ -67,34 +71,38 @@ struct GotSlotStatus {
     void* original = nullptr;
     void* selected = nullptr;
 
-    // Zero when nothing is selected and the slot holds the original again.
+    // Zero when every binding is released and the slot holds the original
+    // again.
     std::uint64_t selectedBinding = 0;
     std::uint64_t selectedOwner = 0;
     std::size_t liveBindings = 0;
 
-    // Whether a write left the page writable when it should not be. The slot
-    // names what it was asked to; the permission is what is wrong, and putting
-    // it back needs no store.
+    // Whether a write left the page writable when the loader had mapped it
+    // read-only. The slot holds the requested value; only the permission is
+    // wrong, and restoring it does not need a store into the slot.
     bool mappingLeftWritable = false;
 };
 
-// Whether a replacement has to carry a landing pad.
+// Whether a replacement has to begin with a landing pad (ENDBR64).
 enum class LandingPadRule {
     // Refuse a replacement without one. Every way of reaching a slot's
-    // destination is an indirect branch, so this is what works whether or not
-    // the process is checking them.
+    // destination is an indirect branch, so a replacement that begins with
+    // ENDBR64 works whether or not the process enforces indirect branch
+    // tracking.
     Required,
 
-    // Accept one without. For a caller that knows its process is not checking
-    // and would rather say so than rebuild the replacement.
+    // Accept a replacement without one. A caller that knows its process does
+    // not enforce branch tracking chooses this to avoid rebuilding the
+    // replacement.
     NotChecked,
 };
 
 class GotRegistry final {
 public:
-    // What does the permission change is given, so a test can reach the
-    // outcome where the slot names the replacement and the page could not be
-    // put back. Nothing in a running application passes one.
+    // The function that changes permissions is a parameter, so a test can
+    // reach the outcome where the slot holds the replacement and the page's
+    // permissions could not be put back. A running application does not pass
+    // one.
     explicit GotRegistry(SlotProtectFunction protect = nullptr) noexcept
         : m_protect(protect)
     {
@@ -103,72 +111,81 @@ public:
     GotRegistry(const GotRegistry&) = delete;
     GotRegistry& operator=(const GotRegistry&) = delete;
 
-    // The one every caller shares, allocated once and never destroyed.
+    // Returns the registry shared by every caller. It is allocated once and
+    // not destroyed.
     //
-    // What it holds is referred to by slots in loaded objects, which outlive
-    // anything that asked for a redirect. Destroying it at exit would drop the
-    // originals while those slots still name replacements.
+    // Slots in loaded objects hold the replacements registered here, and the
+    // loaded objects outlive every caller that asked for a redirect.
+    // Destroying the registry at exit would drop the originals while those
+    // slots still hold replacements.
     [[nodiscard]] static GotRegistry& instance();
 
     // Points a slot at a replacement, on behalf of an owner.
     //
-    // The first call for a slot captures what the loader put there. Later calls
-    // add a generation and leave that capture alone, so resolving again after a
-    // redirect cannot record a replacement as the original.
+    // The first call for a slot captures the loader's value. Later calls add a
+    // generation and keep the captured value, so resolving again after a
+    // redirect does not record a replacement as the original.
     //
-    // owner is whatever the caller uses to identify itself, and is what a
-    // release is checked against.
+    // owner identifies the caller, and a release is checked against it.
     [[nodiscard]] bool bind(const GotSite& site,
                             void* replacement,
                             std::uint64_t owner,
                             LandingPadRule rule,
                             GotBinding& binding,
                             std::string& error,
-                            // Given the binding before the slot names the
-                            // replacement, so a caller can hand the module
-                            // its original before its first call arrives.
+                            // Called with the binding before the slot holds
+                            // the replacement, so that a caller can give the
+                            // module its original before the first call
+                            // reaches the replacement.
                             const std::function<void(const GotBinding&)>& beforePublish = {});
 
     // Releases one binding.
     //
-    // Safe in any order. One that is not selected leaves the slot alone; one
-    // that is selects the newest predecessor still live, and the original when
-    // there is none.
+    // Releases are safe in any order: releasing a binding that is not selected
+    // leaves the slot as it is, and releasing the selected one selects the
+    // newest earlier binding still live, or the original when every earlier
+    // binding is released.
     [[nodiscard]] bool unbind(std::uint64_t id, std::uint64_t owner, std::string& error);
 
-    // What every slot this has bound currently holds.
+    // Returns the current state of every slot bound by this registry.
     [[nodiscard]] std::vector<GotSlotStatus> status() const;
 
-    // Where binding ids come from: by default this registry's own counter; a
-    // process that also binds entries gives it the counter those take theirs
-    // from (PatchManager::takeBindingId), so an id names one binding.
+    // Sets the source of binding ids. By default the registry uses its own
+    // counter; a process that also binds entries passes the entries' counter
+    // (PatchManager::takeBindingId), so that an id identifies one binding
+    // across both.
     void setIdSource(std::uint64_t (*ids)()) noexcept { m_ids = ids; }
 
-    // Whether this registry handed out the id, and releasing one regardless
-    // of its owner, for the operator's release (patch.release).
+    // holds reports whether this registry handed out the id and the binding is
+    // still live. release releases a binding regardless of its owner, for the
+    // operator's release (patch.release).
     [[nodiscard]] bool holds(std::uint64_t id) const;
     [[nodiscard]] bool release(std::uint64_t id, std::string& error);
 
-    // Release a set after checking it, with one final store per affected slot.
-    // On a recovery failure, released lists which bindings stayed released.
-    // writeLimit and beforeWrites are checked after validation and before any
-    // slot or page permission is changed.
+    // Releases a set after checking all of it, with one final store per
+    // affected slot. released lists the bindings that were released: all of
+    // them on success, and after a failed write, those that recovery left
+    // released. writeLimit and beforeWrites are checked after validation and
+    // before any slot or page permission is changed.
     [[nodiscard]] bool releaseMany(const std::vector<std::uint64_t>& ids,
                                    std::optional<std::uint64_t> owner,
                                    std::vector<std::uint64_t>& released, std::string& error,
                                    std::optional<std::size_t> writeLimit = std::nullopt,
                                    const std::function<bool(std::string&)>& beforeWrites = {});
 
-    // The owner of a live binding, for checking a set of releases as a whole
-    // before any is made; false when the id is not live.
+    // Finds the owner of a live binding, so that a set of releases can be
+    // checked as a whole before any is made. Returns false when the id is not
+    // live.
     [[nodiscard]] bool ownerOf(std::uint64_t id, std::uint64_t& owner) const;
 
-    // What one slot holds, or nothing where this has never bound it.
+    // Fills into with one slot's state. Returns false when this registry has
+    // not bound the slot.
     [[nodiscard]] bool statusOf(void** slot, GotSlotStatus& into) const;
 
-    // Metadata from one historical owner, captured with its writers stopped.
-    // These fields describe installed words; importing them never stores to
-    // those words or changes page permissions.
+    // A generation as recorded by a GotRegistry of an earlier host build (the
+    // historical owner), captured while its writers were stopped. These fields
+    // describe words that are already installed; importing them does not store
+    // to those words or change page permissions.
     struct Generation {
         std::uint64_t id = 0;
         std::uint64_t owner = 0;
@@ -183,8 +200,12 @@ public:
         std::vector<Generation> generations;
     };
 
-    // Use the historical external ID source if it had one; otherwise keep its
-    // next local ID. Keep the historical owner until its consumers are moved.
+    // Builds a registry from the historical owner's slots. It uses the
+    // historical owner's external id source (ids) when there was one, and
+    // otherwise continues from its next local id. It returns null with error
+    // set when the slots' addresses, the binding ids or a word's current value
+    // do not match the records. The caller keeps the historical owner until
+    // every user of it has moved to the new registry.
     [[nodiscard]] static std::unique_ptr<GotRegistry> stageHistorical(
         std::vector<HistoricalSlot> slots, std::uint64_t nextLocalId,
         std::uint64_t (*ids)(), SlotProtectFunction protect, std::string& error);
