@@ -1,19 +1,22 @@
-"""qtra::drawingWidget() (include/agent/painting.h) answers by Qt's own marks of
-a drawing in progress, read through tests/drawing_probe_module.cpp on a private
-host: null on the GUI thread outside any drawing, the host's OpenGL widget
-inside its paint, the widget inside a frame forced through grabFramebuffer()
-outside any paint event, null again once that frame has returned although the
-widget's context is still current with its framebuffer bound, and the widget
-while a QPainter is open on it outside paintGL(). The probe's remedy releases
-a context left current outside a drawing and refuses inside one.
+"""These tests check that qtra::drawingWidget() (include/agent/painting.h)
+bases its answer on Qt's own marks of a drawing in progress. They read it
+through tests/drawing_probe_module.cpp on a private host. drawingWidget()
+returns null on the GUI thread outside any drawing, the host's OpenGL widget
+inside its paint, and the widget inside a frame forced through
+grabFramebuffer() outside any paint event. It returns null again once that
+frame has returned, although the widget's context is still current with its
+framebuffer bound, and it returns the widget while a QPainter is open on it
+outside paintGL(). The probe's remedy, releaseCurrentContext, releases a
+context left current outside a drawing and refuses inside a drawing.
 
-The assertion after the forced frame is the one a rule reading the current
-context and the bound framebuffer fails: there it named the widget for every
-later call on the GUI thread.
+A rule that reads the current context and the bound framebuffer fails the
+assertion after the forced frame, because such a rule returns the widget for
+every later call on the GUI thread.
 
 qtra::CurrentContextScope (include/agent/current_context.h), made around a
-forced draw, puts back the context that was current before, releases the one
-current then when none was, and made inside paintGL() leaves the widget's
+forced draw, puts back the context that was current before the draw. When the
+thread did not have a current context before, the scope releases the context
+that is current when it ends. A scope made inside paintGL() leaves the widget's
 context current."""
 
 from __future__ import annotations
@@ -28,7 +31,8 @@ import test_patch_any_function as fixture  # noqa: E402
 from test_patch_any_function import BUILD, Host  # noqa: E402
 
 PROBE = BUILD / "test_drawing_probe.so"
-# The probe's own OpenGL widget, which only its test requests draw.
+# The object name of the probe's own OpenGL widget. Only the probe's test
+# requests draw that widget.
 PROBE_WIDGET = "drawingProbeWidget"
 
 
@@ -45,7 +49,8 @@ def widget(reading: dict, name: str) -> dict:
 
 
 def host_widgets(reading: dict) -> list[dict]:
-    """The host's own OpenGL widgets, without the probe's."""
+    """Return the host's own OpenGL widgets from a reading, without the probe's
+    widget."""
     return [w for w in reading["openglWidgets"] if w["name"] != PROBE_WIDGET]
 
 
@@ -82,8 +87,9 @@ class DrawingWidget(unittest.TestCase):
             self.assertFalse(entry["paintingActive"], entry)
 
     def test_the_host_names_the_executor_an_invocation_runs_under(self) -> None:
-        """invocation_executor: the host's own answer, which a module that
-        must refuse one executor reads."""
+        """The host reports the executor of each invocation
+        (invocation_executor), and a module that must refuse one executor reads
+        that report."""
         self.assertEqual(self.ran({"action": "status"})["invocationExecutor"], "gui")
         self.ran({"action": "window", "shown": True})
         self.assertEqual(self.ran({"action": "status"}, executor="render")["invocationExecutor"],
@@ -105,8 +111,8 @@ class DrawingWidget(unittest.TestCase):
         inside = frame["inside"]
         own = widget(inside, PROBE_WIDGET)
         self.assertEqual(inside["drawingWidget"], PROBE_WIDGET, inside)
-        # No paint event is in progress: Qt's mark of the OpenGL painting is
-        # what answers.
+        # A paint event is not in progress, so Qt's mark of the OpenGL painting
+        # gives the answer.
         self.assertFalse(own["inPaintEvent"], own)
         self.assertTrue(own["paintingActive"], own)
         self.assertEqual(own["contextDefaultFramebuffer"], own["framebuffer"], own)
@@ -116,12 +122,14 @@ class DrawingWidget(unittest.TestCase):
         self.assertIsNone(after["drawingWidget"], after)
         self.assertFalse(own["paintingActive"], own)
         # grabFramebuffer() returned with the widget's context current and its
-        # framebuffer bound; that state no longer reads as a drawing.
+        # framebuffer bound, and drawingWidget() does not take that state for a
+        # drawing.
         self.assertTrue(own["contextCurrent"], own)
         self.assertEqual(after["current"]["context"], own["context"], after)
         self.assertEqual(after["current"]["drawFramebuffer"], own["framebuffer"], after)
 
-        # A later call on the GUI thread finds the same state, and the same answer.
+        # A later call on the GUI thread finds the same state and gets the same
+        # answer.
         later = self.ran({"action": "status"})
         self.assertIsNone(later["drawingWidget"], later)
 
@@ -148,8 +156,9 @@ class DrawingWidget(unittest.TestCase):
         self.assertIn("is drawing, and nothing was changed", str(refused))
 
     def test_the_scope_puts_back_the_context_current_before(self) -> None:
-        # Drawing the host's own widget outside its paint, with no scope, leaves
-        # that widget's context current: a known context, other than the probe's.
+        # Drawing the host's own widget outside its paint without a scope
+        # leaves that widget's context current, so the test starts from a known
+        # current context that is not the probe's.
         application = host_widgets(self.ran({}))[0]["name"]
         left = self.ran({"action": "forceFrame", "widget": application})["after"]
         self.assertTrue(widget(left, application)["contextCurrent"], left)
@@ -170,9 +179,10 @@ class DrawingWidget(unittest.TestCase):
         self.assertIsNone(frame["after"]["current"], frame["after"])
 
     def test_a_scope_made_inside_paint_gl_leaves_the_widgets_context_current(self) -> None:
-        # A forced draw inside a paint, as in a nested event loop that a
-        # callback runs inside paintGL(): grabFramebuffer() skips the render,
-        # and the scope must not take the context away from the paint.
+        # A forced draw can happen inside a paint, for example in a nested
+        # event loop run by a callback inside paintGL(). grabFramebuffer() then
+        # skips the render, and the scope must not take the context away from
+        # the paint.
         frame = self.ran({"action": "forceFrame", "nested": True})
         nested = frame["insideAfterNested"]
         own = widget(nested, PROBE_WIDGET)

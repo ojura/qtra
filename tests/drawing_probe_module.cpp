@@ -1,69 +1,81 @@
-// Reads what qtra::drawingWidget() (include/agent/painting.h) answers at the
-// moment of a call, together with the state it could be confused by: which
-// OpenGL context is current, which framebuffers are bound, and Qt's marks of a
-// paint in progress for every OpenGL widget in the application. It also puts
-// right a context that code has left current on the GUI thread outside any
-// drawing, and, for tests on private hosts, makes the cases the function has
-// to tell apart. It names no application: it finds OpenGL widgets among
-// QApplication::allWidgets() and the controller by the core's port.
+// This module reads the answer of qtra::drawingWidget()
+// (include/agent/painting.h) at the moment of a call, together with the state
+// that could be mistaken for a drawing: which OpenGL context is current, which
+// framebuffers are bound, and Qt's marks of a paint in progress for every
+// OpenGL widget in the application. It also releases a context left current on
+// the GUI thread outside any drawing. For tests on private hosts, it forces a
+// frame through grabFramebuffer(), draws inside a nested forced frame and
+// opens a QPainter outside paintGL(), and drawingWidget() must give the right
+// answer in each case. Its code does not refer to any application: it finds
+// OpenGL widgets among QApplication::allWidgets() and the controller through
+// the core's port.
 //
 // Requests:
 //
-//   {} or {"action": "status"}   reads only. The answer is one reading:
-//     "guiThread", "drawingWidget" (the widget's object name, or its class when
-//     it has none, or null), "current" (null when no context is current on the
-//     calling thread, else the context and its surface as addresses, the
-//     surface's class, the context's defaultFramebufferObject() and the bound
-//     draw and read framebuffers), "openglWidgets" (for each OpenGL widget: its
-//     name and class, whether it is visible, its context as an address and
-//     whether that is the current one, its own framebuffers for the left and
-//     right buffer, its context's defaultFramebufferObject(), whether Qt marks
-//     its painting active (qtra::openGLPaintingActive) and whether it is in its
-//     paint event) and "controller" (null without one, else the engine's
-//     version and its answer to "ask refusal"). The controller is found with
-//     Des::find(), which installs no engine. Widgets and the controller are read
-//     only on the GUI thread.
+//   {} or {"action": "status"}   reads the state without changing it. The
+//     answer is one reading: "guiThread" (whether the request runs on the GUI
+//     thread), "drawingWidget" (the widget's object name, or its class when
+//     the object name is empty, or null), "current" (null when the calling
+//     thread does not have a current context, else the context and its surface
+//     as addresses, the surface's class, the context's
+//     defaultFramebufferObject() and the bound draw and read framebuffers),
+//     "openglWidgets" (for each OpenGL widget: its name and class, whether it
+//     is visible, its context as an address and whether that context is the
+//     current one, its own framebuffers for the left and right buffer, its
+//     context's defaultFramebufferObject(), whether Qt marks its painting
+//     active (qtra::openGLPaintingActive) and whether it is in its paint
+//     event), "controller" (null when the application does not have a
+//     controller port, else the engine's version and its answer to "ask
+//     refusal") and "invocationExecutor" (the executor reported by the host
+//     for this invocation). The controller is found with Des::find(), and
+//     Des::find() does not install an engine. Widgets and the controller are
+//     read only on the GUI thread.
 //
-//   {"action": "releaseCurrentContext"}   changes the GUI thread's current
-//     context, and nothing else. When drawingWidget() names a widget it refuses
-//     and changes nothing, saying which widget is drawing: a context current
-//     there belongs to that drawing. Otherwise, when a context is current, it
-//     releases it (doneCurrent()). It answers "released" and the "current"
-//     reading before and after. It puts right a host whose code left a widget's
-//     context current outside a paint (a forced frame through
-//     grabFramebuffer()) while modules that still read the GL state to decide
-//     whether a paint is in progress are loaded. Run it under gui.
+//   {"action": "releaseCurrentContext"}   changes only the GUI thread's
+//     current context. When drawingWidget() returns a widget, the request
+//     fails, leaves the context as it is and says which widget is drawing,
+//     because a context that is current during a drawing belongs to that
+//     drawing. Otherwise, when a context is current, the request releases it
+//     (doneCurrent()). The answer contains "released" and the "current"
+//     reading before and after the release. The request repairs a host whose
+//     code has left a widget's context current outside a paint, as a forced
+//     frame through grabFramebuffer() does, while modules that decide from the
+//     GL state whether a paint is in progress are loaded. Run it under gui.
 //
-//   For tests on private hosts only; a procedure on an application's host
-//   sends none of these:
+//   The requests below are for tests on private hosts only; a procedure on an
+//   application's host does not send them.
 //   {"action": "window", "shown": bool}   shows or hides the top-level window
-//     of every OpenGL widget of the application, so a test can stop its paints.
+//     of every OpenGL widget of the application, so a test can stop the
+//     window's paints.
 //   {"action": "forceFrame"}   draws an OpenGL widget of this module's own,
-//     made hidden on first use, through grabFramebuffer() outside any paint, as
-//     an application's forced frame does. Its paintGL() takes a reading, and
-//     the answer is the readings "before", "inside" and "after". With
+//     created hidden on first use, through grabFramebuffer() outside any
+//     paint, as an application's forced frame does. Its paintGL() takes a
+//     reading, and the answer contains the readings "before", "inside" and
+//     "after", and "drawn" (whether grabFramebuffer() returned an image). With
 //     "keepContext": true the draw runs inside a qtra::CurrentContextScope
-//     (include/agent/current_context.h). With "nested": true its paintGL() also
-//     draws the widget again through grabFramebuffer() inside such a scope, as
-//     a forced frame in a nested event loop inside a paint does, and takes the
-//     reading "insideAfterNested" after the scope has ended. With "widget":
-//     <name> it draws the application's OpenGL widget of that name instead,
-//     which runs that widget's own paintGL(), and answers "before" and "after".
-//   {"action": "painter"}   opens a QPainter on that widget outside paintGL()
-//     and answers the readings "open" and "ended".
-//   The release deletes that widget.
+//     (include/agent/current_context.h). With "nested": true its paintGL()
+//     also draws the widget again through grabFramebuffer() inside such a
+//     scope, as a forced frame in a nested event loop inside a paint does, and
+//     takes the reading "insideAfterNested" after the scope has ended. With
+//     "widget": <name> it draws the application's OpenGL widget of that name
+//     instead; that runs the widget's own paintGL(), and the answer contains
+//     "before" and "after".
+//   {"action": "painter"}   opens a QPainter on the module's own widget
+//     outside paintGL() and answers with the readings "open", taken while the
+//     painter is open, and "ended", taken after it has ended.
 //   {"action": "controller", "verb": ..., "arguments": {...}}   sends one call
-//     to the controller's port (qtra::Des::find()) and answers its reply under
-//     "answer". Run under render, the call arrives inside the cube's paint, as
-//     a render module's call to the controller does; the application modules
-//     and the controller's endpoint declare gui, so the host refuses them that
-//     executor.
+//     to the controller's port (qtra::Des::find()) and returns the port's
+//     reply under "answer". When the request runs under render, the call
+//     arrives inside the cube's paint, as a render module's call to the
+//     controller does; the application's modules and the controller's
+//     endpoint declare gui, so the host refuses to run them under render.
+//   Releasing the module deletes the module's own widget.
 //
-// It declares no executor in its descriptor, so the host runs it under
-// whichever one a request names: it has to
-// be run under gui and under render to read the state in both, and it builds no
-// widget for the requests above that an application's host is sent, and reads
-// only, apart from releaseCurrentContext.
+// The module's descriptor does not declare an executor, so the host runs it
+// under the executor given in each request. It has to be run under gui and
+// under render to read the state in both. The two requests sent to an
+// application's host, status and releaseCurrentContext, do not build a
+// widget, and only releaseCurrentContext changes state.
 
 #include "agent/address_text.h"
 #include "agent/agent_abi.h"
@@ -107,7 +119,9 @@ bool onGuiThread()
     return app && QThread::currentThread() == app->thread();
 }
 
-// The context current on the calling thread, or null.
+// currentReading() returns the context current on the calling thread, with its
+// surface and bound framebuffers, or null when the thread does not have a
+// current context.
 QJsonValue currentReading()
 {
     QOpenGLContext* current = QOpenGLContext::currentContext();
@@ -161,8 +175,9 @@ QJsonObject reading()
     return answer;
 }
 
-// The OpenGL widget the test requests draw: hidden, never shown, so only this
-// module draws it, and its paintGL() runs what the request put in `inside`.
+// ProbeWidget is the OpenGL widget drawn by the test requests. It is hidden
+// and never shown, so only this module draws it, and its paintGL() calls the
+// function stored in `inside` by the request.
 class ProbeWidget final : public QOpenGLWidget {
 public:
     ProbeWidget() { setObjectName(QStringLiteral("drawingProbeWidget")); resize(16, 16); }
@@ -183,8 +198,9 @@ ProbeWidget* ownWidget()
     return probeWidget.data();
 }
 
-// Why a request that changes widgets or the current context must not run now,
-// or an empty string.
+// refusal() returns the reason why a request that changes widgets or the
+// current context must not run now, or an empty string when the request may
+// run.
 QByteArray refusal(const char* what)
 {
     if (!onGuiThread()) return QByteArray(what) + " runs on the GUI thread; run it under gui";
@@ -262,7 +278,9 @@ QJsonObject forceFrame(const QJsonObject& request, QByteArray& error)
 QJsonObject painter()
 {
     ProbeWidget* widget = ownWidget();
-    // A painter draws into the widget's framebuffer, which its first frame makes.
+    // A painter draws into the widget's framebuffer, and the widget's first
+    // frame creates that framebuffer, so the widget is drawn once first when
+    // it does not have a context yet.
     if (!widget->context()) (void)widget->grabFramebuffer();
     QJsonObject answer;
     {
@@ -280,8 +298,8 @@ void run(const RuntimeAgentHost* host)
     const QJsonObject request = module_handover::request(host);
     const QString action = request.value(QStringLiteral("action")).toString(QStringLiteral("status"));
     if (action == QStringLiteral("status")) {
-        // The reading, with the executor the host says this invocation runs
-        // under (invocation_executor).
+        // The status answer is the reading plus the executor reported by the
+        // host for this invocation (invocation_executor).
         QJsonObject answer = reading();
         const char* executor = module_handover::invocationExecutor(host);
         answer.insert(QStringLiteral("invocationExecutor"),
