@@ -1,11 +1,11 @@
 // Turns the cube into a tesseract, the four-dimensional cube, and lets it
 // turn through the fourth dimension.
 //
-// The cube's own spin drives the turning: each of the six planes of
+// The cube's own spin sets the turning: each of the six planes of
 // four-dimensional rotation turns at some multiple of the cube's angle, so
 // Ctrl++ and Ctrl+- speed the tesseract up and slow it down, and pausing the
-// cube holds it still. By default xw and yz turn together, a Clifford double
-// rotation, under which every point of the tesseract moves and the cells turn
+// cube holds it still. By default xw and yz turn together. That is a Clifford
+// double rotation: every point of the tesseract moves, and the cells turn
 // inside out in a steady cycle.
 //
 // It is shown three ways (see tesseract_math.h for the maths):
@@ -21,18 +21,18 @@
 //                   a point, through tetrahedra and prisms, to octahedra and
 //                   back
 //
-// Each of the eight cells has its own colour in every view, the six that
-// correspond to the cube's faces keeping those faces' hues, so a slice's face
-// says which cell it was cut from.
+// Each of the eight cells has its own colour in every view, and the six cells
+// that correspond to the cube's faces keep those faces' hues, so the colour of
+// a slice's face identifies the face's cell.
 //
-// Like the other mesh replacements, it displaces the widget's cube and claims
-// that in the byte stash. A panel docks beside the cube, and dragging the cube
-// orbits the camera; see projection_camera.h.
+// Like the other mesh replacements, the snippet displaces the widget's cube
+// and records a claim for the displacement in the stash. A panel docks beside
+// the cube, and dragging the cube orbits the camera; see projection_camera.h.
 //
 // Requests:
 //   {}                          install, or report what it is showing
 //   {"restore": true}           take it off and put the cube back
-//   {"toggle": true}            flip it
+//   {"toggle": true}            switch it on or off
 //   {"status": true}            the view, the slice, the rotation
 //   {"view": "slice"}           perspective, stereographic or slice
 //   {"direction": "corner"}     cell, face, edge, corner (or vertex), turning
@@ -40,7 +40,8 @@
 //                               hold the cut at a quarter of the way along
 //   {"rates": {"xw": 1, "yz": 1}}
 //                               turning rates by plane, in units of the cube's
-//                               own spin; planes not named keep their rate
+//                               own spin; planes missing from the request keep
+//                               their rate
 //   {"faces": false}, {"corners": false}, {"events": false}
 //   {"orbit": [30, -10]}, {"distance": 8}, {"resetCamera": true}
 //
@@ -104,10 +105,10 @@ struct Options {
     bool events = true;
 };
 
-// The colour of each cell. The six that pin x, y or z keep the hue of the
+// The colour of each cell. The six that fix x, y or z keep the hue of the
 // cube's face in that direction (magenta for +x, green for -x, yellow for +y,
-// blue for -y, red for +z, cyan for -z); the two that pin w, which the cube
-// has no face for, are warm white and orange.
+// blue for -y, red for +z, cyan for -z). The two that fix w do not have a face
+// of the cube to match, and they are warm white and orange.
 constexpr std::array<std::array<float, 3>, tesseract::cellCount> cellColour{{
     {1.00F, 0.25F, 0.95F}, {0.25F, 1.00F, 0.35F}, {1.00F, 0.90F, 0.20F}, {0.25F, 0.45F, 1.00F},
     {1.00F, 0.25F, 0.20F}, {0.20F, 0.95F, 1.00F}, {1.00F, 0.96F, 0.88F}, {1.00F, 0.55F, 0.12F},
@@ -138,8 +139,8 @@ std::vector<Stop> sweepStops(const Direction direction)
 // Seconds to travel the whole way from one end to the other.
 constexpr double sweepSeconds = 7.0;
 
-// The position after `clock` seconds of sweeping: out through the stops and
-// back, easing in and out of each.
+// Returns the position after `clock` seconds of sweeping: out through the
+// stops and back, easing in and out of each.
 double sweepPosition(const Direction direction, const double clock)
 {
     const std::vector<Stop> stops = sweepStops(direction);
@@ -193,8 +194,8 @@ void main()
 }
 )glsl";
 
-// Lit for tubes, corners and the solid slice; unlit and added on top for the
-// cells' glass, which then needs no sorting.
+// The shader lights the tubes, the corners and the solid slice. The cells'
+// glass is unlit and added on top, so the glass does not need sorting.
 constexpr auto fragmentShader = R"glsl(
 #version 330 core
 in vec3 worldPosition;
@@ -257,7 +258,7 @@ void push(std::vector<Vertex>& out, const V3& p, const V3& n, const Colour& c)
                          c.a});
 }
 
-// A tube along a polyline, with a radius and colour at each point.
+// Adds a tube along a polyline, with a radius and a colour at each point.
 void addTube(std::vector<Vertex>& out, const std::vector<V3>& points, const std::vector<double>& radii,
              const std::vector<Colour>& colours, const int sides = 8)
 {
@@ -269,8 +270,8 @@ void addTube(std::vector<Vertex>& out, const std::vector<V3>& points, const std:
     std::vector<std::vector<V3>> normals(n);
     // Each ring's "side" is the previous ring's, with its part along the new
     // tangent removed: parallel transport, so a curved tube does not twist.
-    // Building each ring from a fixed reference instead turned the rings by
-    // up to half a turn between points, and the tube pinched into beads.
+    // Building each ring from a fixed reference would turn the rings by up to
+    // half a turn between points, and the tube would pinch into beads.
     V3 side{};
     for (std::size_t i = 0; i < n; ++i) {
         const V3 tangent = tesseract::normalize(points[std::min(i + 1, n - 1)] - points[i > 0 ? i - 1 : 0]);
@@ -304,7 +305,7 @@ void addTube(std::vector<Vertex>& out, const std::vector<V3>& points, const std:
     }
 }
 
-// A unit sphere: an octahedron subdivided twice and pushed out.
+// Returns a unit sphere: an octahedron subdivided twice and pushed out.
 const std::vector<std::array<V3, 3>>& unitSphere()
 {
     static const std::vector<std::array<V3, 3>> faces = [] {
@@ -371,7 +372,7 @@ struct Tesseract {
     float lastAngle = 0.0F;
     float lastElapsed = 0.0F;
 
-    // The slice as last drawn, and the solid it was last reported as.
+    // The slice as last drawn, and the name of the solid in the last report.
     float position = 0.0F;
     std::string shape = "nothing";
     std::string reportedShape;
@@ -447,8 +448,8 @@ V4 directionVector(const Direction direction)
     return {0.0, 0.0, 0.0, 1.0};
 }
 
-// The perspective view: straight tubes for the edges, thicker and brighter
-// nearer the eye in w, and each cell's six squares as tinted glass.
+// Builds the perspective view: straight tubes for the edges, thicker and
+// brighter nearer the eye in w, and each cell's six squares as tinted glass.
 void buildPerspective(const tesseract::M4& r, std::vector<Vertex>& solid, std::vector<Vertex>& glass)
 {
     constexpr double scale = 0.62;
@@ -488,17 +489,19 @@ void buildPerspective(const tesseract::M4& r, std::vector<Vertex>& solid, std::v
     }
 }
 
-// The stereographic view: the vertices on the three-sphere, the edges as the
-// arcs of great circles between them, the squares as curved patches, all
-// projected from the pole, which draws great circles as circular arcs.
+// Builds the stereographic view: the vertices on the three-sphere, the edges
+// as the arcs of great circles between them and the squares as curved
+// patches, all projected from the pole. The projection draws great circles as
+// circular arcs.
 void buildStereographic(const tesseract::M4& r, std::vector<Vertex>& solid, std::vector<Vertex>& glass)
 {
     constexpr double scale = 0.62;
     constexpr int segments = 16;
-    // Near the pole the projection runs off to infinity. An edge reaching
-    // past this is left out, and a cell's patch past the smaller limit too:
-    // those patches are what the far side of the three-sphere becomes, and
-    // drawn they are sheets of glass across the whole window.
+    // Near the pole the projection runs off to infinity. An edge that reaches
+    // past this distance is left out, and so is a cell's patch past the
+    // smaller limit: those patches come from the far side of the
+    // three-sphere, and drawn they would be sheets of glass across the whole
+    // window.
     constexpr double tooFar = 3.6;
     constexpr double tooFarForGlass = 2.1;
     const auto project = [&](const V4& u, double& factor) {
@@ -576,8 +579,8 @@ void buildStereographic(const tesseract::M4& r, std::vector<Vertex>& solid, std:
     }
 }
 
-// The slice: the solid itself, each face the colour of the cell it was cut
-// from, with its edges and corners picked out.
+// Builds the slice: the solid itself, each face in the colour of its cell,
+// with its edges and corners picked out.
 tesseract::Slice buildSlice(const tesseract::M4& r, const double position, std::vector<Vertex>& solid)
 {
     constexpr double scale = 0.62;
@@ -585,9 +588,9 @@ tesseract::Slice buildSlice(const tesseract::M4& r, const double position, std::
     std::array<V4, 3> basis{};
     if (options.direction == Direction::Turning) {
         // A fixed cut through a turning tesseract: the hyperplane is w = c in
-        // the view, which in the tesseract's own frame turns with it, and the
-        // view's x, y and z are the coordinates in it, so the solid moves as
-        // smoothly as the rotation does.
+        // the view, so in the tesseract's own frame it turns with the
+        // rotation, and the view's x, y and z are the coordinates in the
+        // hyperplane, so the solid moves as smoothly as the rotation does.
         const tesseract::M4 back = r.transposed();
         n = back * V4{0.0, 0.0, 0.0, 1.0};
         basis = {back * V4{1.0, 0.0, 0.0, 0.0}, back * V4{0.0, 1.0, 0.0, 0.0}, back * V4{0.0, 0.0, 1.0, 0.0}};
@@ -700,7 +703,7 @@ void drawScene(CubeWidget* cube)
         const tesseract::Slice s = buildSlice(r, state->position, solid);
         state->shape = tesseract::nameOf(s);
         // The solid turns slowly in three dimensions too, unless it is the
-        // turning cut, which already moves with the rotation.
+        // turning cut; that cut already moves with the rotation.
         if (options.direction != Direction::Turning) {
             model.rotate(static_cast<float>(state->tumble * 180.0 / tesseract::pi),
                          QVector3D(cubeSpinAxis[0], cubeSpinAxis[1], cubeSpinAxis[2]));
@@ -716,8 +719,8 @@ void drawScene(CubeWidget* cube)
                                      QJsonDocument(sliceReport(s)).toJson(QJsonDocument::Compact).constData());
         }
     } else {
-        // A fixed tilt, so the projection is not seen square on; the turning
-        // in four dimensions is the motion.
+        // A fixed tilt, so the projection is not seen square on; the only
+        // motion is the turning in four dimensions.
         model.rotate(18.0F, 1.0F, 0.0F, 0.0F);
         model.rotate(-28.0F, 0.0F, 1.0F, 0.0F);
         if (options.view == View::Perspective) {
@@ -755,8 +758,8 @@ void drawScene(CubeWidget* cube)
     scene.program.setUniformValue("lit", 1.0F);
     gl->glDrawArrays(GL_TRIANGLES, 0, solidCount);
     if (glassCount > 0) {
-        // Added, so the glass needs no sorting and a square two cells share
-        // shows both their colours.
+        // The glass is blended additively, so it does not need sorting, and a
+        // square shared by two cells shows both their colours.
         gl->glEnable(GL_BLEND);
         gl->glBlendFunc(GL_ONE, GL_ONE);
         gl->glDepthMask(GL_FALSE);
@@ -804,9 +807,9 @@ tesseract_panel::Snapshot snapshot()
     return now;
 }
 
-// Built after the frame that installed the tesseract, not inside it: docking
-// a panel resizes the cube's widget, which should not happen from the middle
-// of its own paint.
+// The panel is built after the frame that installed the tesseract, not
+// inside it: docking a panel resizes the cube's widget, and a resize must not
+// happen in the middle of the widget's own paint.
 void createPanel(CubeWidget* cube)
 {
     if (state == nullptr || panel != nullptr) {
@@ -863,8 +866,8 @@ void createPanel(CubeWidget* cube)
 void destroyPanel()
 {
     if (panel != nullptr) {
-        // Later, not now: the removal may have come from one of the panel's
-        // own buttons, which is still on the stack.
+        // Delete the panel later: the removal may have come from one of the
+        // panel's own buttons, and that button's handler is still on the stack.
         panel->deleteLater();
         panel = nullptr;
     }
@@ -874,7 +877,7 @@ void destroyPanel()
 // Install and remove
 // ---------------------------------------------------------------------------
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 bool install(CubeWidget* cube, QString& error)
 {
     const RuntimeAgentHost* host = &hookHost;
@@ -889,9 +892,9 @@ bool install(CubeWidget* cube, QString& error)
     }
     scene.gl->initializeOpenGLFunctions();
 
-    // The tesseract stands in for the cube, so the cube's mesh is displaced
-    // the way the other mesh replacements displace it, and a module that has
-    // already displaced it keeps it.
+    // The tesseract replaces the cube, so the cube's mesh is displaced the
+    // same way as by the other mesh replacements, and a module that has
+    // already displaced the mesh keeps it.
     cube_mesh::Claim claim;
     if (cube_mesh::overlappingClaim(host, 0, cubeVertexFloats, claim)) {
         error = QStringLiteral("floats %1..%2 of the widget's mesh are already displaced by \"%3\"; saving what "
@@ -983,14 +986,14 @@ bool install(CubeWidget* cube, QString& error)
     return true;
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 void remove(CubeWidget* cube)
 {
     QObject::disconnect(drawConnection);
     if (state == nullptr) {
         return;
     }
-    // Replay only onto this module's own displacement.
+    // Write the originals back only onto this module's own displacement.
     std::vector<float> current(cubeVertexFloats);
     cube->m_vertexBuffer.bind();
     const bool readBack =
@@ -1170,8 +1173,8 @@ void run(const RuntimeAgentHost* host)
         host->complete_json(host->invocation_context, QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
     };
 
-    // Settings apply whether or not it is installed, and survive being
-    // switched off.
+    // Settings apply whether or not the tesseract is installed, and they
+    // survive switching it off.
     if (request.contains(QStringLiteral("view"))) {
         const int v = indexOf(request.value(QStringLiteral("view")).toString(),
                               {"perspective", "stereographic", "slice"});
