@@ -1,28 +1,44 @@
-"""A printf in a function the compiler inlined, on every caller's path, put in
-and taken out of a running host (tools/inline_set.py, tools/inline_patch.py).
+"""Tests for putting a printf, a counter or a timer into an inlined function
+of a running host, on the path of every caller, and taking it out again
+(tools/inline_set.py, tools/inline_patch.py), and for delivering a unit's
+functions as a set (tools/deliver_units.py).
 
-Two hosts. inline_fixture_host holds tests/inline_fixture.cpp, built with the
-flags of every host unit, whose scaled() is inlined into alpha, beta and the
-static helper (always_inline makes that certain); gamma reaches helper. The
-cube's host holds QArrayDataPointer<QString>::detachAndGrow, which its manifest
-marks as inlined into RuntimeAgent::executorChoices,
-RuntimeAgent::parseEventPrefixes and runtime_agent::readCoverageManifest, and
-which keeps an out-of-line copy of its own.
+The patches go into two hosts. inline_fixture_host contains
+tests/inline_fixture.cpp, built with the flags of every host unit. In that
+file scaled() is inlined into alpha, beta and the local function helper
+(always_inline makes that certain), and gamma calls helper. The cube's host
+contains QArrayDataPointer<QString>::detachAndGrow, and its build records
+copies of it inlined into RuntimeAgent::executorChoices,
+RuntimeAgent::parseEventPrefixes and runtime_agent::readCoverageManifest. The
+host also has an out-of-line copy of detachAndGrow.
 
-Each test reads what every caller answers before the change, while it is in
-and after it is out, and the lines the change printed, which name the function
-whose copy ran. The fixture's callers also show that the rebuilt code works on
-the host's own state: a global, a file-local static, a function-local static,
-another function's counter and a vtable.
+The tests that patch a host read the answer of every caller before the
+change, while the change is bound and after it is released, and the lines
+printed by the change. Each line contains the symbol of the function whose
+copy ran. The fixture's callers also show that the rebuilt code works on the
+host's own state: a global, a file-local static, a function-local static, the
+counter of another function and a vtable.
 
-The refusals: a local holder whose address is taken, an entry whose first
-instruction is one byte long (the core's refusal, asked for with patch.check
-before building and given again at binding), a file-local thread_local, a
-function no build recorded, a unit whose code the build's context no longer
-reproduces, and a module loaded into a process it was not built for.
+The tests check these refusals: a local holder whose address is taken; an
+entry whose first instruction is one byte long (the core refuses it:
+build_patch asks with patch.check before building, and binding refuses the
+entry again); a file-local thread_local; a function that is neither in the
+build's inline graph nor in the binary; a unit whose source differs from the
+source of the host's build (reproduction_difference); and a module built for
+one process and loaded into another.
 
-Hosts are started with agentctl up, in child_environment's environment, and
-agentctl patch --inline is tested as the agent's command.
+RetiredDelivery and MixedDeliveryRelease test deliveries on the fixture's
+host. RetiredDelivery runs agentctl patch --deliver: it checks that a retired
+object's bytes are compared with their initial image before binding, and that
+an entry is delivered together with a function reached only through an address
+word. MixedDeliveryRelease binds and releases a module whose set contains both
+an entry and an address word. When QTRA_TEST_PRE_REPORT_HOST is set to a host
+built without patch_unbind_set_report, it also checks that the module refuses
+to bind in that host.
+
+Each host is started with agentctl up, in the environment returned by
+child_environment, and one test runs agentctl patch --inline as a separate
+process, the way an agent runs it.
 """
 
 from __future__ import annotations
@@ -77,9 +93,9 @@ def setUpModule() -> None:
     missing = [str(p) for p in (FIXTURE_HOST,) if not p.exists()]
     if missing:
         raise unittest.SkipTest("this build did not produce " + ", ".join(missing))
-    # The fixture's host does not draw; it gets a display of its own all the
-    # same, so every host here starts from the one environment
-    # child_environment gives, freed memory poisoned.
+    # The fixture's host gets a private display although it does not draw, so
+    # every host in this file starts in the environment returned by
+    # child_environment(DISPLAY), with freed memory filled with a pattern.
     if os.environ.get("RUNTIME_AGENT_TEST_DISPLAY") != "host" and DISPLAY.start() is None:
         raise unittest.SkipTest("no display of our own could be started")
 
@@ -89,12 +105,13 @@ def tearDownModule() -> None:
 
 
 class Host:
-    """A host started with agentctl up on a socket of its own, its output kept
-    in a file."""
+    """A host started with agentctl up, with a socket of its own and its
+    output written to a file."""
 
     def __init__(self, binary: Path, name: str, directory: Path) -> None:
-        # A copy taken once per test process, so a relink of the build's file
-        # during the run changes no host the run starts.
+        # host_for_tests copies the binary once per test process, so a relink
+        # of the build's file during the run does not change the hosts started
+        # by the run.
         binary = host_for_tests(binary)
         self.socket = directory / "agent.sock"
         self.log = directory / "host.log"
@@ -139,8 +156,8 @@ class Host:
 
 
 def fixture_expectations(answer: dict, x: int) -> dict:
-    """What the fixture's functions return for x, given the state its own code
-    reported after the same request."""
+    """The return values of the fixture's functions for x, computed from the
+    state reported by the fixture's own code in the same answer."""
     calls, file_calls = answer["calls"], answer["fileCalls"]
     return {
         "alpha": 3 * x + 1 + 1000 * calls,
@@ -155,8 +172,9 @@ def fixture_expectations(answer: dict, x: int) -> dict:
 
 
 class TheSet(unittest.TestCase):
-    """The set, from the inline graph the build recorded for the host's build,
-    found where the host says its coverage manifest is."""
+    """These tests compute the set from the inline graph recorded by the
+    host's build. host_evidence finds the graph beside the coverage manifest,
+    at the path reported by the host in its hello answer."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -275,8 +293,10 @@ class FixturePatch(unittest.TestCase):
         module_id, bound = inline_patch.bind(self.host.client, plan)
         self.assertTrue(bound["bound"], bound)
         self.assertEqual(len(bound["bindingIds"]), 3)
-        # The module follows the conventions: it declares gui, and the
-        # generation whose set is bound writes the installed entry.
+        # The module follows the module conventions
+        # (include/agent/module_handover.h): its descriptor declares the gui
+        # executor, and the generation whose set is bound writes the installed
+        # entry into the stash.
         listed = next(m for m in self.host.client.request("module.list", {}) if str(m["id"]) == module_id)
         self.assertEqual(listed["declaredExecutor"], "gui", listed)
         installed_key = f"{listed['name']}/installed"
@@ -369,8 +389,10 @@ class FixturePatch(unittest.TestCase):
             self.build(Change("printf", "tripled"), target=TRIPLED)
         self.assertEqual([r["name"] for r in refused.exception.reasons], [ONE_BYTE])
         self.assertIn("one byte long", refused.exception.reasons[0]["reason"])
-        # The refusal says what would supply the write: a request boundary for a
-        # target whose callers all run on the patching thread, or a stop.
+        # The refusal says what would supply the write: writing at a request
+        # boundary when every caller of the target runs on the patching
+        # thread, or stopping the threads when every thread of the process
+        # accepts the stop signal.
         self.assertIn("request boundary", refused.exception.reasons[0]["reason"])
         self.assertFalse((self.directory / "patch").exists(), "it built before refusing")
 
@@ -424,8 +446,13 @@ class RetiredDelivery(unittest.TestCase):
             subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--quiet", "--detach", str(later), "HEAD"],
                            check=True)
             try:
-                # Use the toolkit under test even when the suite is run from an
-                # edited checkout. The base unit is recovered from the host record.
+                # Copy tools/deliver_units.py and the module sources compiled
+                # by the delivery from the checkout into the worktree, so the
+                # delivery runs the code under test even when the checkout has
+                # uncommitted edits. The delivery reads the base version of the
+                # unit, the source of the host's build, from the blob listed in
+                # the host's interface record, so the worktree needs only the
+                # tree's version of the unit.
                 for relative in ("tools/deliver_units.py", "src/agent/inline_patch_module.cpp",
                                  "src/agent/elf_object.cpp", "src/agent/elf_object.h"):
                     shutil.copyfile(ROOT / relative, later / relative)
@@ -507,8 +534,11 @@ class RetiredDelivery(unittest.TestCase):
 
                     (later / relative).write_text(original.replace("return doubled(x) + 1;",
                                                                     "return doubled(x) + 9;"))
-                    # This local is reached only through its address. The
-                    # default planner still refuses it before word emission.
+                    # viaPointer is reached only through its address, like
+                    # qtraWordOnly, but it is a local function. With its
+                    # default options, compute_set refuses a local function
+                    # whose address is taken, and the delivery computes its
+                    # set in step 3, before it plans address words in step 4.
                     local = [sys.executable, str(later / "tools" / "agentctl.py"), "--socket", str(host.socket),
                              "--wait", "60", "patch", "--deliver", relative, "--function", VIA_POINTER,
                              "--dry-run", "--build-dir", str(build), "--workdir", str(case / "local")]
@@ -531,8 +561,9 @@ class RetiredDelivery(unittest.TestCase):
                          [("qtraRetiredByte", "07")])
         path = Path(plan["module"])
         if condition == "unverified":
-            # Change the planned hex bytes in this test module, not the loaded
-            # executable or the fixture object's live memory.
+            # Change the module's planned initial bytes, the hex text "07" in
+            # its .rodata, to "06". The executable file and the live byte
+            # still hold 7.
             import elf_file
 
             data = path.read_bytes()
@@ -559,7 +590,11 @@ class RetiredDelivery(unittest.TestCase):
 
 
 class MixedDeliveryRelease(unittest.TestCase):
-    """Use the delivery shell over a real entry and relocated address word."""
+    """Bind and release a delivery module whose set holds both an entry and an
+    address word. load_mixed compiles the module source shared by deliveries
+    (inline_patch.MODULE_SOURCE) with a table written by the test: alpha as the
+    entry member, with a replacement that returns 61, and the words relocated
+    by the loader to a local function, with a replacement that returns 62."""
 
     def load_mixed(self, binary, case, *, refused_word=False, member_name=VIA_POINTER,
                    member_file="inline_fixture.cpp", wrong_object=False):
@@ -582,8 +617,9 @@ class MixedDeliveryRelease(unittest.TestCase):
         self.assertNotEqual(operand["functionOffset"], operand["offset"])
         words = [dict(operand, caller="mixed.so")] if wrong_object else [operand]
         if refused_word:
-            # Read this neighboring word in status, but the loader relocated
-            # only the real word to the selected function.
+            # Add the word eight bytes after the real one. The module's status
+            # reads both words, but the loader relocated only the real word to
+            # the selected function, so binding the added word fails.
             words.append(dict(operand, offset=f"{int(operand['offset'], 16) + 8:#x}"))
         rows = " ".join(word_table_rows(words, {member.name: "testWord"}, base))
         table = case / "mixed.h"
@@ -723,7 +759,9 @@ testWord:
 
 
 class RunningHostPatch(unittest.TestCase):
-    """A Qt function the cube's host really inlined: a printf on every path."""
+    """Put a printf on every path into
+    QArrayDataPointer<QString>::detachAndGrow, a Qt function inlined by the
+    optimizer into functions of the cube's host without always_inline."""
 
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -733,9 +771,10 @@ class RunningHostPatch(unittest.TestCase):
         self.addCleanup(self.host.close)
         self.caller = str(self.host.client.request("snippet.load",
                                                    {"path": str(CALLER)})["moduleId"])
-        # The host refuses another executor than the one a module declares
-        # before it looks the executor up, so the executor path asks with a
-        # module that declares none: the drawing probe, loaded and never run.
+        # For a module that declares an executor, the host refuses a request
+        # for another executor before it looks the requested one up.
+        # executor_path therefore uses a module that does not declare one: the
+        # drawing probe, loaded and never run.
         self.undeclared = str(self.host.client.request("snippet.load",
                                                        {"path": str(UNDECLARED)})["moduleId"])
         build_id = self.host.client.request("hello")["buildId"]
@@ -747,9 +786,10 @@ class RunningHostPatch(unittest.TestCase):
                              "target": "example"}
 
     def executor_path(self) -> str:
-        """snippet.run with an executor that does not exist, for a module that
-        declares none: the refusal lists the executors, which
-        RuntimeAgent::executorChoices puts together."""
+        """Send snippet.run with an executor that does not exist, for a module
+        that does not declare an executor, and return the refusal. The refusal
+        lists the executors, and RuntimeAgent::executorChoices builds that
+        list."""
         with self.assertRaises(ProtocolError) as refused:
             self.host.client.request("snippet.run", {"moduleId": self.undeclared,
                                                      "executor": "nowhere", "request": {}})
@@ -757,14 +797,16 @@ class RunningHostPatch(unittest.TestCase):
         return str(refused.exception)
 
     def prefix_path(self) -> int:
-        """event.history with prefixes, which RuntimeAgent::parseEventPrefixes
-        reads into a list."""
+        """Send event.history with two prefixes and return the number of
+        events. RuntimeAgent::parseEventPrefixes reads the prefixes into a
+        list."""
         return len(self.host.client.request("event.history",
                                             {"prefixes": ["patch.", "operation."]}))
 
     def manifest_path(self) -> str:
-        """readCoverageManifest on a record with unanswered modalities, which it
-        collects into a list."""
+        """Call readCoverageManifest through the caller module, on a record
+        with unanswered modalities, and return the reason.
+        readCoverageManifest collects the modalities into a list."""
         return inline_patch.run_module(self.host.client, self.caller, self.read_request)["reason"]
 
     def new_lines(self, path) -> tuple[object, list[str]]:
@@ -777,7 +819,7 @@ class RunningHostPatch(unittest.TestCase):
         self.assertIn("gui", executors)
         first = inline_patch.run_module(self.host.client, self.caller, self.read_request)
         reason = first["reason"]
-        # readCoverageManifest, as the caller module names the function it calls.
+        # The caller module reports the mangled symbol of readCoverageManifest.
         read_manifest = first["function"]
         self.assertIn("first modality, second modality", reason)
         self.prefix_path()
@@ -792,17 +834,19 @@ class RunningHostPatch(unittest.TestCase):
         module_id, bound = inline_patch.bind(self.host.client, plan)
         self.assertTrue(bound["bound"], bound)
 
-        # Each path prints, from the rebuilt function on it or from the
-        # module's own copy of the target, which the rebuilt functions call
-        # where the compiler did not inline it.
+        # Each path prints, either from the rebuilt function on it or from the
+        # module's own copy of detachAndGrow. The rebuilt functions call that
+        # copy at the call sites where the compiler did not inline
+        # detachAndGrow.
         own_copy = f"(in {DETACH_AND_GROW})"
         answer, lines = self.new_lines(self.executor_path)
         self.assertEqual(answer, executors)
         self.assertTrue(lines, "executorChoices printed nothing")
         self.assertTrue(all(line.endswith((f"(in {EXECUTOR_CHOICES})", own_copy))
                             for line in lines), lines)
-        # A list grows through detachAndGrow only when it is out of room, so
-        # how often depends on Qt's growth policy, and once is enough here.
+        # A list calls detachAndGrow only when it is out of room, so the number
+        # of lines depends on how much room Qt adds each time the list grows,
+        # and the test expects at least one line.
         answer, lines = self.new_lines(self.prefix_path)
         self.assertTrue(lines, "parseEventPrefixes printed nothing")
         self.assertTrue(all(line.endswith((f"(in {PARSE_PREFIXES})", own_copy)) for line in lines), lines)
