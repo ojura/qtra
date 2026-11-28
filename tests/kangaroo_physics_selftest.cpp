@@ -1,16 +1,18 @@
-// Checks the physics the kangaroo planet runs on, without Qt or a display.
+// This test checks the physics of the kangaroo planet (snippets/cube_gravity.h
+// and snippets/kangaroo_sim.h), without Qt or a display.
 //
-// The gravity is a closed form that is easy to get wrong by a sign or a
-// swapped argument and still produce a plausible-looking field, so every
-// property is checked against something computed a different way: numerical
-// integration over the solid, finite differences of the potential, Poisson's
-// equation inside and Laplace's outside, the symmetry of the cube, and the
-// point-mass limit far away.
+// cube_gravity.h computes the cube's gravity from a closed-form expression. A
+// wrong sign or a swapped argument in it can still produce a field that looks
+// plausible, so the test checks every property against a value computed
+// another way: numerical integration over the solid, finite differences of the
+// potential, Poisson's equation inside the cube and Laplace's equation outside
+// it, the symmetry of the cube, and the point-mass limit far away.
 //
-// The simulation checks after it run the mob for simulated minutes at fixed
-// seeds and assert the things that would show on screen as a bug: a kangaroo
-// inside the planet, one that stops moving, a planet that gains spin from
-// nothing, water that appears or vanishes.
+// The simulation checks that follow the gravity checks run the mob for minutes
+// of simulated time at fixed seeds. They fail on what would show on screen as
+// a bug: a kangaroo inside the planet, a kangaroo that stops moving, a planet
+// that gains spin without a push from the mob, and water that appears or
+// vanishes.
 
 #include "cube_gravity.h"
 #include "kangaroo_sim.h"
@@ -39,9 +41,9 @@ void check(const bool condition, const std::string& what)
 
 using cube_gravity::Vec;
 
-// Gauss-Legendre nodes and weights on [-1, 1], computed by Newton iteration on
-// the Legendre polynomial so the test carries no table that could itself be
-// mistyped.
+// gaussLegendre() computes the Gauss-Legendre nodes and weights on [-1, 1] by
+// Newton iteration on the Legendre polynomial, so the test does not contain a
+// table of them that could itself be mistyped.
 void gaussLegendre(const int n, std::vector<double>& nodes, std::vector<double>& weights)
 {
     nodes.assign(n, 0.0);
@@ -76,10 +78,11 @@ void gaussLegendre(const int n, std::vector<double>& nodes, std::vector<double>&
     }
 }
 
-// The potential integral and the attraction by brute force: composite
-// Gauss-Legendre over the solid, `panels` sub-intervals per axis with `order`
-// nodes each. Accurate for field points not too close to the surface, which is
-// where the integrand's peak is narrow.
+// quadrature() computes the potential integral and the attraction by brute
+// force, with composite Gauss-Legendre quadrature over the solid: `panels`
+// sub-intervals per axis with `order` nodes each. It is accurate for field
+// points that are not too close to the surface, because near the surface the
+// integrand has a narrow peak.
 void quadrature(const Vec& p, const int panels, const int order, double& potential, Vec& attraction)
 {
     std::vector<double> nodes;
@@ -133,8 +136,9 @@ std::string format(const char* pattern, const double a, const double b = 0.0, co
 
 void gravityAgainstQuadrature()
 {
-    // Outside, at a range of distances and directions, none on a symmetry line
-    // so a swapped component would show.
+    // The field points lie outside the cube at a range of distances and
+    // directions, each off every symmetry line, so a swapped component would
+    // make a check fail.
     const std::array<Vec, 6> points{{
         {1.5, 0.3, -0.2},
         {0.2, 1.3, 0.9},
@@ -161,13 +165,15 @@ void gravityAgainstQuadrature()
 }
 
 // The attraction is the gradient of the potential integral. This holds on the
-// surface and inside too, where quadrature is weakest, so it covers the points
-// a kangaroo actually stands on.
+// surface and inside the cube too, where quadrature is weakest, so this check
+// covers the points on the surface where a kangaroo stands.
 //
-// On the surface the density jumps, so the potential's second derivative jumps
-// by 4 pi there and a central difference straddling it is off by about
-// 4 pi h / |a|. The step is small enough that this stays below the tolerance,
-// and large enough that rounding in the difference does too.
+// On the surface the density jumps, so the potential's second derivative along
+// the normal jumps by 4 pi there, and a central difference that straddles the
+// surface is off by up to a quarter of that jump times h: pi h, or pi h / |a|
+// relative to the attraction. The step h is small enough to keep this error
+// below the tolerance, and large enough to keep the rounding error of the
+// difference below it too.
 void attractionIsGradient()
 {
     const std::array<Vec, 7> points{{
@@ -192,7 +198,8 @@ void attractionIsGradient()
         }
         const Vec a = cube_gravity::attraction(p);
         const double error = relativeError(a, gradient);
-        // At the centre the field is zero, so compare absolutely there.
+        // At the centre the field is zero, so the check there compares the
+        // length of the attraction with an absolute tolerance.
         const bool centre = p[0] == 0.0 && p[1] == 0.0 && p[2] == 0.0;
         check(centre ? cube_gravity::length(a) < 1e-9 : error < 1e-6,
               format("attraction is the gradient of the potential at (%.2f, %.2f, %.2f)",
@@ -201,9 +208,10 @@ void attractionIsGradient()
     }
 }
 
-// Poisson inside: the Laplacian of the potential integral is -4 pi where there
-// is mass. Laplace outside: it is zero. Both from the potential alone, so they
-// test potentialTerm independently of attractionTerm.
+// Poisson's equation holds inside: the Laplacian of the potential integral is
+// -4 pi where there is mass. Laplace's equation holds outside: the Laplacian
+// is zero there. Both checks use only the potential, so they test
+// potentialTerm independently of attractionTerm.
 void poissonAndLaplace()
 {
     const double h = 1e-3;
@@ -250,7 +258,9 @@ void symmetryAndFarField()
               && corner[0] < 0.0,
           "at a corner it points at the centre");
 
-    // Off the symmetry lines on a face, it tilts toward the face centre.
+    // Away from the lines through face centres, edge midpoints and corners,
+    // part way from a face centre to an edge, the attraction tilts back toward
+    // the face centre.
     const Vec tilted = cube_gravity::attraction(Vec{0.6, 1.0, 0.0});
     check(tilted[0] < 0.0, "part way to an edge, down tilts back toward the face centre");
 
@@ -259,7 +269,8 @@ void symmetryAndFarField()
         const Vec a = cube_gravity::attraction(p);
         const double pointMass = cube_gravity::mass / (r * r);
         const double error = std::fabs(cube_gravity::length(a) - pointMass) / pointMass;
-        // The leading correction is the hexadecapole, (1/r)^4 relative.
+        // The leading correction to the point-mass field is the hexadecapole
+        // term, of relative size (1/r)^4.
         check(error < 2.0 / (r * r * r * r),
               format("at distance %.0f it is a point mass to %.1e", r, error));
     }
@@ -275,14 +286,14 @@ void symmetryAndFarField()
     check(jump < 1e-6, format("the switch to a point mass at 30 is continuous to %.1e", jump));
 }
 
-// The numbers the scene is tuned with, printed so a change to them shows in the
-// test log and not only on screen.
+// reportProfile() prints the numbers used to tune the scene, so a change to
+// them shows in the test log and not only on screen.
 void reportProfile()
 {
     const double faceCentre = cube_gravity::faceCentreAttraction();
     const double edge = cube_gravity::length(cube_gravity::attraction(Vec{1.0, 1.0, 0.0}));
     const double corner = cube_gravity::length(cube_gravity::attraction(Vec{1.0, 1.0, 1.0}));
-    const double sphere = cube_gravity::mass; // a point mass at distance 1
+    const double sphere = cube_gravity::mass; // the attraction of a point mass at distance 1
     std::printf("profile: attraction at face centre %.6f, edge midpoint %.6f, corner %.6f;"
                 " a point mass of the same size at distance 1 would give %.6f\n",
                 faceCentre, edge, corner, sphere);
@@ -373,13 +384,14 @@ void rigStaysWhole()
 void walkingFolds()
 {
     using kangaroo::V3;
-    // From the centre of +y toward +x: one unit reaches the edge, a second
-    // unit goes down the +x face.
+    // A walk from the centre of the +y face toward +x reaches the edge after
+    // one unit, and a second unit takes it halfway down the +x face.
     const kangaroo::SurfacePoint end = kangaroo::walk({V3{0.0F, 1.0F, 0.0F}, V3{1.0F, 0.0F, 0.0F}, 2}, 2.0F);
     check(end.face == 0 && std::fabs(end.p.x - 1.0F) < 1e-5F && std::fabs(end.p.y) < 1e-4F
               && std::fabs(end.heading.y + 1.0F) < 1e-4F,
           "walking two units from a face centre goes over the edge and halfway down the next face");
-    // Round the cube: four units from a face centre come back to it.
+    // Eight units in a straight line, four faces of side 2, take a walk once
+    // round the cube and back to its start.
     const kangaroo::SurfacePoint round = kangaroo::walk({V3{0.0F, 1.0F, 0.2F}, V3{1.0F, 0.0F, 0.0F}, 2}, 8.0F);
     check(round.face == 2 && kangaroo::length(round.p - V3{0.0F, 1.0F, 0.2F}) < 1e-3F,
           "eight units in a straight line goes once round the cube and back");
@@ -412,7 +424,8 @@ void waterFindsItsLevel()
     check(std::fabs(centreDepth - settings.waterDepth) < 2e-3F,
           format("and a face centre is %.4f deep, as asked", centreDepth));
 
-    // Spin it up and let it settle.
+    // The test then updates the water at a spin of 2 rad/s for ten simulated
+    // seconds, so that it settles.
     std::array<float, 6> before{};
     for (int face = 0; face < 6; ++face) {
         before[face] = mob.water.faceVolume(face);
@@ -424,8 +437,9 @@ void waterFindsItsLevel()
     const float spun = mob.water.totalVolume();
     check(std::fabs(spun - mob.water.volume) < 0.02F * mob.water.volume,
           format("spun at 2 rad/s the water is all still held (%.5f of %.5f)", spun, mob.water.volume));
-    // The axle is mostly along y, so +y and -y are the polar faces. Water
-    // moves away from the axle, off them.
+    // The axle (0.72, 1, 0.31) is mostly along y, so the +y and -y faces are
+    // the polar faces. The spin moves water away from the axle and off those
+    // faces.
     const float polar = mob.water.faceVolume(2) + mob.water.faceVolume(3);
     const float polarBefore = before[2] + before[3];
     check(polar < 0.8F * polarBefore,
@@ -527,7 +541,8 @@ void spinThrowsThemOff()
     settings.mob = 6;
     settings.seed = 5;
     mob.reset(settings, kangaroo::V3{0.72F, 1.0F, 0.31F});
-    // Four presses of Ctrl++ from 75 degrees a second.
+    // Four presses of Ctrl++ from 75 degrees a second multiply the rate by
+    // 1.35 each, to 249 degrees a second.
     const Run fast = runMob(mob, 25.0F, degrees(75.0F * 1.35F * 1.35F * 1.35F * 1.35F));
     check(fast.flung >= 3, format("at 249 degrees a second the mob is thrown off (%.0f flung)", fast.flung));
     check(fast.insideViolations == 0, "and nobody is pushed inside the planet on the way");
@@ -540,9 +555,11 @@ void spinThrowsThemOff()
     check(present >= 5, format("and most of the mob is on the ground again (%.0f)", present));
 }
 
-// The flight integrator conserves the Jacobi integral, the energy of the
-// turning frame: kinetic plus effective potential. Coriolis does no work and
-// the rest derives from that potential, so any drift is integration error.
+// The flight integrator conserves the Jacobi integral, the energy in the
+// turning frame: the kinetic energy plus the effective potential. The work of
+// the Coriolis force is zero because the force is perpendicular to the
+// velocity, and the other forces derive from the effective potential. Any
+// drift in the integral is therefore integration error.
 void flightConservesJacobi()
 {
     kangaroo::Mob mob;
@@ -553,8 +570,8 @@ void flightConservesJacobi()
     mob.advance(1.0F / 60.0F, omega);
     mob.advance(1.0F / 60.0F, omega);
     kangaroo::Kangaroo& k = mob.roos[0];
-    // Wait for it to be standing, then throw it up and sideways hard enough
-    // for a long flight.
+    // The test waits until the kangaroo stands, then throws it up and sideways
+    // hard enough for a long flight.
     for (int i = 0; i < 600 && !(k.gait == kangaroo::Gait::Stand); ++i) {
         mob.advance(1.0F / 60.0F, omega);
     }
@@ -575,7 +592,8 @@ void flightConservesJacobi()
     const double start = jacobi();
     double worst = 0.0;
     float airborne = 0.0F;
-    // Hold the spin constant: the Euler term would put energy in.
+    // The spin stays constant during the flight, because the Euler term of a
+    // changing spin would add energy.
     while (k.gait == kangaroo::Gait::Flight && airborne < 20.0F) {
         mob.advance(1.0F / 60.0F, omega);
         airborne += 1.0F / 60.0F;
@@ -587,17 +605,18 @@ void flightConservesJacobi()
     check(worst < 2e-4, format("and the Jacobi integral drifted by at most %.1e of itself", worst));
 }
 
-// The planet's answer fed back into the mob, which is how it runs in the
-// application and what the open-loop runs above never exercise. The first
-// version of the bookkeeping billed the planet for the Euler shove on animals
-// in the air, which speeds up a planet that is already speeding up; under a
-// beat visualizer's kicks with the spin set to 162 degrees a second it ran
-// away to 67,000.
+// closedLoop() feeds the planet's answer back into the mob, as the application
+// does; the open-loop runs above keep the rate fixed. If the bookkeeping
+// billed the planet for the Euler force's push on animals in the air, the bill
+// would speed up a planet that is already speeding up, and under a beat
+// visualizer's kicks with the spin set to 162 degrees a second the loop would
+// run away (see Mob::axialMomentum).
 struct LoopResult {
     double largestBoost = 0.0;
-    // The mean size of the extra spin over the last twenty seconds. One hop
-    // can move it by several degrees a second for a moment, so a single
-    // reading says little; the mean says whether it is dying away.
+    // settledBoost is the mean size of the extra spin over the last twenty
+    // seconds. One hop can change the extra spin by several degrees a second
+    // for a moment, so a single reading can be far from the trend; the mean
+    // shows whether the extra spin is dying away.
     double settledBoost = 0.0;
     int limited = 0;
     int flung = 0;
@@ -619,9 +638,10 @@ LoopResult closedLoop(const std::uint64_t seed, const float seconds, SetRate set
     LoopResult result;
     for (int frame = 0; frame < static_cast<int>(seconds / dt); ++frame) {
         const float t = static_cast<float>(frame) * dt;
-        // The step function as the application runs it: the set rate plus
-        // the planet's answer, returned modulo 360, which is what the snippet
-        // measures the rate from.
+        // The test runs the step function as the application does: the angle
+        // advances by the set rate plus the planet's answer and is returned
+        // modulo 360, and the snippet measures the rate from the step
+        // function's input and output angles (RateMeter::stepped).
         spin.apply(mob.takeImpulse(), settings.planetInertia, dt);
         const float turned = (setRate(t) + static_cast<float>(spin.boost)) * dt * 180.0F / 3.14159265F;
         const float next = std::fmod(angle + turned + 360.0F, 360.0F);
@@ -646,18 +666,20 @@ LoopResult closedLoop(const std::uint64_t seed, const float seconds, SetRate set
     return result;
 }
 
-// The bound is the largest push a mob can legitimately give: a stampede of
-// six animals of mass about 1.2 leaving at up to 3.5 units a second on a
-// fast-spinning planet (the hop planner corrects for Coriolis), about 1.3
-// from the axle, hands the planet up to about 13 units of angular impulse,
-// which against an inertia of 40 is 0.33 rad/s or 19 degrees a second. A
-// loop that feeds itself does not stop at any bound, so the checks that tell
-// the two apart are the limit never being reached and the extra spin dying
-// away once the mob is calm.
+// The check allows up to 20 degrees a second of extra spin, just above the
+// largest push from a mob. In a stampede on a fast-spinning planet, six
+// animals of mass about 1.2 leave at up to 3.5 units a second (the hop planner
+// corrects for Coriolis) about 1.3 from the axle, and they hand the planet up
+// to about 13 units of angular impulse; against an inertia of 40 that is 0.33
+// rad/s, or 19 degrees a second. A loop that feeds itself keeps growing until
+// SpinResponse::limit clamps it, so two checks tell such a loop apart from a
+// large push: the extra spin never reaches the limit, and it dies away once
+// the mob is calm.
 void spinFeedbackStaysBounded()
 {
-    // Set to 162 degrees a second, with a kick of up to 130 on top roughly
-    // every half second, decaying as the beat visualizer's does.
+    // The rate is set to 162 degrees a second, with a kick of up to 130 on top
+    // about every half second (every 0.47 s), decaying as the beat
+    // visualizer's kicks do.
     const auto beats = [](const float t) {
         const float period = 0.47F;
         const float since = std::fmod(t, period);
@@ -673,7 +695,8 @@ void spinFeedbackStaysBounded()
     check(music.largestBoost < degrees(20.0F),
           format("the mob's pushes add at most %.2f deg/s to the planet", music.largestBoost * 180.0 / 3.14159265));
 
-    // Ctrl++ four times, six seconds apart, then back to the default.
+    // The rate goes up with four presses of Ctrl++, six seconds apart, and
+    // returns to the default at 30 seconds.
     const auto presses = [](const float t) {
         const int step = std::min(static_cast<int>(t / 6.0F), 4);
         const float set = t < 30.0F ? 75.0F * std::pow(1.35F, static_cast<float>(step)) : 75.0F;
@@ -690,13 +713,16 @@ void spinFeedbackStaysBounded()
     check(spun.returned >= 3, format("slowed down again, they come back (%.0f)", spun.returned));
 }
 
-// The rate the mob feels. A wrap of the step function's angle or a jump of
-// the drawn one read as a rate once threw the whole mob off in one frame.
+// RateMeter measures how fast the planet turns, and the mob is simulated at
+// that rate. If the meter read a wrap of the step function's angle past 360,
+// or a one-frame jump of the drawn angle, as a rate, the whole mob would be
+// thrown off in one frame.
 void rateMeterReadsTurnsNotAngles()
 {
     kangaroo::RateMeter meter;
     const float tick = 1.0F / 60.0F;
-    // Steady at 75 degrees a second, crossing 360 on the way.
+    // The angle turns steadily at 75 degrees a second and crosses 360 on the
+    // way.
     float angle = 358.0F;
     float rate = 0.0F;
     float worst = 0.0F;
@@ -709,8 +735,9 @@ void rateMeterReadsTurnsNotAngles()
     }
     check(worst < 1e-3F, format("a step that wraps past 360 still reads as 75 deg/s (worst error %.2g rad/s)", worst));
 
-    // Without the step function, a reset moves the drawn angle by 150 degrees
-    // in one frame. That is not a turn.
+    // When the step function does not run, the meter measures the drawn angle,
+    // and a reset that moves the drawn angle by 150 degrees in one frame must
+    // not read as a turn.
     kangaroo::RateMeter drawn;
     for (int frame = 0; frame < 10; ++frame) {
         rate = drawn.frame(75.0F * tick, tick);
@@ -721,7 +748,8 @@ void rateMeterReadsTurnsNotAngles()
     rate = drawn.frame(75.0F * tick, tick);
     check(std::fabs(rate - degrees(75.0F)) < 1e-3F, "and the rate after it is the steady one");
 
-    // A real change that large lasts, and is believed once it has.
+    // A real change of that size lasts, and the meter accepts it once it has
+    // lasted three frames (RateMeter::confirmFrames).
     for (int frame = 0; frame < 3; ++frame) {
         rate = drawn.frame(1440.0F * tick, tick);
     }
@@ -746,10 +774,11 @@ void sameSeedSameMob()
     check(gap == 0.0F, "the same seed reproduces the same mob exactly");
 }
 
-// The hop planner's arc must clear the ground when nothing is in the way.
-// When it did not, every ordinary hop became a hop on the spot, gravity's tilt
-// toward the face centre carried each one a little further in, and on a
-// planet at rest the whole mob ended up standing inside itself at the centres.
+// The hop planner's arc must clear the ground when the path to the landing
+// point is free of obstacles. Otherwise every ordinary hop falls back to a hop
+// on the spot, gravity's tilt toward the face centre moves each kangaroo a
+// little further in, and on a planet at rest the whole mob ends up at the face
+// centres, the kangaroos standing inside one another.
 void hopsGoWhereTheyAim()
 {
     for (const float spin : {0.0F, 75.0F}) {
@@ -782,10 +811,12 @@ void hopsGoWhereTheyAim()
     }
 }
 
-// A lost kangaroo comes back as soon as the planet can hold it, which on a
-// fast planet means a drop from just above the faces nearest the axle. When
-// they were always dropped from high up, a planet turning at 200 degrees a
-// second kept the whole mob in space.
+// A lost kangaroo comes back as soon as the planet can hold it. On a fast
+// planet the centrifugal push grows with the distance from the axle faster
+// than gravity falls off, so Mob::bringBack drops the kangaroo from just above
+// the faces nearest the axle. A planet turning at 200 degrees a second would
+// throw a kangaroo dropped from high up straight back out, and the whole mob
+// would stay in space.
 void lostKangaroosComeBackOnAFastPlanet()
 {
     kangaroo::Mob mob;
@@ -812,9 +843,10 @@ void lostKangaroosComeBackOnAFastPlanet()
     check(home >= 4, format("and most of the mob is on the planet again (%.0f)", home));
 }
 
-// The application runs under the user's locale. Under one that writes a
-// decimal comma, printf-formatted numbers made every event that carried one
-// invalid JSON, and the agent passed it on as a raw string.
+// The application runs under the user's locale, and printf follows it. Under a
+// locale with a decimal comma, a number formatted by printf would make every
+// event that contains one invalid JSON, and the agent would pass the event on
+// as a raw string. The test checks the events' numbers under such a locale.
 void eventsAreJsonUnderAnyLocale()
 {
     const char* chosen = nullptr;
@@ -859,10 +891,11 @@ void eventsAreJsonUnderAnyLocale()
     check(!commaInNumber, std::string("under ") + chosen + ", the events' numbers still use a decimal point");
 }
 
-// The beat visualizer bound before the planet, as the application runs them:
-// it kicks the rate on every beat, and the planet passes on a share of that
-// through a short lag. The planet should still speed up with the music and
-// show the beats, without the mob being startled on every one.
+// The beat visualizer's step function is bound before the planet's, as the
+// application runs them: the visualizer kicks the rate on every beat, and the
+// planet passes on a share of each kick through a short lag (InheritedSpin).
+// The planet should still speed up with the music and show the beats, without
+// startling the mob on every beat.
 void musicReachesThePlanetGently()
 {
     const auto song = [](const float share, const float attack, int& flung, int& alarms, float& mean, float& peak) {
