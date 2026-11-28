@@ -91,13 +91,16 @@ inline bool anyFaceCollapsed(const std::vector<float>& vertices)
 // the bytes had both meanings, the first install would block every later one
 // for the life of the process.
 //
-// A claim outlives its module in one case only. The stash is in the host
-// process's memory, so a crash ends the claims, the bytes and the displaced
-// buffer together, and the next process starts clean; the unsafe.crash
-// command can be used to check that. A claim stays when its module did not
-// release successfully: a release that could not recover the originals keeps
-// its claim on purpose, and a module whose release is not called at all keeps
-// its claim as well.
+// A claim outlives its module only when the module did not release
+// successfully. A release drops its claim when it reads the buffer back and
+// finds either its own zeros, which it then restores, or other values, which
+// mean that something else has ended the displacement since. A release that
+// could not read the buffer back, or found its zeros but could not recover the
+// originals, keeps its claim on purpose, and a module whose release is not
+// called at all keeps its claim as well. A crash does not leave a claim: the
+// stash is in the host process's memory, so a crash ends the claims, the bytes
+// and the displaced buffer together, and the next process starts clean; the
+// unsafe.crash command can be used to check that.
 //
 // Such a claim blocks its region until someone drops it, and that is the safer
 // way to fail. A client can drop it with stash.drop. For a region that still

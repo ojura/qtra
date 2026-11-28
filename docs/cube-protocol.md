@@ -48,10 +48,14 @@ are kept after release until the driver has made that check, so a restore that
 corrupted the region instead of restoring it does not delete the only good
 copy. The claim is dropped on release, because it only says that a displacement
 is in effect now. If the byte record also meant that, every later install in
-the region would be refused for as long as the record exists. A claim whose
-module did not release successfully makes every install in its region refuse
-until a `stash.drop` removes the claim: a release that could not recover the
-originals keeps its claim, and so does a module whose release is never called.
+the region would be refused for as long as the record exists. A release drops
+its claim when it reads the buffer back and finds either its own zeros, which
+it then restores, or other values, which mean that something else has ended
+the displacement since. A claim whose module did not release successfully
+makes every install in its region refuse until a `stash.drop` removes the
+claim: a release that could not read the buffer back, or found its zeros but
+could not recover the originals, keeps its claim, and so does a module whose
+release is never called.
 A crash of the host does not leave such a claim. The snippets do not persist
 these records to the stash file, so a crash loses the claims, the bytes and the
 displaced buffer together. Where the region still holds the zeros, dropping the

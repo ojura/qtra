@@ -998,6 +998,17 @@ if(BUILD_TESTING)
     set_target_properties(test_drawing_probe PROPERTIES PREFIX "" OUTPUT_NAME "test_drawing_probe")
     agent_module(test_drawing_probe)
 
+    # Writes the cube's original vertices back from the stash while a
+    # whole-mesh replacement is installed, for the tests of the replacements'
+    # claims (tests/test_patch_activation.py, MeshClaims).
+    add_library(test_mesh_writer MODULE tests/mesh_writer_module.cpp)
+    target_include_directories(test_mesh_writer PRIVATE include src snippets)
+    target_link_libraries(test_mesh_writer PRIVATE
+        Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+    target_compile_options(test_mesh_writer PRIVATE -fno-access-control)
+    set_target_properties(test_mesh_writer PROPERTIES PREFIX "" OUTPUT_NAME "test_mesh_writer")
+    agent_module(test_mesh_writer)
+
     # A scene provider that moves a widget inside the cube's paint, for the
     # scene's record of such changes (tests/test_scene_provider_changes.py).
     add_library(test_scene_provider_probe MODULE tests/scene_provider_probe.cpp)

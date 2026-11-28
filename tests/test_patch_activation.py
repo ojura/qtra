@@ -670,5 +670,94 @@ class MixedGenerations(unittest.TestCase):
         self.assertEqual(after["mode"], "entry")
 
 
+# The replacements that displace the whole mesh, by the suffix of their module
+# file, and the module that writes the originals back behind their back.
+WHOLE_MESH = ("catmull_clark", "pillow_cube", "tesseract", "kangaroo_planet")
+WRITER = BUILD / "test_mesh_writer.so"
+
+
+@unittest.skipUnless(CAN_DRAW, "no display can be had on this machine")
+class MeshClaims(unittest.TestCase):
+    """A mesh replacement claims the part of the widget's vertex buffer that it
+    displaces, and its release drops the claim once the displacement is over
+    (snippets/cube_mesh.h). The displacement is over when the release writes
+    the originals back, and also when the buffer has been written since the
+    install, as the widget's initializeGL() does when its context is created
+    again."""
+
+    def setUp(self) -> None:
+        requireArtifacts()
+        if not WRITER.exists():
+            self.fail(f"this build did not produce {WRITER}")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.agent = Agent(Path(directory.name) / "agent.sock")
+        self.addCleanup(self.agent.close)
+        self.modules: dict[Path, str] = {}
+
+    def run_module(self, path: Path, outcome: str = "completed", **request: object) -> dict:
+        if path not in self.modules:
+            self.modules[path] = self.agent.ok("snippet.load", path=str(path))["moduleId"]
+        started = self.agent.ok("snippet.run", moduleId=self.modules[path], executor="render", request=request)
+        finished = self.agent.connection.wait_for_operation(started["operationId"], timeout=20)["data"]
+        self.assertEqual(finished["outcome"], outcome, finished)
+        return finished.get("result", finished)
+
+    def claims(self) -> list[str]:
+        return sorted(entry["key"] for entry in self.agent.ok("stash.list")["entries"]
+                      if entry["key"].endswith("/claimed"))
+
+    def drop_records(self) -> None:
+        """Drop the region records left after a case, as a driver does once it
+        has checked a release. A replacement's saved originals stay in the
+        stash after its release, and another replacement refuses to record
+        over them."""
+        for entry in self.agent.ok("stash.list")["entries"]:
+            if entry["key"].startswith("cube.vertexBuffer/"):
+                self.agent.ok("stash.drop", key=entry["key"])
+
+    def test_a_release_drops_the_claim_after_writing_the_originals_back(self) -> None:
+        for name in WHOLE_MESH:
+            with self.subTest(module=name):
+                path = BUILD / f"agent_snippet_{name}.so"
+                try:
+                    self.run_module(path)
+                    self.assertEqual(len(self.claims()), 1, "the install claims the whole mesh")
+                    self.run_module(path, restore=True)
+                    self.assertEqual(self.claims(), [], "the release kept its claim")
+                finally:
+                    self.drop_records()
+
+    def test_a_release_drops_the_claim_when_the_buffer_was_written_since_the_install(self) -> None:
+        for name in WHOLE_MESH:
+            with self.subTest(module=name):
+                path = BUILD / f"agent_snippet_{name}.so"
+                try:
+                    self.run_module(path)
+                    self.assertGreater(self.run_module(WRITER)["wroteBytes"], 0)
+                    self.run_module(path, restore=True)
+                    self.assertEqual(self.claims(), [],
+                                     "the write ended the displacement, and the release kept its claim")
+                finally:
+                    self.drop_records()
+        # The buffer is free after those releases, so the next replacement
+        # installs without a refusal.
+        self.assertTrue(self.run_module(BUILD / "agent_snippet_jack_in_the_box.so")["installed"])
+
+    def test_an_install_refused_over_another_replacements_record_reports_the_records_key(self) -> None:
+        # The two replacements record the whole mesh under the same key, so the
+        # second refuses to record over the record left by the first.
+        for first, second in (("catmull_clark", "pillow_cube"), ("pillow_cube", "catmull_clark")):
+            with self.subTest(first=first, second=second):
+                path = BUILD / f"agent_snippet_{first}.so"
+                try:
+                    self.run_module(path)
+                    self.run_module(path, restore=True)
+                    refused = self.run_module(BUILD / f"agent_snippet_{second}.so", outcome="failed")
+                    self.assertIn("cube.vertexBuffer/0+", refused["error"])
+                finally:
+                    self.drop_records()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -934,6 +934,10 @@ void removeJack(CubeWidget* cube, const RuntimeAgentHost* host, QString& note)
     if (stashed != faceBytes) {
         note = QStringLiteral("the face was not restored: its stash entry is gone or the "
                               "wrong size, so the original vertices are no longer anywhere");
+    } else if (!readBack) {
+        note = QStringLiteral("the face was not restored: the vertex buffer could not be read "
+                              "back, so it is not known whether the face still holds the zeros "
+                              "written by this module");
     } else if (!stillCollapsed) {
         note = QStringLiteral("the face was left alone: it no longer holds the zeros this "
                               "module wrote, so something else has changed it since");
@@ -950,17 +954,22 @@ void removeJack(CubeWidget* cube, const RuntimeAgentHost* host, QString& note)
     // not be recovered and the region is still collapsed, the displacement is
     // still in effect, and dropping the claim would report a free region that
     // is not free; the next module to take it would then save those zeros as
-    // the originals.
+    // the originals. When the buffer could not be read back, this function
+    // cannot tell whether the region still holds its zeros, and it keeps the
+    // claim for the same reason.
     //
     // This function does not drop the bytes. Whether this restore worked has
     // to be checked from outside this module, and dropping the bytes would
     // destroy the only good copy exactly when a bad restore made it important.
-    const bool displacementOver = !stillCollapsed || stashed == faceBytes;
+    const bool displacementOver = readBack && (!stillCollapsed || stashed == faceBytes);
     if (displacementOver) {
         host->stash_drop(host->agent_context, jack->claimKey.constData());
     } else {
-        note += QStringLiteral("; the claim is kept, because the region is still "
-                               "displaced and nothing else should take it");
+        note += readBack
+            ? QStringLiteral("; the claim is kept, because the region is still displaced, "
+                             "and another module must not take it")
+            : QStringLiteral("; the claim is kept, because the region may still be displaced, "
+                             "and another module must not take it");
     }
 
     jack->shellArray.destroy();

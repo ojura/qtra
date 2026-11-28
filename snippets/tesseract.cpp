@@ -1004,8 +1004,25 @@ void remove(CubeWidget* cube)
                                    cubeVertexFloats * static_cast<int>(sizeof(float)));
     }
     cube->m_vertexBuffer.release();
-    if ((stillOurs || !readBack) && hookHostValid) {
-        hookHost.stash_drop(hookHost.agent_context, state->claimKey.constData());
+    // Whether the claim is dropped depends on the read-back. When the buffer
+    // held this module's zeros, the originals are now written back, and when it
+    // held other values, something else has changed the region since. Either
+    // way the displacement made by this module is over, and the claim is
+    // dropped. When the buffer could not be read back, the module cannot tell
+    // whether the region still holds its zeros, so it keeps the claim, as
+    // cube_mesh.h describes; the originals stay in the stash under
+    // state->stashKey for a repair.
+    if (hookHostValid) {
+        if (readBack) {
+            hookHost.stash_drop(hookHost.agent_context, state->claimKey.constData());
+        } else {
+            const QString kept = QStringLiteral("the widget's vertex buffer could not be read back, so its "
+                                                "original vertices were not written back and the "
+                                                "claim on the buffer is kept; the originals are in "
+                                                "the stash under ")
+                + QString::fromUtf8(state->stashKey);
+            hookHost.log(hookHost.agent_context, RUNTIME_AGENT_LOG_WARNING, kept.toUtf8().constData());
+        }
     }
 
     destroyPanel();

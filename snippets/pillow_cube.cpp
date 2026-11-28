@@ -212,6 +212,9 @@ struct PillowState {
 
 PillowState* pillow = nullptr;
 QMetaObject::Connection drawConnection;
+// What the last release did with the widget's vertices, for the reply to
+// a restore request.
+QString lastRemovalNote;
 QAction* toggleAction = nullptr;
 
 // The shape survives an off/on cycle, so switching the effect back on from
@@ -567,12 +570,27 @@ void removePillow(CubeWidget* cube, const RuntimeAgentHost* host)
     }
     cube->m_vertexBuffer.release();
 
-    // The claim is dropped when the restore wrote the originals back and when
-    // the buffer could not be read back. When the buffer was read and holds
-    // other values than this module's zeros, another module has changed the
-    // region, and the claim is kept.
-    if (stillOurs || !readBack) {
+    // Whether the claim is dropped depends on the read-back. When the buffer
+    // held this module's zeros, the originals are now written back, and when it
+    // held other values, something else has changed the region since. Either
+    // way the displacement made by this module is over, and the claim is
+    // dropped. When the buffer could not be read back, the module cannot tell
+    // whether the region still holds its zeros, so it keeps the claim, as
+    // cube_mesh.h describes; the originals stay in the stash under
+    // pillow->stashKey for a repair.
+    if (readBack) {
         host->stash_drop(host->agent_context, pillow->claimKey.constData());
+        lastRemovalNote = stillOurs
+            ? QStringLiteral("the widget's original 36 vertices are back")
+            : QStringLiteral("the widget's vertices were left alone: they no longer hold the "
+                             "zeros written by this module, so something else has changed them");
+    } else {
+        lastRemovalNote = QStringLiteral("the widget's vertex buffer could not be read back, so its "
+                                         "original vertices were not written back and the "
+                                         "claim on the buffer is kept; the originals are in "
+                                         "the stash under ")
+            + QString::fromUtf8(pillow->stashKey);
+        host->log(host->agent_context, RUNTIME_AGENT_LOG_WARNING, lastRemovalNote.toUtf8().constData());
     }
 
     pillow->vertexArray.destroy();
@@ -732,7 +750,7 @@ void run(const RuntimeAgentHost* host)
         setPillowEnabled(cube, false, host, error);
         complete(QJsonObject{
             {QStringLiteral("restored"), true},
-            {QStringLiteral("note"), QStringLiteral("the widget's original 36 vertices are back")},
+            {QStringLiteral("note"), lastRemovalNote},
         });
         return;
     }
