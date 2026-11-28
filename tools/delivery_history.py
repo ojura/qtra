@@ -107,7 +107,10 @@ def unit_file(folder: Path, unit: str, suffix: str) -> Path:
     source = Path(unit)
     if source.is_absolute() or ".." in source.parts or not source.name:
         raise ValueError(f"expected a source path relative to the repository: {unit!r}")
-    return folder / (unit + suffix)
+    # The source path is a directory here. A shortened filename retained by
+    # another unit (for example x.cpp.tree.o from x.cpp.cc) then cannot be
+    # mistaken for this unit's output (x.cpp/x.tree.o).
+    return folder / source / source.with_suffix(suffix).name
 
 
 def retained_file(folder: Path, unit: str, suffix: str, units: Iterable[str]) -> Path:
@@ -116,11 +119,14 @@ def retained_file(folder: Path, unit: str, suffix: str, units: Iterable[str]) ->
     exact = unit_file(folder, unit, suffix)
     if exact.is_file():
         return exact
-    def shorter(u: str) -> tuple[Path, Path]:
-        return Path(u).with_suffix(suffix), Path(Path(u).stem + suffix)
+    def previous(u: str) -> tuple[Path, ...]:
+        names = (Path(u).with_suffix(suffix), Path(Path(u).stem + suffix))
+        # Whole-unit assembly used the full source filename, including its
+        # extension. Selected assembly and layout evidence used shorter names.
+        return (Path(u + suffix), *names) if suffix == ".s" else names
 
-    others = {name for u in units if u != unit for name in shorter(u)}
-    for name in shorter(unit):
+    others = {name for u in units if u != unit for name in previous(u)}
+    for name in previous(unit):
         if name not in others and (folder / name).is_file():
             return folder / name
     return exact

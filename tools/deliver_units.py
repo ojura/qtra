@@ -1076,7 +1076,8 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             place = workdir / "base" / commit[:12] / unit
             place.parent.mkdir(parents=True, exist_ok=True)
             place.write_bytes(source)
-            obj = unit_file(workdir / "base" / commit[:12], unit, ".o")
+            obj = unit_file(workdir / "base-objects" / commit[:12], unit, ".o")
+            obj.parent.mkdir(parents=True, exist_ok=True)
             compile_unit(entry, place, obj, ANALYSIS_OPTIONS, overlay, repository, unit=unit)
             file = pathlib.Path(unit).name
             for name, defined in defined_in(obj).items():

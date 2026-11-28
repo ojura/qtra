@@ -2179,12 +2179,15 @@ explains what blocks the delivery and how to proceed (`tools/deliver_units.py`):
    of a writable object whose initial contents changed: the host's copy may
    already hold a different value.
 8. Layouts: the planner reads DWARF for the base and tree versions of each
-   requested unit. It looks up types in the signatures of delivered functions
-   and host functions they call, and follows their member types. It compares
-   class sizes, recorded alignments, base and member offsets, bit-field widths
-   and positions, and enum values. A constant member offset can be encoded as
-   a number or a DWARF expression. A layout missing from either build does
-   not establish a match.
+   requested unit. It identifies classes and enums in the signatures of the
+   delivered functions and the host functions they call. When a declaration
+   is missing, the planner can also use an unambiguous type in the demangled
+   symbol. It follows member and template argument types and compares sizes,
+   recorded alignments, base and member offsets, bit-field widths and
+   positions, and enum values. A constant member offset can be encoded as a
+   number or a DWARF expression. Public definitions must agree across units
+   within each build. Missing, conflicting or incomplete evidence for a
+   required layout causes a refusal.
 
    A type in an unnamed namespace belongs to its translation unit. A local
    declaration belongs to its lexical scope. To admit a change to a private

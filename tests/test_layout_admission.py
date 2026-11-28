@@ -68,9 +68,21 @@ class LayoutAdmission(unittest.TestCase):
                 self.assertFalse(retained(folder, unit, ".tree.o", units).exists())
             for unit in units:
                 output = delivery.unit_file(folder, unit, ".tree.o")
-                output.parent.mkdir(exist_ok=True)
+                output.parent.mkdir(parents=True, exist_ok=True)
                 output.touch()
                 self.assertEqual(retained(folder, unit, ".tree.o", units), output)
+
+    def test_a_historical_name_with_two_suffixes_does_not_replace_another_units_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            units = ["model.cpp", "model.cpp.cc"]
+            wanted = folder / "model.tree.o"
+            other = folder / "model.cpp.tree.o"
+            wanted.touch()
+            other.touch()
+            retained = delivery.delivery_history.retained_file
+            self.assertEqual(retained(folder, units[0], ".tree.o", units), wanted)
+            self.assertEqual(retained(folder, units[1], ".tree.o", units), other)
 
     def test_an_unrelated_unit_cannot_supply_the_changed_private_types_layout(self):
         host = self.host_fixture()
@@ -160,6 +172,26 @@ extern "C" int value() {
         incomplete = delivery.Layout("Leaf", 4, member.members, dependencies=set(), incomplete=("unknown field offset",))
         with self.assertRaisesRegex(delivery.LayoutEvidenceMissing, "unknown field offset"):
             delivery.layout_difference("Outer", complete, {"Outer": outer, "Leaf": incomplete})
+
+    def test_a_plan_refuses_an_uncompared_parameter_or_nested_layout(self):
+        host = self.host_fixture()
+        source = host.repo / host.UNIT
+        text = 'struct Leaf { int x; }; struct Holder { Leaf a; }; extern "C" int value(Holder& h) { return h.a.x; }'
+        source.write_text(text)
+        binary, _, hello = host.build_host("host", {host.UNIT: "value"})
+        host.start(binary, hello)
+        source.write_text(text.replace("return h.a.x", "return 1 + h.a.x"))
+        read = delivery.layouts_in
+        for missing in ("Leaf", "Holder"):
+            def omit(path, *, signatures):
+                layouts = read(path, signatures=signatures)
+                if path.name.endswith(".tree.o"):
+                    del layouts[missing]
+                return layouts
+
+            with self.subTest(missing=missing), patch.object(delivery, "layouts_in", omit):
+                with self.assertRaisesRegex(delivery.PatchRefused, f"the tree does not describe the layout of {missing}"):
+                    host.plan(name=missing)
 
     def test_public_definitions_must_agree_including_the_linkage_of_members(self):
         name = "(anonymous namespace)::Hidden"
