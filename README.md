@@ -70,7 +70,7 @@ The three commands did the following:
   coverage manifest, the thread that handles the request is the only thread
   that reaches the target, and that thread was busy writing the entry, so the
   target was not running. The status also reported `threadsAtInstall`, the
-  number of threads that the claim had to account for.
+  number of threads covered by the claim.
 - `patch.rollback` pointed the entry back at the original. `entryState` is now
   `original` and not `pristine`, because the gateway installed by the first
   command stays for the life of the process.
@@ -1930,38 +1930,35 @@ overwrite *unless it can be reconstructed from the binary or the source*.
 
 ## Replacing a function
 
-The application makes an ordinary direct call to `cube_step_builtin` once per
-animation tick. It holds no pointer for the agent to swap and knows nothing
-about being patched. Everything below is done to it, not with its help.
+The application calls `cube_step_builtin` directly once per animation tick.
+It does not hold a function pointer for the agent to swap, and its code does
+not support patching in any way. Everything below is done to the application
+without its help.
 
-What happens, in order:
+The steps, in order:
 
 ```text
-read what the build recorded
+read the build's record
         |
-check the replacement's effect, and that the evidence names this binary
+check the replacement's effect, and that the evidence identifies this binary
         |
-resolve the prepared site, and that the replacement can be reached from it
+resolve the prepared site, and check that the replacement can be reached from it
         |
 first time only: admit a write into live text, and install the gateway
         |
 select the replacement with one store into the slot
         |
-release it, and the slot names the newest live predecessor, or the original
+release it, and the slot then holds the newest live predecessor, or the original
 ```
 
-Only the fourth step changes instruction bytes, and only it needs execution
-stopped. Selecting and releasing afterwards each change one aligned pointer.
-
-A write that copies the whole gateway and then cannot make the mapping
-executable again leaves an entry that works, because the copy does not
-half-fail. `mappingLeftWritable` reports the page, which is a permission to put
-back and needs neither a code write nor anything stopped.
+Only the fourth step changes instruction bytes, and only that step needs
+execution to be stopped. Selecting and releasing afterwards each change one
+aligned pointer.
 
 ### The gateway
 
-The build reserves 20 bytes at the function's entry. The first time something
-asks to replace the function, the agent writes this into that space:
+The build reserves 20 bytes at the function's entry. The first time a client
+asks to replace the function, the agent writes this code into that space:
 
 ```text
 movabs r11, <slot address>     10 bytes
@@ -1969,41 +1966,43 @@ jmp    qword ptr [r11]           3 bytes
 endbr64                          4 bytes
 ```
 
-The `endbr64` is the continuation. The slot points at it to begin with, so a
-call goes through the gateway, lands there, runs the remaining NOPs and falls
-into the function's own instructions. Nothing has changed about what the
-program does.
+The `endbr64` is the continuation. The slot initially points at it, so a call
+goes through the gateway, jumps to the `endbr64`, runs the remaining NOPs and
+continues into the function's own instructions. The program's behavior is
+unchanged.
 
 Choosing a replacement is a store into the slot. On x86-64 an aligned pointer
 store is atomic, so a thread reading the slot gets the old address or the new
-one and never half of either. Going back to the original is the same store with
+one and never half of either. Returning to the original is the same store with
 the continuation's address.
 
-This is the point of the arrangement. Writing the gateway into a live function
-is the dangerous part, and it happens once. Every choice after that
-costs nothing and needs no coordination.
+This is the purpose of the arrangement: writing the gateway into a live
+function is the dangerous part, and it happens once. Every later choice is a
+single store and needs no coordination with other threads.
 
-Under `-fcf-protection=full` GCC puts an `ENDBR64` at the function's entry.
-That is left alone and the gateway goes after it, at `entry + 4`. The jump is
-indirect, so a replacement has to start with `ENDBR64` too, and one that does
-not is refused.
+Under `-fcf-protection=full`, GCC puts an `ENDBR64` at the function's entry.
+The agent keeps that instruction and writes the gateway after it, at
+`entry + 4`. The jump is indirect, so a replacement must also start with
+`ENDBR64`, and the agent refuses one that does not.
 
-The gateway is never removed. A thread can be between the slot load and the
-jump at any instant, so there is no moment when taking it out is safe. The
-function can always be made to behave as it did, by pointing the slot back at
-the continuation, and `entryState` reports which of those is true:
+The host does not remove the gateway of a prepared entry, because a thread can
+be between the slot load and the jump at any instant
+(`PatchManager::removeGateway` in `src/agent/patch_manager.h` removes only a
+relocated gateway). Pointing the slot back at the continuation restores the
+function's original behavior at any time, and `entryState` reports the entry's
+state:
 
 | entryState | meaning |
 |---|---|
-| `pristine` | the entry holds its reserved NOPs, nothing installed |
-| `original` | the gateway is in and the slot names the continuation |
-| `replacement` | the gateway is in and the slot names somebody's replacement |
+| `pristine` | the entry holds its reserved NOPs, and the gateway is not installed |
+| `original` | the gateway is installed and the slot holds the continuation's address |
+| `replacement` | the gateway is installed and the slot holds the address of a replacement |
 
-A write that copies the whole gateway and cannot make the mapping executable
-again leaves an entry that works: the copy does not half-fail, so the gateway is
-complete and the slot names its continuation. `mappingLeftWritable` says the
-page is still writable, which is a permission to put back and needs neither a
-code write nor anything stopped.
+When a write copies the whole gateway but cannot remove the write permission
+from the page again, the entry still works: the copy does not fail halfway, so
+the gateway is complete and the slot holds its continuation's address.
+`mappingLeftWritable` reports that the page is still writable. Restoring that
+permission does not need a code write or stopped threads.
 
 ```bash
 python3 tools/agentctl.py patch build/release/cube_patch_wobble.so
@@ -2011,85 +2010,91 @@ python3 tools/agentctl.py call patch.status
 python3 tools/agentctl.py call patch.rollback
 ```
 
-Rolling back stores the original's address into the gateway's slot. It does not
-put the entry's own bytes back: the gateway stays for the life of the process,
-and `entryState` goes to `original` and not to `pristine`. Restoring the entry
-happens only when an install changed bytes and could not finish.
+Rolling back stores the original's address into the gateway's slot. It does
+not restore the entry's own bytes: the gateway stays for the life of the
+process, and `entryState` changes to `original` and not to `pristine`. The
+entry's bytes are restored only when an install changed bytes and could not
+finish.
 
 ### Preparing the target
 
-Three things have to be true of a function before its entry can be rewritten,
-and none of them belongs in its source:
+A function needs three compile flags before its entry can be rewritten, and
+all three are set in the build, not in the source:
 
 ```cmake
 -fpatchable-function-entry=20,0   reserve the space
--fno-lto                          keep callers from seeing the body
--fno-ipa-icf                      keep it from being folded with another
+-fno-lto                          keep the body out of link-time optimization
+-fno-ipa-icf                      keep it from being merged with an identical function
 ```
 
-`src/cube_step.cpp` carries no attributes. The second flag is what makes the
-first safe: with the body opaque, a caller in another translation unit sees
-only the declaration, so it cannot have inlined a copy and cannot have assumed
-anything about which registers the body leaves alone. A replacement is free to
-use them.
+`src/cube_step.cpp` does not contain any attributes for this. The second flag
+makes the first safe: because the body is opaque, a caller in another
+translation unit has only the declaration, so it cannot have inlined a copy or
+assumed which registers the body preserves. A replacement may therefore use
+those registers.
 
-This is weaker than GCC's `noipa` attribute, which is per function and covers
-passes that do not exist yet. It works here because `cube_step.cpp` has no
-callers of its own, so the object boundary is the whole story. A function
-sharing a file with its callers needs a compiler plugin or a much broader
-build profile.
+This is weaker than GCC's `noipa` attribute: that attribute applies per
+function and also covers optimization passes added in later GCC versions. The
+flags suffice here because `cube_step.cpp` does not contain any callers of the
+function, so the object boundary separates the function from all its callers.
+A function in the same file as its callers needs a compiler plugin or a much
+broader set of build flags.
 
-### Knowing whether it worked
+### Knowing whether a replacement reaches every call
 
-Rewriting an entry reaches the calls that arrive there. If the compiler inlined
-the function somewhere, made a specialised copy, or folded it together with an
-identical function, those keep running the original code and the entry never
-sees them. None of that survives into an optimised binary.
+Rewriting an entry affects only the calls that arrive at the entry. If the
+compiler inlined the function somewhere, made a specialised copy, or merged it
+with an identical function, those copies keep running the original code,
+because calls to them do not pass through the entry. An optimised binary does
+not keep enough information to find all of these copies afterwards.
 
-So the build works it out and writes it down. `PATCH_READY` keeps split DWARF
-and GCC's clone dumps, and `tools/analyze_coverage.py --all` combines them with
-the final ELF symbols into one report per function in its dynamic symbol table
-or with a prepared area, in a manifest keyed by the binary's build id. A
-function with local binding, which the host takes from its `.symtab`, is not in
-the manifest, so its coverage is not recorded and binding it needs
-`RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE`. Each build writes its own file, so a rebuild leaves the
-manifest of a host that is still running in place:
+The build therefore determines the coverage and records it. `PATCH_READY`
+keeps split DWARF and GCC's clone dumps, and `tools/analyze_coverage.py --all`
+combines them with the final ELF symbols into one report for each function
+that is in the dynamic symbol table or has a prepared area, in a manifest
+keyed by the binary's build id. A function with local binding, found by the
+host in its `.symtab`, is not in the manifest, so its coverage is not
+recorded, and binding it needs `RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE`. Each
+build writes its own file, so a rebuild keeps the manifest of a host that is
+still running:
 
 ```bash
 python3 -m json.tool build/release/patch-coverage/$(cat build/release/patch-coverage/last-build-id).json
 ```
 
-`PATCH_READY` is on for the three GUI presets, so an ordinary build carries
-this evidence and replacing the function is admitted. Turning it off produces a
-build where the question was never asked, and both the socket and a module's
-`patch_bind` refuse.
+`PATCH_READY` is on in all three presets, so an ordinary build records this
+evidence, and replacing the function is admitted. Turning it off produces a
+build that did not record coverage, and both the socket and a module's
+`patch_bind` refuse a replacement in it.
 
-Activation reads it, checks it describes this build and this function, and
-refuses unless it says coverage is complete. A missing manifest is also a
-refusal: a build that recorded nothing was never asked the question.
+Activation reads the manifest, checks that it describes this build and this
+function, and refuses unless the manifest reports complete coverage. A missing
+manifest also leads to a refusal, because a build without a manifest did not
+record coverage.
 
 ```text
 no coverage manifest at .../build/release/patch-coverage/<build id>.json, so
 nothing recorded whether replacing this function reaches every call
 ```
 
-`acceptIncompleteCoverage` proceeds anyway, and says what that means. It also
-covers a target the manifest says nothing about, whose coverage is unknown.
+`acceptIncompleteCoverage` proceeds anyway and reports the consequences. It
+also applies to a target missing from the manifest: that target's coverage is
+unknown.
 
-Each kind of evidence is asked for separately, because targets differ. Split
-DWARF reports `not required` here: the body was opaque to callers in other
-units, so there was nothing for them to inline and no inline instance to look
-for. A function without that preparation needs the evidence and is refused
-without it.
+Each kind of evidence is checked separately, because targets differ. For this
+target, split DWARF reports `not required`: the body was opaque to callers in
+other units, so they could not inline it, and there is no inline instance to
+look for. A function without that preparation needs the DWARF evidence and is
+refused without it.
 
-### A printf in a function the compiler inlined
+### A printf in an inlined function
 
-A function the manifest marks as inlined is changed as a set: the change goes
-into its body, and every function holding a copy of it is compiled again from
-the host's own translation unit, with the build's own options, and bound
-together with it. `PATCH_READY` builds also keep the whole inline graph beside
-each manifest (`<build id>.inline-graph.json`), which the set is worked out
-from.
+A function marked as inlined in the manifest is changed as a set: the change
+goes into its body, and every function that holds a copy of it is compiled
+again from the host's own translation unit, with the build's own options, and
+bound together with it. `PATCH_READY` builds also keep the whole inline graph
+beside each manifest (`<build id>.inline-graph.json`), and the set is computed
+from that graph.
 
 ```bash
 python3 tools/agentctl.py patch --inline <symbol> --dry-run
@@ -2098,22 +2103,23 @@ python3 tools/agentctl.py run --id <module> --request '{"action": "status"}'
 python3 tools/agentctl.py run --id <module> --request '{"action": "unbind"}'
 ```
 
-`--counter` and `--timer` are the other two changes. Each printed line names
-the function whose copy ran. The rebuilt code works on the host's own globals,
-statics and vtables, at the host's addresses, so the module is built for one
-process and refuses to bind in another. A local function holding a copy is
-rebuilt inside its callers rather than redirected, because its callers may
-keep values in registers they know it leaves alone. `patch.check` says, before
-anything is built, which entries the core would refuse and why. The details
-and the refusals are in `tools/inline_set.py` and `tools/inline_patch.py`.
+`--counter` and `--timer` are the other two changes. Each printed line
+contains the name of the function whose copy ran. The rebuilt code works on the
+host's own globals, statics and vtables, at the host's addresses, so the module
+is built for one process and refuses to bind in another. A local function that
+holds a copy is rebuilt inside its callers instead of being redirected,
+because its callers may keep values in registers on the assumption that the
+function does not change them. `patch.check` reports, before anything is
+built, each entry that would be refused by the core, with the reason. The details and
+the refusals are described in `tools/inline_set.py` and
+`tools/inline_patch.py`.
 
 ### Bringing the host's own code to the tree's version
 
-A host keeps running while its code changes, so a change to its own code
-(src/agent, the application's units) reaches it as a delivery: the changed
-functions compiled
-from the tree, against the unit as the host was built, and bound over the
-host's functions as one set by a module.
+A host keeps running while its code changes, so a change to the host's own
+code (src/agent, the application's units) is applied as a delivery: the changed
+functions are compiled from the tree, against each unit as the host was built,
+and a module binds them over the host's functions as one set.
 
 ```bash
 python3 tools/agentctl.py patch --deliver src/agent/trap_gateway.cpp --deliver src/agent/patch_service.cpp \
@@ -2124,114 +2130,129 @@ python3 tools/agentctl.py run --id <module> --request '{"action": "status"}'
 python3 tools/agentctl.py run --id <module> --request '{"action": "bind"}'
 ```
 
-`--dry-run` prints the plan and builds nothing; `--build-only` builds the
-module and does not load it, so a procedure loads and binds it in separate
-steps; without either, agentctl loads and binds it at once. An empty delivery
-without an explicit bind hook or precondition returns the plan without building
-or loading a module. The planner works through these steps and explains what
-blocks delivery and how to proceed when a check fails (`tools/deliver_units.py`):
+`--dry-run` prints the plan without building anything; `--build-only` builds
+the module and does not load it, so that a procedure can load and bind it in
+separate steps; without either option, agentctl loads and binds the module
+immediately. An empty delivery without an explicit bind hook or precondition
+returns the plan without building or loading a module. The planner goes
+through these steps, and when a check fails, it explains what blocks the
+delivery and how to proceed (`tools/deliver_units.py`):
 
-1. The base: the revision and exact unit blobs in the running executable's
-   interface record, read through `/proc/<pid>/exe`. If a recorded blob is
-   unavailable, the plan refuses. For a host built before the record held
-   the revision, the planner searches commits whose header blobs match.
+1. The base: the revision and the exact unit blobs recorded in the running
+   executable's interface record, read through `/proc/<pid>/exe`. If a
+   recorded blob is unavailable, the planner refuses. For a host built before
+   the record included the revision, the planner searches for commits whose
+   header blobs match.
 2. The proof: the base's units, compiled with the build's own options against
    the host's headers, are compared with the running executable's code.
 3. The set: the planner preprocesses with the build's own options, then
-   compares code compiled without optimization. The set includes changed
-   functions and functions that hold inlined copies of them. `--function
-   SYMBOL` or `--function @UNIT` selects which affected functions to deliver.
-   If optimized code for a selected function differs and the source
-   comparison and inline graph do not explain why, the plan refuses.
-   Unselected functions with such differences appear in
-   `optimizedOnlyDifferences`; a delivery that calls one also refuses.
+   compares code compiled without optimization. The set includes the changed
+   functions and the functions that hold inlined copies of them.
+   `--function SYMBOL` or `--function @UNIT` selects the affected functions to
+   deliver. If the optimized code of a selected function differs, and the
+   source comparison and the inline graph do not explain the difference, the
+   planner refuses. Unselected functions with such differences appear in
+   `optimizedOnlyDifferences`, and a delivery that calls one of them is also
+   refused.
 4. The entries: the planner's answer (`patch.check`) for every function bound
-   at its entry. An entry the planner refuses is rebuilt when every caller is
-   in the set, or reached through the data words that hold its address (the
-   address-word route, `&name@0x<offset>` through `patch_bind_slot`), which a
-   function the host copies from its own table into each invocation's struct
-   is reached by.
-5. Functions only the base has: unreachable once the set is bound, left at
-   the host's version when not chosen, or bound to an adapter, a function of
-   the base's signature in the delivery's inputs (`--adapter BASE=FUNCTION
-   --adapter-source FILE`) that calls the tree's code; otherwise refused.
-6. What the rebuilt code refers to: the host's objects and unchanged
-   functions at the host's addresses, and code only the tree has in the new
-   module. The planner reuses an earlier bound delivery's code and objects
-   when the units' preprocessed input, layout options and generated assembly
-   match, and the deliveries it depended on also match. If the planner does
-   not verify an earlier delivery, a plan that selects its units or needs its
-   code or objects refuses and leaves its bindings and state in place.
-7. Objects: one the tree no longer has may be read only by functions in the
-   set or left unreachable. For a file-backed object, bind verifies the
-   running executable's backing file and checks that its bytes match the
-   bytes from planning and those in memory. For a zero-filled object, bind
-   checks that its live bytes are zero. An unavailable image or a mismatch
-   refuses before bindings are written. An object whose initial content the tree
-   changed is taken as the module's own when it is read-only, and refuses
-   when it is writable.
+   at its entry. An entry refused by the planner is either rebuilt, when every
+   caller is in the set, or reached through the data words that hold its
+   address (the address-word route, `&name@0x<offset>` through
+   `patch_bind_slot`). The address-word route is used, for example, for a
+   function whose address is copied by the host from its own table into each
+   invocation's struct.
+5. Functions that exist only in the base: each must be unreachable once the
+   set is bound, or left at the host's version when it is not selected, or
+   bound to an adapter, that is, a function with the base's signature in the
+   delivery's inputs (`--adapter BASE=FUNCTION --adapter-source FILE`) that
+   calls the tree's code; otherwise the planner refuses.
+6. References from the rebuilt code: the rebuilt code refers to the host's
+   objects and unchanged functions at the host's addresses, and to code that
+   exists only in the tree; that code is in the new module. The planner reuses the
+   code and objects of an earlier bound delivery when the units' preprocessed
+   input, layout options and generated assembly match, and the earlier
+   delivery's own dependencies also match. If the planner does not verify an
+   earlier delivery, it refuses a plan that selects that delivery's units or
+   needs its code or objects, and it leaves that delivery's bindings and state
+   in place.
+7. Objects: an object that no longer exists in the tree may be read only by
+   functions in the set, or it must be left unreachable. For a file-backed
+   object, bind verifies the running executable's backing file and checks that
+   its bytes match the bytes from planning and those in memory. For a
+   zero-filled object, bind checks that its live bytes are zero. An
+   unavailable image or a mismatch leads to a refusal before any binding is
+   written. An object whose initial content was changed in the tree becomes
+   the module's own object when it is read-only, and the planner refuses when
+   it is writable.
 8. Layouts: every class whose objects pass between the delivered code and the
-   host's is compared between base and tree from debug information, enums by
-   value. A layout change in an unnamed namespace is admitted only when the
-   planner can account for the objects of that type. It checks static and
-   local values, including containers, and refuses when reachable code has
-   an object of that type or when missing types or opaque pointers leave the
-   check unresolved.
+   host's code is compared between base and tree from debug information, and
+   enums are compared by value. A layout change in an unnamed namespace is
+   admitted only when the planner can account for the objects of that type.
+   It checks static and local values, including containers, and refuses when
+   reachable code has an object of that type or when missing types or opaque
+   pointers leave the check unresolved.
 9. Admission: the module's interface record covers the delivered units, and
    the load accepts exactly the headers that differ from the host's record.
 10. The build: the module is linked for an address near the host, and every
-    symbol it leaves to the dynamic loader is defined by the host or its
-    libraries.
+    undefined symbol of the module, resolved by the dynamic loader, is defined
+    by the host or its libraries.
 
-At bind the module checks again, before it writes, that it is loaded where it
-was linked, that every entry is at its address, the delivery's precondition
-(`--precondition`, a function of the inputs that answers why the host is not
-in the state the delivery starts from), and the retired objects; its status
-reports each of these first. It binds the set all or none, then the words,
-and unbinds the set when a word is refused. A function that ran only at the
-host's start and is not called again gains nothing from being rebound; its
-change takes effect through a run-once function at bind (`--at-bind`), which
-the delivery takes as an input like an adapter.
+At bind, before it writes, the module checks again that it is loaded at its
+link address, that every entry is at its address, the delivery's precondition
+(`--precondition`, a function among the inputs that reports why the host is
+not in the delivery's starting state), and the retired objects; its status
+reports each of these checks first. It binds the whole set or none of it, then
+the address words, and it unbinds the set when a word is refused. Rebinding a
+function that ran only at the host's start and is not called again has no
+effect; the change to such a function takes effect through a run-once
+function at bind (`--at-bind`), and the delivery takes that function as an
+input, like an adapter.
 
-A delivery can be unbound (`{"action": "unbind"}`, or the module's release)
-until one of its own objects that a function with a copy in the host uses
-differs from what it held at load: the host's code would then run again
-without the state that object holds, so from then on the module refuses, and
-the delivery stays for the life of the process. A restart of the host starts
-the executable as it was built and loses every delivery; the next host gets
-the change from its build.
+A delivery can be unbound (`{"action": "unbind"}`, or the module's release) as
+long as each of its own objects that is used by a function with a copy in the
+host still holds its content from load time. Once such an object differs, the
+host's code would run again without the state in that object, so from then on
+the module refuses to unbind, and the delivery stays for the life of the
+process. A restart of the host starts the executable as it was built and loses
+every delivery; the next host has the change when its executable is built from
+the changed tree.
 
 ### Writing safely
 
 For the step function, the build declares that its only caller runs on the
-thread that answers requests, and every path that reaches the write refuses if
-it is somewhere else. So the bytes change between two ticks of a single-threaded
-event loop with the function not on the stack (`same-thread-request-boundary`).
+thread that answers requests, and every code path that leads to the write
+refuses when it runs on another thread. The bytes therefore change between two
+ticks of a single-threaded event loop, while the function is not on the stack
+(`same-thread-request-boundary`).
 
 Any other function is written by spin-and-drain (`src/agent/spin_drain.h`): a
 two-byte jump to itself is stored over the first instruction, so threads
-arriving at the entry wait there; every other thread is then shown, from what
-the kernel reports in /proc, to be outside the bytes being written; the rest is
-written and the first two bytes last. It sends no signal, so it works in a host
-whose Mesa threads block every signal, and it needs no claim about callers. It
-refuses a function whose first instruction is one byte long, because a thread
-that has just executed it stands inside the spin.
+arriving at the entry wait there; then, from the kernel's reports in /proc,
+the agent confirms that every other thread is outside the bytes being written;
+finally the rest is written, and the first two bytes last. It does not send
+signals, so it works in a host whose Mesa threads block every signal, and it
+does not need a claim about callers. It refuses a function whose first
+instruction is one byte long, because a thread that has just executed that
+instruction would be inside the two bytes of the spin.
 
-`quiescedBy` names the policy that made that claim, and `threadsAtInstall`
-records how many threads it had to answer for. Twenty threads and a
-same-thread claim is a different statement from one thread and no claim, and
-the two used to read the same.
+`quiescedBy` contains the name of the quiescence policy that made the claim,
+and `threadsAtInstall` records the number of threads covered by the claim.
+Twenty threads with a same-thread claim is a different statement from one
+thread without a claim, and the two fields together tell them apart.
 
-Three policies exist. One asserts the caller controls the phase before any
-thread could reach the target. One checks that by counting threads. One refuses,
-which is the answer when threads exist that nothing can account for, because
-changing several bytes of code another thread may be executing is worse than
-declining to.
+The quiescence policies are `same-thread-request-boundary` and
+`spin-and-drain`, described above; `stop-the-world`
+(`src/agent/stop_the_world.h`); and three general policies in
+`src/agent/quiescence_providers.h`. Of those three, `already-quiescent`
+asserts that the caller controls the phase before any thread could reach the
+target, `single-thread` checks that claim by counting threads, and `refusing`
+refuses when some threads cannot be accounted for, because a thread that
+executes code while several of its bytes change can crash.
 
 ### What a snippet does
 
-A snippet asks the host, through `patch_bind`, for any host function; the step
-function is one of them:
+A snippet can ask the host, through `patch_bind`, to replace any host
+function; the step function is one example:
 
 ```cpp
 RuntimeAgentPatchBinding bound{};
@@ -2242,37 +2263,40 @@ host->patch_bind(host->agent_context,
                  &bound);
 ```
 
-The flags are zero here, so the host answers to whatever its build recorded
-about this target and refuses where that build recorded nothing.
-`RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE` proceeds where the build could not show
-the replacement reaches every call, and reaches that question and no other:
-whether the entry may be written at all is decided by what the build recorded
-about which threads reach the target.
+The flags are zero here, so the host follows the coverage recorded by its
+build for this target, and refuses when the build did not record any.
+`RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE` proceeds when the build could not show
+that the replacement reaches every call, and it affects only that question:
+whether the entry may be written at all depends on the build's record of the
+threads that reach the target.
 
-It gets back an id, the address of the original, and whatever its binding
-displaced, so a replacement can call either. `patch_unbind` releases it.
+The snippet receives a binding id, the address of the original, and the
+address displaced by its binding, so a replacement can call either.
+`patch_unbind` releases the binding.
 
-Bindings stack, and releasing one out of order is safe. Releasing a binding
-that is not the selected one leaves the selection alone; releasing the selected
-one falls back to the newest still live. A module that let go could otherwise
-overwrite a replacement chosen after it. Ownership comes from the calling
-module, so nothing can release somebody else's binding.
+Bindings form a stack, and releasing one out of order is safe. Releasing a
+binding that is not selected leaves the selection unchanged; releasing the
+selected one selects the newest binding still live. Otherwise, a module that
+released its binding could overwrite a replacement chosen after it. Ownership
+comes from the calling module, so `patch_unbind` releases only the calling
+module's own bindings; the protocol's `patch.release` releases a binding
+whoever owns it.
 
-Call both from the executor the target runs on. They reach the object that owns
-the target, and a call from another thread is refused, because doing that work
-on the wrong thread fails as a race inside the process and not as an error
-anyone can see.
+Call both on the executor that runs the target. Both calls work on the object
+that owns the target, and a call from another thread is refused, because that
+work on the wrong thread would fail as a race inside the process, without a
+visible error.
 
 `agent_snippet_audio_pulse` does exactly this: it binds a step function that
-drives the cube's angle, tint and scale from the audio, and unbinds when it is
-switched off.
+sets the cube's angle, tint and scale from the audio, and unbinds it when the
+snippet is switched off.
 
-### What this does not do
+### Calls already in progress
 
-A selection store affects the next call that loads the slot. A call already
-running continues in the code it entered. Nothing drains calls in flight, so a
-module has to keep whatever its replacement uses alive until its own thread is
-idle.
+A store into the slot affects the next call that loads the slot. A call
+already in progress continues in its current code. The agent does not drain
+the calls in progress, so a module must keep the code and data used by its
+replacement alive until its own thread is idle.
 
 ## Unsafe memory and symbols
 
