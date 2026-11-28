@@ -1,9 +1,11 @@
 """Every read of a network reply in the stage and its desk goes through
-replyBody (or readBounded, which uses it), and every reply an owner lets go
-goes through dropReply (booth/stage/stage.cpp). A reply that was aborted is
-closed, and reading it is a fault Qt reports on the host's output
-("QIODevice::read: device not open"); a handler that ran for a reply its owner
-let go read one. This test reads the source and needs no host."""
+replyBody, directly or through readBounded, and every reply released by its
+owner goes through dropReply (booth/stage/stage.cpp). An aborted reply is
+closed, and reading it is a fault reported by Qt on the host's output
+("QIODevice::read: device not open"). A handler that runs for a reply released
+by its owner reads such a closed reply, so dropReply cuts the reply's handlers
+before it aborts the reply. This test reads the source and does not need a
+host."""
 import re
 import unittest
 from pathlib import Path
@@ -31,8 +33,9 @@ class ReplyReadsTest(unittest.TestCase):
         reads = [line(m.start()) for m in re.finditer(r"->readAll\(\)|reply->read\(|->read\(", source)
                  if not body[0] <= m.start() < body[1]]
         self.assertEqual(reads, [], "a reply is read outside replyBody")
-        # An abort outside dropReply is a reply's own handler stopping an
-        # overflowing body; its finished handler then runs and reads nothing.
+        # An abort outside dropReply is a reply's own handler that stops an
+        # oversized body. The reply's finished handler then runs, and replyBody
+        # returns an empty body for the closed reply.
         aborts = []
         for m in re.finditer(r"->abort\(\)", source):
             if drop[0] <= m.start() < drop[1]:

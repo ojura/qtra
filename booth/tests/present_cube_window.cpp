@@ -1,5 +1,5 @@
-// Present one redirected X11 window on a private display. Read every image
-// this process puts on the display, including consecutive identical images.
+// Present one redirected X11 window on a private display, and read every image
+// put on the display by this process, including consecutive identical images.
 // The window can resize while the booth replaces its widgets.
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>

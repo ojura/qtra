@@ -1,15 +1,16 @@
 """The booth's wait texts have one table (WaitWords in booth/stage/stage.cpp),
-and every wait text the stage's source writes is one of them, written there
-only. A wait text is shown only through a wait (ShownWait or the lyrics
-card's scene::Fade::Wait), which booth/tests/test_stage.py checks at run
-time. This test reads the source and needs no host."""
+and every wait text in the stage's source is an entry of that table and is
+written only there. A wait text is shown only through a wait (ShownWait or the
+lyrics card's scene::Fade::Wait), and booth/tests/test_stage.py checks that at
+run time. This test reads the source and does not need a host."""
 import re
 import unittest
 from pathlib import Path
 
 STAGE = Path(__file__).resolve().parents[1] / "stage" / "stage.cpp"
 LITERAL = re.compile(r'QStringLiteral\("((?:[^"\\]|\\.)*)"\)')
-# The verbs a wait text begins with: what is being done while the screen waits.
+# A wait text begins with one of these verbs, and the verb says what is being
+# done while the screen waits.
 WAIT_VERBS = ("Čekam", "Čekamo", "Učitavam", "Provjeravam", "Šaljem", "Tražim", "Vraćam")
 
 

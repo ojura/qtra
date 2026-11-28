@@ -1,4 +1,5 @@
-"""What the booth displays while agentctl replaces the audio and stage modules."""
+"""Tests of the booth's display while agentctl replaces the audio and stage
+modules."""
 from pathlib import Path
 import json
 import shutil
@@ -81,8 +82,10 @@ class VisualReload(unittest.TestCase):
         self.assertEqual(owners(), old)
         booth.run_stage(composerDraft={"text": "Edited while prepared", "cursor": 8, "anchor": 2})
         draft = booth.editor_draft()
-        # Select already-loaded IDs, then select the originals again, without
-        # reloading either file. A stale set must leave both current owners alone.
+        # Switch to the already-loaded generations and then back to the
+        # originals, without reloading either file. Applying the same pairs a
+        # second time is a stale set, and it must leave both installed
+        # generations as they are.
         self.assertTrue(publish(pairs, True)["applied"])
         self.assertFalse(publish(pairs, True)["ready"])
         self.assertEqual(owners(), exact)
@@ -123,7 +126,9 @@ class VisualReload(unittest.TestCase):
         self.assertEqual(len(visible), 0, f"cube visible on {len(visible)} of {len(observed)} presentations; "
                          f"first (time ns, face pixels, longest face row): {visible[:1]}")
 
-        # A request changing installation state is not a drawing-only change.
+        # A reload with a request that changes the installation state is not a
+        # change of the drawing alone, so agentctl refuses it without
+        # --release-first.
         rc, refused, _ = reload_modules(client, files, replace=incoming, request={"events": False})
         self.assertEqual(rc, 1, refused)
         self.assertIn("--release-first", refused[0]["note"])
@@ -161,7 +166,8 @@ class VisualReload(unittest.TestCase):
         booth.run_stage(composerDraft={"text": "Keep this during up", "cursor": 4, "anchor": 1})
         draft = booth.editor_draft()
         for name, variant in variants.items():
-            # up loads fresh paths, not these build outputs.
+            # up loads the modules from fresh paths and not from these build
+            # outputs.
             shutil.copy2(test_stage.BUILD / variant, booth.folder / name)
         plan = up(plan_only=True)
         self.assertEqual([m["action"] for m in plan], ["would replace"] * 2)

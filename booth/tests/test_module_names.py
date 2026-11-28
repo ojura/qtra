@@ -1,9 +1,10 @@
-"""No module of booth/service has the name of a test module here.
+"""Every module of booth/service has a name that differs from the names of the
+test modules here.
 
 The stage tests put booth/service at the front of the import path
 (test_stage.py), so a module there with the name of a test module in this
-folder is imported in its place when discovery reaches it, and discovery
-then stops for the whole suite.
+folder is imported in place of the test module when discovery reaches it, and
+discovery then stops for the whole suite.
 """
 
 from __future__ import annotations

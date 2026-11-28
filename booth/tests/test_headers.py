@@ -1,12 +1,12 @@
-"""Each header the stage's modules share compiles on its own.
+"""Each header shared by the stage's modules compiles on its own.
 
 A header that uses a Qt type only because an earlier include brought it in
 compiles in one module and breaks in the next one that includes it first, or
-compiles with an incomplete type that GCC only warns about. This compiles every
-header of booth/stage and include/demo as the only include of a translation
-unit, with the flags the build gives the stage (from the build's compilation
-database, through the build oracle), and fails on any error and on any use of
-an incomplete type.
+compiles with an incomplete type that GCC only warns about. This test compiles
+every header of booth/stage and include/demo as the only include of a
+translation unit, with the flags given to the stage by the build (from the
+build's compilation database, through the build oracle), and fails on any
+error and on any use of an incomplete type.
 """
 from __future__ import annotations
 

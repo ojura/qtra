@@ -10,7 +10,8 @@ from test_party_reload import PartyReload
 
 
 def dance_origin(case, window):
-    """Translate the lens box from dance-widget coordinates to Xvfb screen coordinates."""
+    """Translate the lens box from the dance widget's coordinates to the Xvfb
+    screen's coordinates."""
     geometry = subprocess.check_output(["xdotool", "getwindowgeometry", "--shell", window],
                                        env=case.stage.environment, text=True)
     coords = dict(line.split("=", 1) for line in geometry.splitlines())
@@ -95,7 +96,7 @@ def capture(folder, acts):
         subprocess.run(["xdotool", "windowsize", "--sync", window, "100%", "100%"], env=env, check=True)
 
         def grab():
-            # QWidget.grab() repaints the widget. Read the frame the private X server presented.
+            # QWidget.grab() repaints the widget, so read the frame presented by the private X server.
             return ImageGrab.grab(xdisplay=env["DISPLAY"])
 
         if acts:
