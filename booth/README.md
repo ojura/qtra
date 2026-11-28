@@ -224,15 +224,25 @@ The stage needs the system's audio monitor and Qt's QtNetwork module.
 
 ## Working the desk
 
-`booth/dj.py` provides fresh status, full queue, guarded ordering, request
-and event-watching workflows. `djctl.py` remains the low-level API entry. Both
-read the local admin token and call the running service. The guest
-page receives the public state and chat only. `dj.llm` reports the live agent's
-explicitly renewed 30-120 second presence lease; `dj.watcher` reports event
-polling separately. Polling, ordinary admin actions and work records do not renew
-agent availability. The native and web badges expire the lease locally even
-when updates stop or the state file remains unchanged. A service restart clears
-the in-memory leases. See the [Virtual DJ presence commands](DJ.md#stay-present-and-respond-quickly).
+`booth/dj.py` runs the DJ's routine operations on the service
+(`booth/service/desk.py`). `status` reads a fresh state, and `queue` lists the
+complete queue. `front`, `order` and `apply` reorder the queue, and the service
+refuses the change when the queue, the current occurrence or the device has
+changed since the plan was made. `add` requests a track, and `watch` and
+`listen` follow the service's events. `booth/service/djctl.py` sends one
+request to one of the service's endpoints. Both tools read the local admin token and call the running service.
+The guest page receives only the public state and the chat.
+
+In the state, `dj.llm` reports the live agent's presence. The agent declares
+its presence explicitly with `dj.py presence`; each declaration is a lease of 30
+to 120 seconds, and the agent renews it before it expires. `dj.watcher`
+separately reports whether a listener has polled the events in the last 90
+seconds. Event polls, ordinary admin actions and work records do not renew the
+agent's lease. The badges on the stage and on the guest page let the lease
+expire by their own clocks, even when updates stop or the state file stays the
+same. The service keeps the leases in memory, so a restart clears them and a
+reload hands them over. See the
+[Virtual DJ presence commands](DJ.md#stay-present-and-respond-quickly).
 
 ```sh
 python3 booth/service/djctl.py events --after 0 --wait 25
@@ -245,13 +255,15 @@ python3 booth/service/djctl.py scene --json '{"mode":"auto","effect":3,"energy":
 python3 booth/service/djctl.py book --json '{"filename":"p0319-robot-drummer-photo.jpg","seconds":35}'
 ```
 
-After each event read, carry `lastId` into the next `--after`. Events include
-guest messages, requests, successful queue additions, mood votes and track
-changes. A reply can include `readThrough` with the guest chat message ID. Its
-`requestId` makes a repeated submission return the same message. `caption:true`
-also schedules the reply on the native screen.
+After each read of the events, pass its `lastId` as the next `--after`. The
+events include guest messages, requests, confirmed queue additions, mood votes
+and track changes. A reply, like any other admin request, can include
+`readThrough` with the ID of a guest's chat message; the service then marks the
+guests' messages up to that ID as read. The reply's `requestId` makes a
+repeated submission return the same message. `caption:true` also queues the
+reply as a caption on the stage.
 
-Record what is actually happening to a guest request:
+Record the state of the work on a guest's message:
 
 ```sh
 python3 booth/dj.py work active 93 --summary 'Checking the requested transition'
@@ -259,56 +271,73 @@ python3 booth/dj.py work waiting 93 --summary 'Waiting for native review'
 python3 booth/dj.py work completed 93 --outcome 'The change is deployed' --evidence 'Actual commit and deployment observation'
 ```
 
-The authenticated `POST /api/admin/work` accepts `messageIds`, `state`, `summary`,
-`outcome`, `evidence` and optional `leaseSeconds`. The batch is validated before
-any change. `completed` requires an outcome and evidence; `cancelled` requires a
-reason. Durable records survive restart and appear in each chat row's `work`
-and the `dj.messageWork` map, so old displayed messages can update without new
-chat text. Active lease expiry yields `effectiveState:unconfirmed`, retaining
-the stored work. Read receipts, acceptance and completion remain distinct.
+`POST /api/admin/work`, sent with the admin token, accepts `messageIds`,
+`state`, `summary`, `outcome`, `evidence` and an optional `leaseSeconds`. The
+service validates the whole batch before it changes anything. `active`,
+`waiting` and `blocked` require a summary, `completed` requires an outcome and
+evidence, and `cancelled` requires an outcome that gives the reason. The
+service stores the records in its database, so they survive a restart. They
+appear in each chat row's `work` and in the `dj.messageWork` map, so a message
+that is already on screen shows its new state without new chat text. When the
+lease of `active` work expires, its `effectiveState` becomes `unconfirmed`, and
+the stored work stays as it was. Whether the DJ has read a message, accepted it
+and completed the work on it are three separate facts.
 
-New submissions retain caller-declared `source` (`native`, `web`, `api`, `test`),
-guest ID and actual HTTP peer privately. Public chat exposes safe source labels
-and separate `acceptedAt`/`readAt` timestamps. `booth/dj.py message-info ID`
-reads the authenticated detail. Explicit test submissions use `role:test` and
-`test_message` events. Legacy origin is unknown. Control-command events record
-dispatch and returned/error outcomes, including the operator label and observed
-occurrence/device; set `--operator` for the current operator.
+For each new message and request, the service privately stores the caller's
+declared `source` (`native`, `web`, `api` or `test`), the guest ID and the
+address of the HTTP peer. The public chat shows the source label, without the
+guest ID or the peer, and the separate `acceptedAt` and `readAt` timestamps.
+`booth/dj.py message-info ID` reads the full record with the admin token. A
+message declared as a test by its caller is stored with the role `test`, and
+the service records a `test_message` event for it. A message stored before the
+service recorded its origin, or one whose caller did not declare a source, has
+the source `unknown`. The
+`command` events record each control command when it is sent and when it
+returns or fails, with the operator's label and the occurrence and device
+observed at each step. Pass `--operator` (or set `QTRA_DJ_OPERATOR`) so the
+events record who sent the command.
 
-To request a track as DJ, first search for it, then use its exact returned URI:
+To request a track as the DJ, search for it first, and then request it by the
+exact URI in the search result:
 
 ```sh
 python3 booth/service/djctl.py request --json '{"requestId":"dj-dino-001","uri":"spotify:track:704GJCYwhZ8w3xsbXXqrMC","requestedBy":"DJ","dedication":"Za ekipu koja je došla samo na jednu."}'
 ```
 
-`next`, `pause` and `resume` remain low-level controls. The native play/pause
-button uses authenticated `playback` with an explicit desired `paused` boolean,
-`expectedCurrentUid` and `expectedDeviceId`; the bridge rechecks and verifies the
-actual state around one command. The UI never retries an uncertain control.
+`next`, `pause` and `resume` are low-level controls: they do not take the
+expected occurrence or device. The play/pause button on the stage calls
+`playback` with the admin token, with the wanted state as the boolean `paused`,
+and with `expectedCurrentUid` and `expectedDeviceId`. The bridge checks the
+current state before it sends the one command and verifies the state after it.
+The stage does not retry a control command whose outcome is uncertain.
 
-Authenticated `POST /api/admin/skip` accepts `direction:"next"|"previous"`,
-`expectedCurrentUid` and `expectedDeviceId`. The bridge checks the fresh current
-occurrence and device before dispatching one navigation command. A verified
-response has `ok:true`, `action:"skip"`, the requested `direction`, `changed:true`,
-`outcome:"next"|"previous"|"restarted"`, `fromUid`, `toUid`, `device`, the
-pre-command `before` observation, mandatory `dispatchedAt` and fresh `status`.
-Next/previous outcomes identify a different occurrence. A restarted
-outcome retains the occurrence and verifies a backwards jump near the beginning
-using valid playback clocks. Stale preconditions are rejected before dispatch.
-An unverified or lost result remains uncertain, leaves the published observation
-unchanged and never triggers another write; inspect fresh state before deciding
-on another action.
+`POST /api/admin/skip`, sent with the admin token, accepts
+`direction:"next"|"previous"`, `expectedCurrentUid` and `expectedDeviceId`. The
+bridge checks a fresh observation of the current occurrence and device before it
+sends one skip command. A verified response has `ok:true`, `action:"skip"`, the
+requested `direction`, `changed:true`, `outcome:"next"|"previous"|"restarted"`,
+`fromUid`, `toUid`, `device`, the observation from before the command as
+`before`, the time of sending as `dispatchedAt` (always present) and a fresh
+`status`. With the outcome `next` or `previous`, a different occurrence is
+playing. With `restarted`, the same occurrence is playing, and valid playback
+clocks show that it jumped back to near its beginning. A request whose expected
+occurrence or device does not match the current one is refused before anything
+is sent. A result that cannot be verified, or that is lost, stays uncertain: the
+service leaves the published observation as it was and does not send another
+command. Read a fresh state before you decide on another action.
 
-Request additions append to its explicit queue. Existing Spotify queue entries
-appear alongside guest requests. A guest's repeated click retains the same request ID; active
-requests for the same URI share a queue entry.
+A request is added at the end of Spotify's explicit queue. The entries that are
+already in Spotify's queue appear beside the guests' requests. A guest's
+repeated click sends the same request ID, so it does not make a second request,
+and active requests for the same URI share one queue entry.
 
-The native scene modes are `auto`, `orbit`, `laser`, `robots` and `quiet`.
-`energy` ranges from 0 to 1. `effect` selects the existing qtra geometry:
+The stage's scene modes are `auto`, `orbit`, `laser`, `robots` and `quiet`.
+`energy` is a number from 0 to 1. `effect` selects which of the qtra cube's
+geometries are shown:
 
 | Effect | Geometry |
 | ---: | --- |
-| 0 | Audio-driven cube |
+| 0 | The cube alone, reacting to the audio |
 | 1 | Orbiting sphere |
 | 2 | Möbius ribbon |
 | 3 | Sphere and ribbon |
@@ -317,97 +346,124 @@ The native scene modes are `auto`, `orbit`, `laser`, `robots` and `quiet`.
 | 6 | Ribbon and wireframe |
 | 7 | Sphere, ribbon and wireframe |
 
-The audio composition is selected independently with `scene.audioStyle`:
-`city` draws a spectrum skyline, `waterfall` draws flowing spectral history,
-and `ring` retains the original circular show. The audio module follows this
-field from the same state file without restarting capture. Start a new act with:
+`scene.audioStyle` selects the audio visual separately: `city` draws the
+spectrum as a skyline, `waterfall` draws the recent spectra as a flowing stream,
+and `ring` draws the spectrum ring with the cube, shockwaves and particles. The
+audio module reads this field from the same state file and switches without
+restarting its audio capture. Start a new act with:
 
 ```sh
 python3 booth/service/djctl.py scene --json '{"audioStyle":"city","mode":"laser","energy":0.8}'
 ```
 
-City and waterfall alternate every 10 minutes. Their start time persists across
-service restarts; palette and energy changes keep the existing schedule. An
-overdue act changes once on recovery. Selecting a different style starts a fresh
-period. Linear acts keep legacy sphere/ribbon geometry off (`effect:0`).
-See [docs/audio-acts.md](../docs/audio-acts.md) for native controls and rendering.
+While the style is `city` or `waterfall`, the service switches between the two
+every 10 minutes. It stores when the current act started
+(`scene.audioActStartedAt`), so the turns continue across service restarts, and
+a change of palette or energy leaves the schedule as it is. When the service
+starts after an act's 10 minutes have passed, it switches the act once.
+Choosing another style starts a new 10-minute period. During the city and
+waterfall acts the service keeps `effect` at 0, so the sphere and the ribbon
+stay off. [docs/audio-acts.md](../docs/audio-acts.md) describes the audio
+module's controls and drawing.
 
-In ring mode, automatic geometry changes run every 75 seconds outside a manual hold. Book
-rotation runs every 105 seconds, with three original photographs for each page
-preview. The service rereads the catalog on every rotation. Captions have IDs
-and reading time proportional to their length, and incoming lines wait for the
-current line to finish.
+With the ring style and the scene mode `auto`, the service changes the geometry
+every 75 seconds, except during a manual hold: a `scene` request holds the
+scene for its `holdSeconds`, 600 by default. While photos are on, the book
+rotation shows a new card every 105 seconds: three original photographs, then
+one page preview. The service reads the catalog again at every turn of the
+rotation. Each caption has an ID and stays on screen long enough to be read, so
+a longer text stays longer, and a new caption waits until the current one has
+finished.
 
 ## Current-track lyrics
 
-Press **Ctrl+L** for the native LYRICS view of the current Spotify occurrence.
-The stage reads the lines in the background as each song is confirmed, so the
-view shows them at once. The read uses the actual current track URI, queue UID and playback device from
-the observed player state. A requested catalogue URI may differ after relinking;
-use the actual URI for this read.
+Press **Ctrl+L** to open the stage's lyrics view, **Stihovi**, for the song
+playing in Spotify. The stage reads the lines in the background as soon as
+an observation confirms each song, so the view shows them at once. The read
+uses the track URI, the queue UID and the playback device of the current
+occurrence, as the observed player state reports them. After Spotify relinks a
+track, its URI can differ from the URI that was requested, so use the URI of the
+observed occurrence for this read.
 
-Clients call `GET /api/admin/lyrics` with `Authorization: Bearer <admin-token>`
-and only these URL-encoded query fields, each supplied exactly once:
+A client calls `GET /api/admin/lyrics` with `Authorization: Bearer <admin-token>`
+and exactly these URL-encoded query fields, each of them once:
 
 | Field | Value |
 | --- | --- |
-| `requestId` | Reader-local generation token, 8-128 ASCII letters/digits or `._:-`, starting with a letter or digit |
-| `expectedCurrentUid` | Exact current queue occurrence UID |
-| `expectedUri` | Actual current Spotify track URI |
-| `expectedDeviceId` | Exact current playback device ID |
+| `requestId` | The reader's own ID for this request: 8 to 128 ASCII letters, digits or `._:-`, starting with a letter or a digit |
+| `expectedCurrentUid` | The queue UID of the current occurrence, exactly as observed |
+| `expectedUri` | The Spotify URI of the track that is playing |
+| `expectedDeviceId` | The ID of the current playback device |
 
-The service reads the lines of the songs ahead before they start: the first
-`SONGS_AHEAD` (four) distinct recordings in the queue, the next song and those
-three skips in a row reach, by their URI (`booth/service/server.py`,
-`Party.songs_ahead` and `Party.read_lyrics_ahead`, on a thread of its own). It
-publishes the same set in its state as `ahead` (each song's `uri`, `uid` and
-`artUrl`), and the stage reads exactly those songs' covers. It keeps each answer by that
-URI, with the song playing's, and drops the rest as the queue moves, so it holds
-at most five answers. A read that fails waits a minute before it is tried
-again. Such a read names a recording, `{uri}`, and Spotify's client reads it by
-the track's URI without checking what plays (`booth/service/spotify_lyrics.js`);
-its answer names only the recording. When a client asks for the song playing,
-the service first checks the occurrence as below, then attaches the answer kept
-for its URI (`lyrics.attach`), which refuses an answer read for another
-recording. Only without a kept answer does it read the provider then. So a new
-song's lines are answered at once. `/health` reports `lyricsAhead`: the bound, each kept
-recording with its answer's availability, timing and line count (never the
-text), and the recordings whose read failed.
+The service reads the lines of the songs ahead before they start. The songs
+ahead are the first `SONGS_AHEAD` (four) distinct recordings in the queue: the
+next song and the three after it. A song starts only from the head of the
+queue, one place per skip, so up to four skips in a row each start one of these
+songs. The service reads them by their URI, on a thread of its own
+(`booth/service/server.py`, `Party.songs_ahead` and `Party.read_lyrics_ahead`).
+It publishes the same list in its state as `ahead`,
+with each song's `uri`, `uid` and `artUrl`, and the stage reads the covers of
+exactly these songs. The service keeps each answer under the song's URI,
+together with the answer for the song playing, and drops the other answers as
+the queue moves, so it holds at most five answers. After a read fails, the
+service waits a minute before it reads that song again. Such a read targets a
+recording, `{uri}`: Spotify's client reads the lines by the track's URI and does
+not check which song is playing (`booth/service/spotify_lyrics.js`), and the
+answer identifies only the recording.
 
-A successful response echoes `requestId` and `target:{uid,uri,deviceId}`, then
-returns `availability:"ready"|"unavailable"|"instrumental"`, `timing:"line"|"none"`,
+When a client asks for the lines of the song playing, the service first checks
+the occurrence as described below. It then attaches the answer kept for the
+occurrence's URI (`lyrics.attach`), and `attach` refuses an answer that was read
+for another recording. The service reads the provider at that moment only when
+it has not kept an answer for the URI, so the lines of a new song come back at
+once. `/health` reports `lyricsAhead`: the bound (`SONGS_AHEAD`), each kept
+recording with the availability, the timing and the number of lines of its
+answer (without the text), and the recordings whose read failed.
+
+A successful response returns the request's `requestId` and
+`target:{uid,uri,deviceId}`, then
+`availability:"ready"|"unavailable"|"instrumental"`, `timing:"line"|"none"`,
 `provider:{name,attribution,sourceUrl}|null`, `lines:[{text,startMs}]` and an
-optional `reason`. Each line has string text and a numeric millisecond start or
-`null`. The request ID belongs to that reader; a later request from another
-reader does not supersede it. Consumers discard responses for their own older
-generation or a changed target.
+optional `reason`. Each line has its text as a string, and its start in
+milliseconds as a number or `null`. The request ID is the reader's own, and a
+later request from another reader does not cancel it. A reader discards a
+response to one of its own older requests, and a response for a target that has
+changed.
 
-For the observed native `LINE_SYNCED` and `SYLLABLE_SYNCED` source values,
-`timing:"line"` preserves the supplied line starts. Other source sync values
-yield static text with `timing:"none"` and null starts. The response supplies no
-invented line ends or syllable timings. Provider attribution follows the source;
-the source URL is nullable. A missing capability or a source 404 produces
-`availability:"unavailable"`. The envelope reserves `instrumental` for an
-explicit source indication; the current adapter has no observed instrumental
-flag and does not emit that state.
+Spotify's native client has been seen to report the sync types `LINE_SYNCED`
+and `SYLLABLE_SYNCED`. For both, the response has `timing:"line"` and keeps the
+line starts as the source gave them. For any other sync type, the response has
+the text without timing: `timing:"none"`, and `null` for every start. The
+response contains only the line starts; the service does not invent line ends
+or syllable timings. The provider's name and attribution come from the source,
+and `sourceUrl` can be `null`. The response has `availability:"unavailable"`,
+with a `reason`, when Spotify's client does not offer the read, when the song's
+cover or duration is missing, when the source answers 404, and when every line
+is empty. The response format reserves `instrumental` for a source that marks a
+track as instrumental. Spotify's lyrics responses have not been seen with such
+a mark, so the current adapter never returns `instrumental`.
 
 | HTTP result | Meaning |
 | --- | --- |
-| `400` | Malformed or repeated query fields |
-| `401` | Missing or invalid Bearer token |
-| `409 stale_target` | The occurrence, device or control generation changed, or the observation became stale |
-| `503 lyrics_read_failed` | The bounded source read failed or its connected client changed |
+| `400` | A query field is missing, repeated, unknown or malformed |
+| `401` | The Bearer token is missing or wrong |
+| `409 stale_target` | The occurrence, the device or the control generation changed, or the observation is too old |
+| `503 lyrics_read_failed` | The read from the source failed or timed out, or the connection to Spotify's client changed during the read |
 
-The service uses the same connected native client and RequestBuilder, with a
-bounded begin/poll read and exact UID/URI/device checks before and after it.
-The current occurrence comes from Harmony's state. The desktop client has no
-Harmony; over Spotify's own debugging connection (`mode` is `native`) the read
-takes it from that client's own PlayerAPI state instead, the same state its
-observations use.
-Service freshness and control-generation checks reject results that no longer
-belong to the current observation. Reading lyrics preserves the connection,
-navigation, transport and queue, does not renew agent presence, and leaves
-public state, persisted settings and the manual karaoke sheet unchanged.
+The service reads the lines through its existing connection to Spotify's
+client, with the client's RequestBuilder. A read starts with `begin` and is
+polled until it finishes, for at most eight seconds, and for an occurrence it
+checks the exact UID, URI and device before and after the read. The read takes
+the current occurrence from Harmony's state. The desktop client does not have
+Harmony, so over Spotify's own debugging connection (`spotify.mode` is
+`native`) the read takes the occurrence from that client's PlayerAPI state; the
+service's observations read the same state. After the read, the service checks
+the observation again, and it refuses the result when the occurrence, the
+device or the control generation has changed, or when the observation has
+become too old. Reading lyrics leaves the connection, the page's navigation, the
+playback and the queue as they are. It does not renew the agent's presence, and
+it does not change the public state, the stored settings or the manual karaoke
+sheet.
 
 ## Karaoke
 
