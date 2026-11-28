@@ -875,13 +875,13 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
                         1) < 0) {
         cube->m_vertexBuffer.release();
         destroyBuffers();
-        delete state;
         error = QStringLiteral("the originals for this region could not be recorded: %1 "
                                "belongs to another snippet. Nothing claims the region, so "
                                "that entry describes a displacement no longer in effect and "
                                "is safe for the driver to stash.drop, which is the judgement "
                                "this refuses to make on its own")
                     .arg(QString::fromUtf8(state->stashKey));
+        delete state;
         return false;
     }
     // The claim exists only while the displacement does. The byte record

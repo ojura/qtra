@@ -492,13 +492,13 @@ bool installSubdivision(CubeWidget* cube, const RuntimeAgentHost* host, QString&
         state->vertexArray.destroy();
         state->vertexBuffer.destroy();
         state->indexBuffer.destroy();
-        delete state;
         error = QStringLiteral("the originals for this region could not be recorded: %1 "
                                "belongs to another snippet. Nothing claims the region, so "
                                "that entry describes a displacement no longer in effect and "
                                "is safe for the driver to stash.drop, which is the judgement "
                                "this refuses to make on its own")
                     .arg(QString::fromUtf8(state->stashKey));
+        delete state;
         return false;
     }
     const char marker = 1;
