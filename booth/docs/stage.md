@@ -1298,8 +1298,8 @@ layout starts, and when it shows the new layout it keeps the settings of that
 moment, so the setting holds across every layout. The button only displays
 the setting, and the dance reads the setting from the board for its handover
 entry (`lensZoom`), its status and `/postavi`. The dance reports the setting
-as `lensZoom` and the button as `lensButton`; `lensButton.showsSetting` is
-false whenever the button's state differs from the setting. The board reports
+as `lensZoom` and the button as `lensButton`, and the button's `showsSetting`
+is false whenever the button's state differs from the setting. The board reports
 the setting as `focus.lensZoom`.
 
 The button is an act's control over the stage, and `party::placeControl` in
@@ -1817,51 +1817,54 @@ The desk's transcript is also the commands' console: one timeline of guest and
 DJ messages, command runs and notes, in the order they happened. The registry
 tells one console about every run, whoever starts it: the Magic box, the
 countdown, a declared command's steps or the DJ agent through the stage's run
-request. A run shows its line (click it to put it back in the Magic box), its
-number, time and sender, its output lines (`→` progress, `⚠` warning, `✗` error,
-`⊗` a missing resource, and plain information) and its outcome with the time it
-took. A run keeps its last 80 output lines (`consoleOutputLimit`); when it
-wrote more, its first row says how many earlier lines were left out, and the
-stage's status reports that count as the run's `omitted`. A run started by
-another run is indented under it. Runs still working show how long they have
-been working, and after a minute that they have not answered yet. Any `/name`
-of a live command in the console is a link that puts it into the Magic box.
+request. A run shows its line (a click on the line puts it back in the Magic
+box), its number, time and sender, its output lines (`→` progress, `⚠`
+warning, `✗` error, `⊗` a missing resource, and plain information) and its
+outcome with the time it took. A run keeps its last 80 output lines
+(`consoleOutputLimit`); when it wrote more, its first row says how many
+earlier lines were left out, and the stage's status reports that count as the
+run's `omitted`. A run started by another run is indented under it. A run
+still working shows how long it has been working, and after a minute it also
+says that it has not answered yet. In the console, every `/name` of a live
+command is a link that puts the command into the Magic box.
 
 A command started from the Magic box clears the box at once, unless it fails
-before answering; a command that keeps working continues as a console job, and
-the box takes the next command meanwhile. The console shows every outcome, and
-the notice bubble repeats only failures, or every outcome while the console rows
-are hidden. A run nested deeper than six levels fails instead of running, so a
-declared command that runs itself stops. When a module brings or takes away
-commands, a note marks the change with ⊕ or ⊖ and counts the live commands,
-for example `⊕ ples: /konfeti, /ples (31 naredbi)`. A run that lacked a
-resource it needs names it with `⊗`: Spotify for the playback commands, speech
-for `/posveta` and `/reci`, a playing song for `/motiv`. ⊕ and ⊗ are the OR and
-AND of the matrix-based discrete-event control in Bogdan, Lewis, Kovačić and
-Mireles, *Manufacturing Systems Control Design* (Springer, 2006).
+before answering; a command that keeps working continues as a console job,
+and the box takes the next command meanwhile. The console shows every
+outcome, and the notice bubble repeats only failures, or every outcome while
+the console rows are hidden. A run nested deeper than six levels fails
+without running, so a declared command that runs itself stops. When a
+module adds or removes commands, a note marks the change with ⊕ or ⊖ and
+counts the live commands, for example `⊕ ples: /konfeti, /ples (31 naredbi)`.
+A run that lacked a resource shows the resource with `⊗`: Spotify for the
+playback commands, speech for `/posveta` and `/reci`, a playing song for
+`/motiv`. ⊕ and ⊗ are the OR and AND of the matrix-based discrete-event
+control in Bogdan, Lewis, Kovačić and Mireles, *Manufacturing Systems Control
+Design* (Springer, 2006).
 
 **Up** in an empty Magic box recalls the commands typed there, newest first,
-and **Down** returns toward the draft; the history keeps 200 lines across
+and **Down** goes back toward the draft; the history keeps 200 lines across
 restarts. The console's own commands:
 
 | Command | Effect |
 | --- | --- |
-| `/pomoć [naredba]` | lists every command in the console once, grouped, with its usage, help and the other words it answers to on the same row; or everything about one: names, usage, choices, group and module. Completes the command's name |
+| `/pomoć [naredba]` | lists every command in the console once, grouped, with its usage, its help and the other words that run it on the same row; given a command, it shows everything about that command (names, usage, choices, group and module), and it completes the command's name |
 | `/postavi [ključ=vrijednost]` | lists the modules' settings with their values and choices, or sets one |
-| `/povijest [broj]` | the last typed commands |
-| `/ponovi [#posao]` | runs the last command, or a numbered run, again, nested under itself |
-| `/prikaz sve\|razgovor\|konzola` | shows everything, only the conversation or only the console; the line above the transcript names a partial view and counts the messages it hides |
-| `/moduli` | which module carries which commands |
+| `/povijest [broj]` | lists the last commands typed, 15 by default or the given number |
+| `/ponovi [#posao]` | runs the last command again, or the run with the given number, nested under the `/ponovi` run |
+| `/prikaz sve\|razgovor\|konzola` | shows everything, only the conversation or only the console; for a partial view, the line above the transcript says which view is shown and counts the hidden messages |
+| `/moduli` | lists each module with its commands and the words that run them |
 | `/ispiši <tekst>` | prints text in the console, for declared commands |
-| `/očisti` | clears the console rows; the conversation stays |
+| `/očisti` | removes the finished runs and the notes from the console; runs still working and the conversation stay |
 | `/kopiraj` | copies the shown transcript as text |
 
 The console outlives a reload of the stage module: the window keeps its runs,
 notes and view, and runs whose callbacks belonged to the old module show as
-interrupted. A run request with `runCommand` runs a command line as the DJ agent
-(`sender` names it, `agent` by default) and returns its console number as
-`commandJob`. The desk reports `console` with the view, the last 40 runs with
-their output, the notes, the hidden-message count and the history.
+interrupted. A run request with `runCommand` runs a command line as the DJ
+agent (`sender` gives the sender's name, `agent` by default) and returns the
+run's console number as `commandJob`. The desk reports `console` with the
+view, the last 40 runs with their output, the notes, the count of hidden
+messages and the last 20 lines of the history.
 
 ```sh
 python3 -m unittest discover -s booth/tests -p test_stage.py -k magic_box -v
@@ -1869,114 +1872,143 @@ python3 -m unittest discover -s booth/tests -p test_stage.py -k console_multiple
 python3 -m unittest discover -s booth/tests -p test_dance.py -k magic_box -v
 ```
 
-The first checks listing, filtering, diacritics, Tab completion, every service
-action with its token and operator label, rejected arguments that send nothing,
-robot messages, the countdown, `//` messages, a declared file that is edited
-while running, invalid declarations and agent commands. The console case checks
-the order of runs and messages in one transcript, nested step output, the depth
-limit, `/ponovi`, history keys, the views, `/očisti`, an agent run, notes for
-commands that come and go, and the console surviving a stage reload. The third switches,
-holds and resumes acts, fires confetti directly and from a countdown, and
-releases and reloads the dance to show its commands leaving and returning.
+In test_stage.py, `-k magic_box` selects two tests. The first checks the
+listing, filtering, diacritics, Tab completion, every service action with its
+token and operator label, rejected arguments that do not send a request, robot
+messages, the countdown, `//` messages, a declared file that is edited while
+the stage runs, invalid declarations and the agent's commands. The second
+checks that a row opens once under a pointer that is still, although opening
+it moves the rows under the pointer. The console case checks the order of runs
+and messages in one transcript, nested step output, the depth limit,
+`/ponovi`, the history keys, the views, `/očisti`, an agent run, the notes for
+commands that come and go, and that the console survives a reload of the
+stage. The test in test_dance.py switches, holds and resumes acts, fires
+confetti directly and from a countdown, and releases and reloads the dance to
+show its commands leaving and returning.
 
 ## Source context
 
-The fleet colours, rotor motion, wheel distance, cargo swing, and separation of
-motion from dialogue come from the Spomenar viewer's
-`views/pdf-viewer/src/common/prefetch-robots.ts`. EagleRed, VIV, Navines, and MORUS
-retain their distinct silhouettes; MORUS has about three times EagleRed's rotor
-span in the show.
+The fleet's colours, the rotors' motion, the wheel distance, the cargo's swing
+and the separation of motion from dialogue come from the Spomenar viewer's
+`views/pdf-viewer/src/common/prefetch-robots.ts`. EagleRed, VIV, Navines and
+MORUS keep their distinct silhouettes. MORUS has no mark and appears only in
+deliveries, and in a delivery its rotors span about three times as wide as
+EagleRed's (`fleetRobots` in `booth/stage/stage.cpp`).
 
-The caption timing draws on `snippets/soliloquy_intermission.cpp` and the original
-Claude dialogue in session `7041d14e-f0f1-4ff8-8ea6-47f6e1c84d75`, including its
-dramaturg review `agent-a39663083c88bd523`. The recovered direction favours sustained
-comic acts, readable payoff lines, changing motion, and smooth handovers.
+The caption timing follows `snippets/soliloquy_intermission.cpp` and the
+original Claude dialogue in session `7041d14e-f0f1-4ff8-8ea6-47f6e1c84d75`,
+together with its dramaturg review `agent-a39663083c88bd523`. The captions
+follow the direction given there: sustained comic acts, readable payoff
+lines, changing motion and smooth handovers.
 
 ## Karaoke
 
-**Ctrl+L** opens the fixed lyric region for the actual current song. With no
-matching authored sheet, the native stage reads
+**Ctrl+L** opens the fixed lyrics region for the song playing. Unless an
+authored sheet matches the song, the stage reads
 `GET /api/admin/lyrics?requestId=...&expectedCurrentUid=...&expectedUri=...&expectedDeviceId=...`
-in the background as soon as a song is confirmed, whether the region is open or
-not, so opening it shows the lines at once. These are the only four query fields. The actual URI, occurrence UID
-and active device must all match; a repeat of the same recording is a new target.
-The request uses the local private token and `X-DJ-Operator:qtra-native`, without
-changing playback, the queue, speech or the authored karaoke state.
+in the background as soon as the song is confirmed, whether the region is
+open or not, so opening the region shows the lines at once. The request has
+exactly these four query fields. The service answers with lyrics only when
+the song's URI, its occurrence UID and the active device all match the
+expected values; a repeat of the same recording is a new occurrence, and so a
+new target. The request is sent with the local private token and
+`X-DJ-Operator:qtra-native`, and it does not change playback, the queue,
+speech or the authored karaoke state.
 
-The response supplies `availability:ready|unavailable|instrumental`,
-`timing:line|none`, provider attribution, and `{text,startMs}` lines. Line timing
-highlights the complete current line and shows the next source line. It preserves
-the supplied line starts without inventing word, syllable or end timestamps.
-Untimed material stays as literal, scrollable text in the same panel. Provider
-attribution remains visible; an instrumental label requires the source's explicit
-result. Unavailable and error states use the same fixed area; a wait (lines not
-read yet, or a held clock) shows there only once it has lasted
-(`scene::Fade::Wait`). Lines read for the current target stay while Spotify's
-connection or the state file is briefly away, with their clock held.
+The response gives `availability:ready|unavailable|instrumental`,
+`timing:line|none`, the provider's attribution, and `{text,startMs}` lines.
+With line timing, the stage highlights the whole current line and shows the
+next line of the source. It keeps the line starts as supplied and does not
+invent word, syllable or end timestamps. Untimed lyrics are shown as given,
+as scrollable text in the same panel. The provider's attribution stays
+visible, and the stage labels a song instrumental only when the source says
+so explicitly. The unavailable and error states use the same fixed area; a
+wait (lines not read yet, or a held clock) shows there only once it has
+lasted (`scene::Fade::Wait`). Lines read for the current target stay on
+screen, with their clock held, while Spotify's connection or the state file
+is briefly unavailable.
 
-A request generation is invalidated by changing its service, state file or
-current UID/URI/device, by an authored sheet taking over, or by releasing the
-stage. Late replies must match both that generation and the exact echoed
-target. Clock-only observations do not refetch. An unsuccessful lookup stays
-quiet until a new target or the next opening of the region; it does not retry
-playback or another control. Reads are
-bounded to 2MiB of JSON and the service's 1,000 lines / 100,000 text characters.
-`sourceLyrics` runtime status exposes availability, target, timing, provider,
-clock and static-scroll state without exposing credentials.
+A change of the service, the state file or the current UID, URI or device,
+an authored sheet taking over, and a release of the stage each start a new
+request generation. The stage uses a late reply only when the reply belongs
+to the current generation and echoes the request's id and the exact target.
+A state read that changes only the clock does not start another read. After
+an unsuccessful lookup, the stage does not ask again until the target changes
+or the region is opened again, and the failure does not make it retry
+playback or any other control. The stage reads at most 2 MiB of JSON, and
+the service serves at most 1,000 lines and 100,000 characters of text
+(`booth/service/lyrics.py`). The stage's `sourceLyrics` status reports the
+availability, the target, the timing, the provider, the clock and the scroll
+state of untimed text, and it leaves out the admin token.
 
-`state.karaoke` remains the independent authored rehearsal surface. It is either
-`null` or an enabled cue sheet with `title`, `source`, `trackUid`, `trackUri`,
-`status`, `positionMs`, `sampledAt`, `durationMs`, `offsetMs`, `clockState`,
-`clockValidUntil`, and `lines`. Each line supplies `text`, `startMs`, `endMs`, and
-ordered `syllables` with the same timing fields and text fragments. Spaces in
-those fragments are preserved. A valid authored sheet takes precedence over the
-background reader.
+`state.karaoke` holds an authored cue sheet for rehearsals, independent of
+the lyrics read from the provider. It is either `null` or an
+enabled cue sheet with `title`, `source`, `trackUid`, `trackUri`, `status`,
+`positionMs`, `sampledAt`, `durationMs`, `offsetMs`, `clockState`,
+`clockValidUntil` and `lines`. Each line has `text`, `startMs`, `endMs` and
+its `syllables` in order, each syllable with the same timing fields and its
+fragment of the text. The stage keeps the spaces in those fragments. A valid
+authored sheet takes precedence over the lyrics read in the background.
 
 For an authored Spotify sheet, a nonempty `trackUid` must exactly match the
-current occurrence. The UID remains authoritative across URI relinks. A sheet
-waiting for its first occurrence binding, a sheet for another occurrence, and an
-explicitly unmatched or disconnected sheet expose no lyric text. Manual sheets
-are explicitly headed **PROBA STIHOVA** and use their own title and clock,
-independently of Spotify. They are intended for supplied-text rehearsal.
+current occurrence. The UID decides the match even when Spotify relinks the
+URI. The stage does not show the text of a sheet that waits to be bound to
+its first occurrence, of a sheet for another occurrence, or of a sheet marked
+unmatched or disconnected. A manual sheet uses its own title (by default
+Ručna proba) and its own clock, independently of Spotify, and the
+card's state place shows Proba stihova for it unless the place shows a wait,
+a pause, a count-in, the outro or the end. Manual sheets are meant for
+rehearsing with supplied text.
 
-Runtime configuration `lyricsMode:true|false` provides the same local visibility
-control as the shared action. `karaoke.mode`, `panelVisible`, `available`, `manual`
-and `reason` distinguish the open UI, matching material and current availability;
-`active` means that both the mode and its available lyrics are on. The mode
-preserves the editor, focus, window state and all existing stage geometry.
+The run request field `lyricsMode:true|false` opens or closes the lyrics view,
+as the lyrics action (Ctrl+L) does. Stage status reports whether the view is
+open (`karaoke.mode`, `panelVisible`), whether material matches the song
+(`available`, `manual`) and why it does not (`reason`); `active` is true when
+the view is open and its lyrics are available. Opening and closing
+the view keep the editor, the focus, the window state and the rest of the
+stage's layout as they were.
 
-The native stage adds elapsed time only while a trusted clock is running.
-Current-source line selection uses the same actual track clock as the progress
-display, preserving its last accepted position on invalid data and capping
-interpolation at the ten-second observation deadline. Pause and buffering hold
-the clock. Untimed text never acquires synthetic timing.
+The stage adds elapsed time only while a trusted clock is running. For the
+provider's lyrics, it picks the current line by the same track clock as the
+progress display: on invalid data the clock keeps its last accepted position,
+and it advances at most ten seconds past the last observation
+(`TrackClock::holdsMs`). A pause and buffering hold the clock. The stage does
+not invent timing for untimed text.
 
-For authored Spotify cues, `clockValidUntil` is the actual observation time plus
-10,000ms; interpolation stops exactly at that deadline and the status becomes
-`held`. `clockState` must be `running`, and `nowPlaying.clockValid:false`, pause
-or buffering also holds the clock. A frozen stale sample never continues
-advancing or resets to its original anchor. Manual cues use their explicit clock
-without a Spotify lease. The signed `positionMs` anchor is retained until after
-interpolation, then clamped to the song's duration. The service has already
-applied `offsetMs`. Paused and waiting clocks hold still; seeks select the
-corresponding line immediately.
+For authored Spotify cues, the service sets `clockValidUntil` to the time of
+the observation plus 10,000ms; the stage's interpolation stops exactly at
+that deadline, and the status becomes `held`. `clockState` must be
+`running`, and `nowPlaying.clockValid:false`, a pause or buffering also hold
+the clock. A stale sample stays at the position it reached at the deadline:
+it neither advances further nor goes back to its anchor. Manual cues advance
+by their own clock, without the deadline of a Spotify observation. The stage
+adds the elapsed time to the signed `positionMs` anchor first and clamps the
+sum to the song's duration afterwards, so a negative anchor does not make
+delayed lyrics jump early. The service has already applied `offsetMs`. Paused
+and waiting clocks hold still, and a seek selects the corresponding line at
+once.
 
-The authored syllable renderer changes the current syllable's color while a
-musical note travels across it and bounces. Text keeps the same layout during
-highlighting; gaps hold the note and show a count-in for the next cue. Long lines
-wrap and fit inside their allocated area. The lyric panel sits between the header
-and subtitle band, leaving the guest desk and photo bounds unchanged.
+The renderer of authored syllables changes the colour of the current
+syllable while a musical note moves across it and bounces. The text keeps its
+layout while syllables are highlighted; in a gap between lines, the note
+waits and a count-in for the next cue shows. Long lines wrap to fit their
+area. The lyrics panel lies between the header and the subtitle band, and
+the guest desk and the photograph keep their bounds.
 
-The private-display fixtures own their HTTP server, Xvfb and qtra process, and
-use original text. They exercise source identity and generation races, repeated
-songs, changed services, close/reopen/release, malformed or oversized replies,
-literal scrollable untimed text, attribution, actual clock holds, manual-sheet
-precedence and unchanged editor/focus. No live provider or player is used.
-The authored “Roboti pjevaju.” fixture retains pause, negative-anchor, gap,
-seek, syllable-note and exact-deadline coverage.
+Each private-display fixture runs its own HTTP server, Xvfb and qtra process,
+and uses text written for the tests. The tests cover the match of the lyrics
+to the song and races between request generations, repeated songs, a change
+of service, closing, reopening and releasing, malformed and oversized
+replies, untimed text shown as given and scrollable, the provider's
+attribution, held clocks, a manual sheet taking precedence, and an editor
+and a focus that stay as they were. They use neither a live provider nor a
+live player. The authored fixture “Roboti pjevaju.” covers a pause, a
+negative anchor, a gap, a seek, the syllable note and the exact deadline.
 
 `PARTY_SOURCE_LYRICS_CAPTURE=/tmp/source-lyrics.png` writes
 `native-source-lyrics-line.png` and `native-source-lyrics-static.png` from the
-same private source fixture. `PARTY_KARAOKE_CAPTURE=/absolute/path.png` saves the
-authored frame. `PARTY_LYRICS_CAPTURE=/absolute/path.png` saves the Ctrl+L fixture
-and its unavailable view.
+same private source fixture, in the directory of the given path.
+`PARTY_KARAOKE_CAPTURE=/absolute/path.png` saves the authored frame at that
+path. `PARTY_LYRICS_CAPTURE=/absolute/path.png` saves the unavailable view of
+the Ctrl+L fixture as `native307-lyrics-unavailable.png`, in the directory of
+the given path.
