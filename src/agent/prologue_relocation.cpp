@@ -22,39 +22,43 @@
 namespace runtime_agent {
 namespace {
 
-// The jump written at the entry, described where it is declared. Named here so
-// the code that writes it and the callers that ask what a plan must take read
-// one number.
+// The size of the jump written at the entry, declared and described in
+// prologue_relocation.h. The planner, the install and the callers that ask for
+// the minimum size of a plan all read this one constant.
 using runtime_agent::entryJumpBytes;
 
-// endbr64, which a function begins with on a build asking for landing pads.
-// The bytes are declared beside the site rule that requires them; this is the
-// name they go by here, where what matters is that the copy starts with one.
+// ENDBR64. On a build that asks for landing pads, a function begins with one.
+// The bytes are declared in patch_site.h beside requiresEndbr64, the property
+// of a site that requires them. The alias landingPad is used here because what
+// matters in this file is that the copy begins with one.
 constexpr auto& landingPad = runtime_agent::endbr64Bytes;
 
-// A direct relative jump, which is what the tail of the copy uses.
+// The size of a direct relative jump (jmp rel32). The copy ends with one to
+// jump back into the function.
 //
-// An absolute jump through a register would reach anywhere, but there is no
-// register free to reach it with. r11 is caller-saved, so a gateway written at
-// a function's entry may use it: nothing has run yet. The tail of a relocated
-// prologue is not an entry. The instructions just copied are the function's
-// own, and one of them may have put something in r11 that the rest of the
-// function is about to read. Overwriting it there corrupts the function in a
-// way that shows up as a wrong value and not as a crash.
+// An absolute jump through a register would reach any address, but the jump at
+// the end of the copy must not change any register. A gateway written at a
+// function's entry may use r11, because r11 is caller-saved and the function
+// has not started running yet. The end of a relocated prologue is not an
+// entry: the instructions just copied are the function's own, and one of them
+// may have put a value in r11 for the rest of the function to read.
+// Overwriting r11 there would corrupt the function in a way that shows up as a
+// wrong value and not as a crash.
 //
-// It also keeps the jump direct, which matters where indirect branches must
-// land on a marker: the continuation is in the middle of a function and has
-// none.
+// A direct jump also does not need a landing pad at its destination. Where
+// indirect branches may only reach an ENDBR64, the continuation in the middle
+// of the function does not begin with one.
 //
-// The copy is placed near the function for exactly this reason, so the
-// displacement fits, and the refusal below is what happens when it does not.
+// The copy is placed near the function so that the jump's four-byte
+// displacement reaches the function, and writeRelativeJump below refuses the
+// install when it does not.
 //
-// That refusal is avoidable if it ever fires: an indirect jump reading its
-// destination from the eight bytes after it clobbers no register, and a NOTRACK
-// prefix on it means no landing pad is required at the other end, which is
-// harmless where indirect branch tracking is off. Not built, because nothing
-// has needed it and an untested encoding in place of a tested one is worth less
-// than the case it covers.
+// That refusal could be avoided: an indirect jump that reads its destination
+// from the eight bytes after it leaves every register unchanged, and a NOTRACK
+// prefix on it removes the need for a landing pad at the destination (the
+// prefix has no effect where indirect branch tracking is off). That encoding
+// is not built: the refusal has not been seen, and replacing a tested encoding
+// with an untested one for a case that has not occurred would add risk.
 constexpr std::size_t relativeJumpBytes = 5;
 
 std::string hex(const std::uint8_t byte)
@@ -66,39 +70,42 @@ std::string hex(const std::uint8_t byte)
     return text;
 }
 
-// What follows an opcode, so a length is computed and never guessed, plus the
-// separate positive decision that its forms may be relocated.
+// For each opcode, the parts of the instruction that follow it, so a length is
+// computed and never guessed, and, as a separate decision, whether the forms of
+// the opcode are approved for relocation.
 //
-// Anything left unset is refused. An uncertain length can make the sweep start
-// in the middle of an instruction, after which every boundary and branch target
-// it reports is wrong.
+// An opcode whose entry is left unset is refused. An uncertain length can make
+// the sweep continue from the middle of an instruction, and after that, every
+// boundary and branch target reported by the sweep is wrong.
 enum OpcodeFlags : unsigned {
     formUnknown = 0U,
     formKnown = 1U << 0U,
     formModRM = 1U << 1U,
     formImm8 = 1U << 2U,
 
-    // Sixteen or thirty-two bits by the operand size, never sixty-four.
+    // An immediate of sixteen or thirty-two bits, chosen by the operand size,
+    // never sixty-four.
     formImmZ = 1U << 3U,
 
-    // Sixteen, thirty-two or sixty-four, which only the register-immediate
-    // moves reach.
+    // An immediate of sixteen, thirty-two or sixty-four bits. Only the moves of
+    // an immediate into a register (B8 to BF) take this form.
     formImmV = 1U << 4U,
 
     formRel8 = 1U << 5U,
     formRelZ = 1U << 6U,
 
-    // The unary group, where two of the eight operations carry an immediate and
-    // the addressing byte says which one this is.
+    // The unary group (F6 and F7). Two of its eight operations take an
+    // immediate, and the ModR/M byte selects the operation.
     formGroupUnary = 1U << 7U,
 
-    // An absolute address inside the instruction, eight bytes wide in long mode.
+    // The instruction contains an absolute address, eight bytes wide in long
+    // mode.
     formMemoryOffset = 1U << 8U,
 
-    // Positive approval for copying every form represented by this table entry.
-    // Entries without it can still be decoded for the body sweep. Opcodes whose
-    // ModR/M extension selects between movable and nonmovable forms are decided
-    // explicitly after that byte is read.
+    // Approval for copying every form of this table entry. An entry without it
+    // can still be decoded for the body sweep. For an opcode whose ModR/M
+    // extension selects between movable and nonmovable forms, the decoder
+    // decides after reading that byte.
     formMovable = 1U << 9U,
 };
 
@@ -107,8 +114,8 @@ struct OpcodeTables {
     unsigned two[256]{};
 };
 
-// Built by filling ranges, because a literal of 256 entries is a thing nobody
-// can check by reading.
+// The tables are built by filling ranges, because a literal of 256 entries is
+// hard to check by reading.
 constexpr OpcodeTables buildTables()
 {
     OpcodeTables tables{};
@@ -123,9 +130,9 @@ constexpr OpcodeTables buildTables()
         }
     };
 
-    // The arithmetic block repeats every eight opcodes: memory with register,
-    // register with memory, twice over for byte and wide, then the accumulator
-    // against an immediate.
+    // The arithmetic block repeats every eight opcodes: memory with register and
+    // register with memory, each for a byte and a wide operand, then the
+    // accumulator with an immediate.
     for (unsigned base = 0x00U; base <= 0x38U; base += 8U) {
         fill(tables.one, base, base + 3U, formKnown | formModRM);
         tables.one[base + 4U] = formKnown | formImm8;
@@ -144,10 +151,11 @@ constexpr OpcodeTables buildTables()
     tables.one[0x83U] = formKnown | formModRM | formImm8;   // the immediate group, sign extended
     fill(tables.one, 0x84U, 0x8FU, formKnown | formModRM);  // test, xchg, mov, lea, pop
     fill(tables.one, 0x90U, 0x99U, formKnown);              // nop, xchg, sign extension
-    // 9b is a wait, which stands alone in the stream but only ever appears in
-    // front of a floating-point instruction this decoder does not read. Calling
-    // it one byte would report a success and then refuse the next byte anyway,
-    // so it refuses here where the message can say why.
+    // 9b (WAIT) is left unset. It is one byte long, but compilers emit it in
+    // front of an x87 floating-point instruction, and this decoder does not
+    // read those. Decoding it as one byte would succeed and then refuse the
+    // next byte anyway, so the decoder refuses 9b itself, and the refusal
+    // message reports opcode 0x9b.
     fill(tables.one, 0x9CU, 0x9FU, formKnown);              // the flag transfers
     fill(tables.one, 0xA0U, 0xA3U, formKnown | formMemoryOffset);
     fill(tables.one, 0xA4U, 0xA7U, formKnown);              // movs and cmps
@@ -206,12 +214,13 @@ constexpr OpcodeTables buildTables()
     fill(tables.two, 0xC8U, 0xCFU, formKnown);              // bswap
     fill(tables.two, 0xD0U, 0xFEU, formKnown | formModRM);  // the rest of the vector block
 
-    // Relocation approval is deliberately separate from length decoding. A new
-    // table entry above stays nonmovable until it is added here after review.
-    // These are straight-line integer arithmetic, data movement, stack work,
-    // comparisons, shifts, no-ops, and the vector forms compilers commonly put
-    // at an opening. Group opcodes with both approved and refused operations are
-    // handled from their ModR/M extension below.
+    // Approval for relocation is kept separate from length decoding on
+    // purpose: a new table entry above stays nonmovable until it is reviewed
+    // and added here. The approved forms are straight-line integer arithmetic,
+    // data movement, stack work, comparisons, shifts, no-ops, and the vector
+    // forms commonly emitted by compilers at the opening of a function. For a
+    // group opcode with both approved and refused operations, decodeInstruction
+    // decides from the ModR/M extension.
     for (unsigned base = 0x00U; base <= 0x38U; base += 8U) {
         approve(tables.one, base, base + 5U);                // integer arithmetic
     }
@@ -266,26 +275,28 @@ bool decodeInstruction(const std::uint8_t* at,
         return false;
     }
 
-    // Read through a copy of what belongs to this function, so no read can
-    // leave it. Checking the length afterwards would already have read past the
-    // end, and the byte after a function can be in a page that is not mapped.
+    // The decoder reads from a copy of the bytes that belong to this function,
+    // so every read stays inside them. Checking the length afterwards would come
+    // too late: the read would already have gone past the end, and the byte
+    // after a function can be on a page that is not mapped.
     //
-    // At most fifteen bytes are taken, because nothing on this architecture is
-    // longer, and any instruction needing more than that or more than belongs
-    // here is refused below. The buffer is larger than fifteen so that parsing
-    // which walks further before being refused stays inside it: a run of
-    // prefix bytes with no opcode would otherwise walk off the end of a buffer
-    // exactly fifteen long. The padding is zero, which is not a prefix, so the
-    // prefix loop stops there.
+    // At most fifteen bytes are copied, because the architecture limits an
+    // instruction to fifteen bytes, and an instruction that needs more than
+    // that, or more than belong to the function, is refused below. The buffer
+    // is twice that size, so parsing that runs further before it is refused
+    // stays inside the buffer: a run of prefix bytes without an opcode would
+    // otherwise run off the end of a buffer of exactly fifteen bytes. The
+    // padding is zero, and zero is not a prefix, so the prefix loop stops there.
     constexpr std::size_t longestInstruction = 15;
     std::uint8_t window[longestInstruction * 2] = {};
     const std::size_t readable = available < longestInstruction ? available
                                                                 : longestInstruction;
     std::memcpy(window, at, readable);
 
-    // Where the instruction really is, kept because a branch names where it
-    // goes as a distance from the instruction after it. Working that out from
-    // the copy's address would give somewhere on this stack.
+    // The instruction's real address. A branch encodes its destination as a
+    // distance from the end of the instruction, so the target is computed from
+    // the real address; computed from the copy's address, it would point into
+    // this stack frame.
     const std::uint8_t* const origin = at;
     at = window;
 
@@ -294,8 +305,8 @@ bool decodeInstruction(const std::uint8_t* at,
     bool rexW = false;
 
     // Legacy prefixes. The address-size prefix is refused because it changes
-    // what the addressing bytes mean, and nothing a compiler emits here needs
-    // it.
+    // the meaning of the addressing bytes, and the code emitted by compilers
+    // here does not need it.
     for (;; ++offset) {
         const std::uint8_t byte = at[offset];
         if (byte == 0x66U) {
@@ -315,8 +326,9 @@ bool decodeInstruction(const std::uint8_t* at,
         break;
     }
 
-    // The vector prefixes, refused by name so the message says what was found
-    // instead of calling it an unknown opcode.
+    // The VEX prefixes (C4 and C5) are refused explicitly, so the message
+    // reports the prefix that was found instead of calling it an unknown
+    // opcode.
     if (at[offset] == 0xC4U || at[offset] == 0xC5U) {
         error = "a vector prefix at " + hex(at[offset])
             + " introduces the extended encoding, which this decoder does not read. A "
@@ -324,7 +336,7 @@ bool decodeInstruction(const std::uint8_t* at,
         return false;
     }
 
-    // REX, which sits immediately before the opcode.
+    // A REX prefix comes immediately before the opcode.
     if ((at[offset] & 0xF0U) == 0x40U) {
         rexW = (at[offset] & 0x08U) != 0U;
         ++offset;
@@ -339,12 +351,13 @@ bool decodeInstruction(const std::uint8_t* at,
         escaped = true;
         ++offset;
         const std::uint8_t second = at[offset];
-        // Recorded, because what this instruction is has to be answerable
-        // afterwards and not only how long it is.
+        // The opcode is recorded, because the code below needs the
+        // instruction's identity and not only its length.
         primaryOpcode = second;
         if (second == 0x38U || second == 0x3AU) {
-            // The three-byte maps. Everything in the first takes an addressing
-            // byte, everything in the second takes one and a byte of immediate.
+            // The three-byte opcode maps 0F 38 and 0F 3A. Every instruction in
+            // the first takes a ModR/M byte, and every instruction in the second
+            // takes a ModR/M byte and a one-byte immediate.
             impliedImm8 = second == 0x3AU;
             ++offset;
             form = formKnown | formModRM;
@@ -384,7 +397,8 @@ bool decodeInstruction(const std::uint8_t* at,
             unsigned displacement = 0;
 
             if (rm == 0x04U) {
-                // A scale-index-base byte describes the address instead.
+                // A SIB (scale-index-base) byte follows and describes the
+                // address.
                 const std::uint8_t sib = at[offset];
                 ++offset;
                 const std::uint8_t base = sib & 0x07U;
@@ -396,8 +410,8 @@ bool decodeInstruction(const std::uint8_t* at,
                     displacement = 4;
                 }
             } else if (mod == 0x00U && rm == 0x05U) {
-                // The one form naming an address as a distance from the end of
-                // the instruction.
+                // The only form that encodes an address as a distance from the
+                // end of the instruction (RIP-relative).
                 ripRelative = true;
                 displacement = 4;
             } else if (mod == 0x01U) {
@@ -417,9 +431,9 @@ bool decodeInstruction(const std::uint8_t* at,
     bool movable = (form & formMovable) != 0U;
 
     // These opcode groups mix operations that can be copied with operations
-    // that transfer control or encodings that have not been reviewed. Approval
-    // is positive for the individual ModR/M extension, not inherited from the
-    // fact that the group's length is known.
+    // that transfer control or have not been reviewed. Each approved ModR/M
+    // extension is listed here; a known length for the group does not approve
+    // its members.
     if (!escaped) {
         switch (primaryOpcode) {
         case 0x8FU:
@@ -448,10 +462,11 @@ bool decodeInstruction(const std::uint8_t* at,
 
     if ((form & (formRel8 | formRelZ)) != 0U) {
         const std::size_t displacementAt = offset;
-        // A near branch in long mode always carries four bytes of displacement.
-        // The operand-size prefix does not shrink it, and compilers emit that
-        // prefix here purely as padding to align what follows, so reading two
-        // bytes because it is present walks into the middle of the branch.
+        // A near branch in long mode always has a four-byte displacement. The
+        // operand-size prefix does not shorten it, and compilers emit that
+        // prefix here only as padding to align the code after it, so reading
+        // two bytes because the prefix is present would end the decode in the
+        // middle of the displacement.
         const std::size_t width = (form & formRel8) != 0U ? 1U : 4U;
         offset += width;
 
@@ -465,57 +480,61 @@ bool decodeInstruction(const std::uint8_t* at,
         }
         decoded.relativeBranch = true;
         decoded.transfersControl = true;
-        // A relative call comes back; a relative jump does not, and either way
-        // moving it changes where it goes, which is refused separately.
+        // A relative call comes back and a relative jump does not. Either way,
+        // moving the instruction changes its destination, and that is handled
+        // separately: the planner re-encodes a direct jump in the bytes taken
+        // (relocatableBranch) and refuses every other relative branch there.
         decoded.transfer = (!escaped && primaryOpcode == 0xE8U)
             ? DecodedInstruction::Transfer::Call
             : DecodedInstruction::Transfer::Exit;
-        // Formed as integers, not by advancing the pointer.
+        // The target is computed with integers, not by advancing the pointer.
         //
-        // origin points into a function's instructions. Those are bytes this
-        // program never declared as an array, so how far a pointer into them may
-        // legally be advanced is not something the language defines, and a
-        // compiler is entitled to assume it stays within an object that is not
-        // there. Casting to an integer first asks the same arithmetic of the
-        // machine and leaves nothing for it to assume.
+        // origin points into a function's instructions. This program never
+        // declared those bytes as an array, so the language does not define how
+        // far a pointer into them may be advanced, and a compiler may assume
+        // that the pointer stays within an object that does not exist. Integer
+        // arithmetic gives the same result on the machine and does not let the
+        // compiler assume anything about objects.
         //
         // delta is signed and often negative. Converting it to the unsigned type
-        // and adding wraps, which is exactly the two's-complement result wanted,
-        // and unlike signed overflow it is defined.
+        // and adding wraps around to exactly the two's-complement result wanted,
+        // and unsigned wraparound is defined, unlike signed overflow.
         const auto instructionEnd =
             reinterpret_cast<std::uintptr_t>(origin) + static_cast<std::uintptr_t>(offset);
         decoded.branchTarget = instructionEnd + static_cast<std::uintptr_t>(delta);
     }
 
-    // XBEGIN, which shares its opcode with an ordinary move and is told apart
-    // by the addressing byte. It carries a distance to the address the
-    // processor goes to if the region aborts, so moving it sends an abort
-    // somewhere else. Marked as a relative branch, which is what it is, and
-    // refused for that.
+    // XBEGIN (C7 F8) shares its opcode with an ordinary move, and the ModR/M
+    // byte tells the two apart. Its operand is the distance to the address
+    // where the processor continues if the transaction aborts, so moving it
+    // would send an abort somewhere else. It is a relative branch, so the
+    // decoder marks it as one, and the planner refuses it.
     if (!escaped && primaryOpcode == 0xC7U && modrmByte == 0xF8U) {
         decoded.relativeBranch = true;
         decoded.transfersControl = true;
         decoded.transfer = DecodedInstruction::Transfer::Call;
-        // Its distance is not read, so where it goes on an abort is not known
-        // here. Marked unprovable, which refuses it in the body as well as in
-        // the bytes being taken: without the target, the sweep cannot say it
-        // does not enter them.
+        // The decoder does not read the distance, so the abort address is not
+        // known here. The instruction is marked unprovable, so the sweep refuses
+        // it anywhere in the body as well as in the bytes being taken: without
+        // the target, the sweep cannot show that it does not enter them.
         decoded.unprovableTarget = true;
     }
 
-    // XABORT, which shares its opcode with an ordinary byte-sized move and is
-    // told apart the same way. It ends the transaction and continues where the
-    // matching XBEGIN said, so it does not reach the instruction after it.
+    // XABORT (C6 F8) shares its opcode with an ordinary byte-sized move and is
+    // told apart the same way. Inside a transaction it ends the transaction and
+    // continues at the abort address given by the matching XBEGIN, so it does
+    // not reach the instruction after it.
     if (!escaped && primaryOpcode == 0xC6U && modrmByte == 0xF8U) {
         decoded.transfersControl = true;
         decoded.transfer = DecodedInstruction::Transfer::Exit;
         decoded.unprovableTarget = true;
     }
 
-    // Leaving in a way this cannot copy: a return to a different privilege
-    // level, a resume from system management mode, a deliberate fault, or a
-    // halt. None of them continue into the next instruction, so an opening
-    // containing one never reaches the continuation the copy ends with.
+    // Instructions that leave and do not continue into the next instruction: a
+    // return to a different privilege level (SYSRET), a resume from system
+    // management mode (RSM), a deliberate fault (UD2 and UD0) and a halt (HLT).
+    // An opening that contains one does not reach the jump back that ends the
+    // copy.
     if (!escaped && primaryOpcode == 0xF4U) {
         decoded.transfersControl = true;
         decoded.transfer = DecodedInstruction::Transfer::Exit;
@@ -527,13 +546,15 @@ bool decodeInstruction(const std::uint8_t* at,
         decoded.transfer = DecodedInstruction::Transfer::Exit;
     }
 
-    // Anything that hands control somewhere, by whatever means.
+    // The other instructions that transfer control: indirect calls and jumps,
+    // returns, software interrupts and system calls.
     //
-    // The addressing byte's middle field says which of the eight operations
-    // sharing 0xFF this is: two calls, two jumps, a push, and an increment or
-    // decrement. Only the middle four move control, and the two jumps are worse
-    // than the two calls: a jump's destination is decided at run time, so a
-    // sweep over the body cannot show it does not enter the bytes being taken.
+    // The reg field of the ModR/M byte selects one of the eight operations of
+    // opcode FF: an increment, a decrement, two calls, two jumps, a push and
+    // one reserved encoding. Only the middle four transfer control, and the two
+    // jumps are worse than the two calls: a jump's destination is decided at
+    // run time, so a sweep over the body cannot show that it does not enter the
+    // bytes being taken.
     if (!escaped && primaryOpcode == 0xFFU && modrmReg >= 2U && modrmReg <= 5U) {
         decoded.transfersControl = true;
         decoded.unprovableTarget = modrmReg == 4U || modrmReg == 5U;
@@ -546,7 +567,8 @@ bool decodeInstruction(const std::uint8_t* at,
             || primaryOpcode == 0xCBU || primaryOpcode == 0xCCU || primaryOpcode == 0xCDU
             || primaryOpcode == 0xCEU || primaryOpcode == 0xCFU)) {
         decoded.transfersControl = true;  // returns and software interrupts
-        // An interrupt comes back; a return does not.
+        // A software interrupt comes back to the next instruction; a return,
+        // IRET included, does not.
         decoded.transfer = (primaryOpcode == 0xCCU || primaryOpcode == 0xCDU
                             || primaryOpcode == 0xCEU)
             ? DecodedInstruction::Transfer::Call
@@ -564,9 +586,10 @@ bool decodeInstruction(const std::uint8_t* at,
 
     std::size_t immediate = 0;
     if ((form & formGroupUnary) != 0U) {
-        // Of the eight operations sharing this opcode only test carries an
-        // immediate, and the addressing byte's middle field says which one this
-        // is. The byte-wide member takes a byte whatever the operand size says.
+        // Of the eight operations of this opcode, only TEST (reg field 0 or 1)
+        // takes an immediate, and the reg field of the ModR/M byte selects the
+        // operation. F6, the byte-wide form, takes a one-byte immediate
+        // whatever the operand size.
         if (modrmReg <= 1U) {
             immediate = primaryOpcode == 0xF6U ? 1U : (operandSize16 ? 2U : 4U);
         }
@@ -586,17 +609,17 @@ bool decodeInstruction(const std::uint8_t* at,
 
     decoded.length = offset;
 
-    // Nothing on this architecture is longer than fifteen bytes, so a longer
-    // answer means the decode went wrong and reading it as an instruction would
-    // be reading somebody else's.
+    // An x86-64 instruction is at most fifteen bytes long, so a longer result
+    // means the decode went wrong and the extra bytes belong to other
+    // instructions.
     if (decoded.length > longestInstruction) {
         error = "the instruction decoded to " + std::to_string(decoded.length)
             + " bytes, and nothing here is longer than fifteen, so this decode is wrong";
         return false;
     }
-    // And it has to fit in what belongs to the thing being read. A symbol of one
-    // byte otherwise yields an instruction five bytes long, made of itself and
-    // whatever follows it.
+    // The instruction also has to fit in the bytes that belong to the code being
+    // read. Otherwise a symbol of one byte could yield an instruction five bytes
+    // long, made of its own byte and the bytes that follow it.
     if (decoded.length > available) {
         error = "the instruction at this address needs " + std::to_string(decoded.length)
             + " bytes and only " + std::to_string(available)
@@ -604,21 +627,22 @@ bool decodeInstruction(const std::uint8_t* at,
         return false;
     }
 
-    // Control forms keep their specific classification even where a table range
-    // includes their opcode. The planner refuses them anyway and says why, so
-    // this is a second answer to the same question and not the only one.
+    // movable is false for every control transfer, even where an approved
+    // table range includes its opcode. The planner refuses control transfers
+    // with their specific reasons before it checks movable, so this is a
+    // second check and not the only one.
     decoded.movable = movable && !decoded.relativeBranch && !decoded.transfersControl;
     return true;
 }
 
 namespace {
 
-// A summary of a run of bytes, for noticing that they changed.
+// A digest of a run of bytes (64-bit FNV-1a), for noticing that they changed.
 //
-// Not a defence against an arranged collision: it answers whether the function
-// is still the one that was swept, where the other answer means a second
-// patcher or a probe wrote to it. Allocates nothing, because it is recomputed
-// with every thread stopped.
+// It does not resist a deliberately constructed collision. It answers whether
+// the function is still the one that was swept, and a different digest means
+// that another patcher or a probe wrote to it. It does not allocate, because
+// it is recomputed while every thread is stopped.
 std::uint64_t digestOf(const std::uint8_t* const from, const std::size_t bytes) noexcept
 {
     std::uint64_t hash = 1469598103934665603ULL;
@@ -629,18 +653,19 @@ std::uint64_t digestOf(const std::uint8_t* const from, const std::size_t bytes) 
     return hash;
 }
 
-// The function's extent, which the sweep needs and nothing else provides:
-// from the dynamic symbol table, or from the .symtab of the object the
-// address is mapped from (elf_object.h).
+// The function's extent. The sweep needs it, and here it comes from the symbol
+// tables: the dynamic symbol table, or the .symtab of the object that contains
+// the address (functionAt, elf_object.h).
 //
-// The symbol has to start where the caller pointed, and has to be a function.
-// An address partway into a function is refused and not answered with that
-// function's entry: everything downstream would then plan against an entry
-// nobody asked for, so the sweep would measure the wrong body, the bytes taken
-// would come from the wrong place, and the jump would be written at the start
-// of a function the caller did not name. A pointer into data is refused for
-// the same reason, since relocating a prologue there would decode whatever the
-// bytes happen to be as instructions.
+// The symbol has to start at the address given by the caller, and it has to
+// be a function. An address partway into a function is refused instead of
+// being answered with that function's entry, because everything downstream
+// would then plan against an entry other than the requested address: the
+// sweep would measure the wrong body, the bytes taken would come from the
+// wrong place, and the jump would be written at the start of a function that
+// was not requested. A pointer into data is refused for the same reason, since
+// relocating a prologue there would decode whatever the bytes happen to be as
+// instructions.
 bool extentOf(void* const function, const std::uint8_t*& entry, std::size_t& bytes,
               std::string& error)
 {
@@ -653,13 +678,16 @@ bool extentOf(void* const function, const std::uint8_t*& entry, std::size_t& byt
     return true;
 }
 
-// Somewhere to put the copy, close enough that a moved operand naming its
-// address as a distance can still reach what it named.
+// Maps room for the copy close enough to the function that a moved operand
+// encoding an address as a distance still reaches that address.
 //
-// The correction is a signed thirty-two bit distance, so the copy has to sit
-// within two gigabytes of the original. Asking for an address near the function
-// is what makes that true. Falling back to anywhere still installs, as long as
-// nothing taken was position-dependent.
+// The correction is a signed thirty-two-bit distance, so the copy has to be
+// within two gigabytes of the original, and asking for an address near the
+// function achieves that. When every nearby attempt fails, the pages are
+// mapped anywhere. The install then succeeds only if those pages happen to be
+// within reach of the function, because the jump back at the end of the copy
+// (writeRelativeJump) and every adjusted operand or re-encoded branch are
+// refused when their distance does not fit in thirty-two bits.
 void* allocateNear(const std::uint8_t* const target, const std::size_t bytes)
 {
     const std::size_t page = runtime_agent::pageSize();
@@ -670,16 +698,18 @@ void* allocateNear(const std::uint8_t* const target, const std::size_t bytes)
     const auto base = runtime_agent::pageBase(reinterpret_cast<std::uintptr_t>(target), page);
     const auto stride = static_cast<std::uintptr_t>(page);
 
-    // Outward from the function in both directions, staying well inside the
-    // reach of a thirty-two bit displacement.
+    // The search goes outward from the function in both directions, in steps
+    // that double up to one gigabyte, well inside the two-gigabyte reach of a
+    // thirty-two-bit displacement.
     constexpr std::uintptr_t limit = 1ULL << 30U;
     for (std::uintptr_t step = stride; step < limit; step *= 2U) {
-        // Below the function only while there is room below it. These are
-        // unsigned, so a step larger than the address wraps to somewhere near
-        // the top of the space, and every attempt at that address fails for a
-        // reason that has nothing to do with the search. A binary linked at a
-        // fixed low address reaches that within a few doublings, and the whole
-        // low half of the search would quietly stop happening.
+        // The search goes below the function only while there is room below
+        // it. The addresses are unsigned, so a step larger than the address
+        // would wrap to near the top of the address space, and every attempt
+        // there would fail for a reason unrelated to the search. For a binary
+        // linked at a fixed low address, the step exceeds the address within a
+        // few doublings, and without this check every later attempt below the
+        // function would fail, so the search would continue only above it.
         const std::uintptr_t below = step <= base ? base - step : 0U;
         const std::uintptr_t candidates[]{base + step, below};
         for (const std::uintptr_t candidate : candidates) {
@@ -724,12 +754,13 @@ void* allocateNear(const std::uint8_t* const target, const std::size_t bytes)
 
 namespace {
 
-// A direct jump in the bytes taken, re-encoded for its new place: the four
-// forms with a rel32 encoding (Jcc rel8 and rel32, JMP rel8 and rel32), each
-// written as its rel32 form, which reaches the same destination from the copy
-// when the copy is within reach of it. Everything else that branches by a
-// distance (a call, LOOP and JCXZ, which have no rel32 form, a prefixed branch)
-// is not re-encoded. delta is the distance the original names, from its end.
+// A direct jump in the bytes taken, re-encoded for its new place. The four
+// forms that have a rel32 encoding (Jcc rel8 and rel32, JMP rel8 and rel32)
+// are each written in their rel32 form, and the rel32 form reaches the same
+// destination from the copy as long as the copy is within two gigabytes of
+// it. relocatableBranch refuses every other branch by a distance: a call,
+// LOOP and JCXZ (these two have no rel32 form) and a branch with a prefix.
+// delta is the distance encoded in the original, measured from its end.
 struct RelocatedBranch {
     std::uint8_t opcode[2] = {0, 0};
     std::size_t opcodeBytes = 0;
@@ -792,8 +823,9 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
         return false;
     }
 
-    // A landing pad stays where it is. Writing over it would leave every
-    // indirect call to this function faulting on a machine enforcing them.
+    // A landing pad stays where it is. Writing over it would make every
+    // indirect call to this function fault on a machine that enforces indirect
+    // branch tracking.
     const std::uint8_t* patchAt = entry;
     bool keepsLandingPad = false;
     if (functionBytes >= sizeof(landingPad)
@@ -802,7 +834,7 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
         keepsLandingPad = true;
     }
 
-    // Whole instructions, until there is room for the jump.
+    // Whole instructions are taken until there is room for the jump.
     std::size_t taken = 0;
     while (taken < entryJumpBytes) {
         const std::size_t reached = static_cast<std::size_t>(patchAt - entry) + taken;
@@ -823,8 +855,8 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
             return false;
         }
         // A direct jump is re-encoded in the copy to reach the same place
-        // (relocatableBranch). One whose destination is strictly inside the
-        // bytes taken is refused by the sweep below, like any branch there.
+        // (relocatableBranch). If its destination is inside the bytes taken,
+        // the sweep below refuses it, as it refuses every branch into them.
         if (decoded.relativeBranch && decoded.transfer != DecodedInstruction::Transfer::Call
             && !decoded.unprovableTarget) {
             RelocatedBranch branch;
@@ -876,10 +908,11 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
         taken += decoded.length;
     }
 
-    // The whole body, for anything jumping back into what would be taken.
-    // As integers, for the same reason the target is: a branch reaching another
-    // function gives an address outside these bytes, and comparing that with
-    // the relational operators on pointers is undefined once it leaves them.
+    // The whole body is swept for a branch back into the bytes that would be
+    // taken. The bounds are integers for the same reason as the branch target:
+    // a branch that reaches another function gives an address outside these
+    // bytes, and comparing that address with pointer bounds through the
+    // relational operators is undefined once it leaves them.
     const auto takenBegin = reinterpret_cast<std::uintptr_t>(patchAt);
     const auto takenEnd = takenBegin + taken;
 
@@ -898,9 +931,10 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
         }
 
         // An indirect jump anywhere in the body takes its destination at the
-        // moment it runs, so nothing read here can show it does not land in the
-        // bytes being taken. The sweep's whole claim is that no branch enters
-        // them, and one of these makes that claim unavailable.
+        // moment it runs, so the bytes read here do not show whether its
+        // destination is inside the bytes being taken. The sweep exists to
+        // conclude that every branch stays out of them, and a single indirect
+        // jump prevents that conclusion.
         if (decoded.unprovableTarget) {
             std::ostringstream message;
             message << "the instruction at offset " << offset
@@ -912,10 +946,10 @@ bool planPrologueRelocation(void* const function, ProloguePlan& plan, std::strin
             return false;
         }
 
-        // The first overwritten byte counts. A loop back to exactly there
-        // lands on the jump that was written, so the body starts calling the
-        // replacement, and the original handed out no longer behaves as the
-        // function did.
+        // The first overwritten byte counts too. A loop back to exactly that
+        // byte arrives at the written jump, so the body would start calling the
+        // replacement, and the copy given out as the original would no longer
+        // behave as the function did.
         if (decoded.relativeBranch && decoded.branchTarget >= takenBegin
             && decoded.branchTarget < takenEnd) {
             std::ostringstream message;
@@ -962,17 +996,18 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
 
     auto* const patchAt = static_cast<std::uint8_t*>(plan.patchAddress);
 
-    // Where the replacement is does not matter, because the entry reads its
-    // destination from a word instead of naming it. What has to be near is that
-    // word, and it is placed here.
+    // The replacement can be anywhere, because the entry reads its destination
+    // from a word instead of encoding the destination itself. The word has to
+    // be near the entry, and it is placed here.
     //
-    // Two pages from one mapping, so both are near the entry. The first holds
-    // the copy and is made executable; the second holds the word and stays
-    // writable, because choosing what runs is a store into it. They cannot
-    // share a page: a page that is both executable and writable is one this
-    // does not need and should not ask for.
+    // The copy's pages and the word's page come from one mapping, so all of
+    // them are near the entry. The copy's pages are made executable; the
+    // word's page stays writable, because choosing the destination is a store
+    // into it. They are kept on separate pages because a page that is both
+    // executable and writable is not needed here and should not be requested.
     const std::size_t page = runtime_agent::pageSize();
-    // The copy's length: a re-encoded branch grows to its four-byte form.
+    // The copy's length. A re-encoded branch is longer in the copy, because it
+    // takes its four-byte form.
     std::size_t relocatedBytes = 0;
     for (std::size_t at = 0; at < plan.takenBytes;) {
         DecodedInstruction decoded;
@@ -1005,25 +1040,29 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
         return false;
     }
 
-    // The word the entry will read, at the start of the second page and
-    // therefore aligned.
+    // The word to be read by the entry's jump, at the start of the page after
+    // the copy's pages, and therefore aligned.
     auto* const selection = new (static_cast<std::uint8_t*>(trampoline) + codeBytes)
         std::atomic<void*>(nullptr);
 
     auto* const copy = static_cast<std::uint8_t*>(trampoline);
-    // Reached through a pointer, which is an indirect branch, so it begins with
-    // a landing pad whatever the target did.
+    // The copy is reached through a pointer, so a call to it is an indirect
+    // branch, and the copy begins with a landing pad whether or not the target
+    // does.
     std::memcpy(copy, landingPad, sizeof(landingPad));
-    // From what the plan recorded, not from the function. Reading the live
-    // bytes here means a writer changing them during this copy and putting them
-    // back before the comparison below leaves a trampoline holding half of each
-    // while the check finds nothing wrong. The plan already owns the bytes it
-    // decided about, and those are the ones being moved.
-    // Copied instruction by instruction, since a re-encoded branch is longer
-    // than the original: offset is where it sat, emitted where it now sits.
+    // The copy is built from the bytes recorded in the plan, not from the
+    // function. If the live bytes were read here, a writer could change them
+    // during this copy and put them back before the comparison below, and the
+    // trampoline would hold part of each version while the check passes. The
+    // plan holds a copy of the bytes chosen during planning, and those are the
+    // bytes being moved.
     //
-    // Every operand naming an address as a distance from where it sat has to
-    // name the same address from where it now sits.
+    // The bytes are copied one instruction at a time, because a re-encoded
+    // branch is longer than the original: offset is the instruction's position
+    // in the original, and emitted is its position in the copy.
+    //
+    // Every operand that encodes an address as a distance from its old
+    // position has to reach the same address from its new position.
     std::size_t offset = 0;
     std::size_t emitted = 0;
     while (offset < plan.takenBytes) {
@@ -1040,8 +1079,9 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
         std::string branchWhy;
         if (decoded.relativeBranch
             && relocatableBranch(plannedAt, decoded.length, branch, branchWhy)) {
-            // The destination the original names, as an integer like the
-            // planner's target, and the same destination from the copy.
+            // The destination encoded in the original, computed as an integer
+            // like the planner's target, and the distance to the same
+            // destination from the copy.
             const auto destination = static_cast<std::intptr_t>(
                 reinterpret_cast<std::uintptr_t>(patchAt) + offset + decoded.length
                 + static_cast<std::uintptr_t>(branch.delta));
@@ -1073,10 +1113,11 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
             std::memcpy(&displacement, plannedAt + decoded.displacementOffset,
                         sizeof(displacement));
 
-            // The original's end is formed as an integer for the same reason as
-            // the branch target above: patchAt points into the function being
-            // moved, which is not an array object this program declared. The
-            // copy is our own mapping, so that one stays a pointer.
+            // The original's end is computed as an integer for the same reason
+            // as the branch target above: patchAt points into the function
+            // being moved, and this program did not declare the function's
+            // bytes as an array object. The copy is this program's own mapping,
+            // so its address stays a pointer.
             const auto originalEnd = static_cast<std::intptr_t>(
                 reinterpret_cast<std::uintptr_t>(patchAt) + offset + decoded.length);
             const auto copiedEnd = reinterpret_cast<std::intptr_t>(copiedAt + decoded.length);
@@ -1111,21 +1152,23 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
     __builtin___clear_cache(static_cast<char*>(trampoline),
                             static_cast<char*>(trampoline) + trampolineBytes);
 
-    // Everything that allocates is done before anything is parked.
+    // Everything that allocates is done before any thread is parked.
     //
     // StopTheWorldQuiescer stops threads wherever they are, including inside
-    // malloc holding its lock. An allocation after that waits for a lock whose
-    // holder cannot run until the lease is released, and the lease is held by
-    // the thread doing the allocating. So the bytes to write, the room to save
-    // the old ones into, and every part of the record that owns memory are
-    // prepared here, and what runs under the lease only compares, copies and
-    // stores. The prepared backend states the same rule over its own write.
+    // malloc while it holds its lock. An allocation after that would wait for
+    // a lock whose holder cannot run until the lease is released, and the
+    // thread doing the allocation holds the lease. So the bytes to write, the
+    // storage for the old bytes, and every part of the record that owns memory
+    // are prepared here, and the code under the lease only compares, copies
+    // and stores. The prepared backend follows the same rule for its own
+    // write.
     std::vector<std::uint8_t> written(plan.takenBytes, 0x90U);
     // jmp qword ptr [rip+disp32]. The distance is from the end of this
-    // instruction to the word, and the word holds where to go.
-    // Formed as an integer, like the two above: patchAt points into the
-    // function being patched, and advancing it past the jump is arithmetic on
-    // an object this program never declared.
+    // instruction to the word, and the word holds the destination.
+    //
+    // The end is computed as an integer, like the two above: patchAt points
+    // into the function being patched, and advancing it past the jump would be
+    // pointer arithmetic outside any object declared by this program.
     const auto fromEnd = static_cast<std::intptr_t>(
         reinterpret_cast<std::uintptr_t>(patchAt) + entryJumpBytes);
     const auto toSlot = reinterpret_cast<std::intptr_t>(selection);
@@ -1142,19 +1185,19 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
     const auto narrowed = static_cast<std::int32_t>(reach);
     std::memcpy(written.data() + 2, &narrowed, sizeof(narrowed));
 
-    // Storage for what the entry holds now, so copying it under the lease is a
-    // memcpy into room that already exists. The record's own vectors are filled
-    // in here too; the fields that say a write happened are not, because a
-    // caller reads selection to tell a refusal from a partial write.
+    // Storage for the entry's current bytes, so that copying them under the
+    // lease is a memcpy into storage that already exists. The record's own
+    // vectors are filled in here too. The fields that report a write are not,
+    // because a caller reads selection to tell a refusal from a partial write.
     installed.savedBytes.assign(plan.takenBytes, 0U);
     installed.plan = plan;
     installed.installedBytes = written;
 
-    // Several bytes change at once, so a thread standing inside them would run
-    // the join of what was there and what is arriving. That range is exactly
-    // what a policy able to account for threads has to be asked about, and it
-    // is the same range nothing may jump into, which is the question the sweep
-    // answers because no policy can.
+    // Several bytes change at once, so a thread executing inside them would
+    // run a mix of the old and the new bytes. A quiescer that accounts for
+    // threads has to be asked about exactly that range. Branches into the same
+    // range were ruled out by the sweep, because a quiescer does not check
+    // branches.
     std::unique_ptr<QuiescenceLease> lease =
         quiescer.acquire(WriteRegion{plan.patchAddress, plan.takenBytes}, error);
     if (lease == nullptr) {
@@ -1163,24 +1206,26 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
         return false;
     }
 
-    // The bytes have to still be the ones that were swept. Anything may write
-    // to a function's entry between planning and now: another patcher, a probe,
-    // a debugger. If they changed, what was copied into the trampoline is not
-    // what is here, and the conclusion that nothing branches into these bytes
-    // was reached about different instructions. Compared with execution stopped,
-    // because comparing while they can change answers nothing.
-    // Two separate questions with two separate answers. The bytes being moved
-    // decide whether what was copied is what is there. The whole body decides
-    // whether the sweep's conclusion still holds, and changing a later
-    // instruction into a branch back into the opening leaves the opening equal.
+    // The bytes have to be the ones that were swept. Anything may write to a
+    // function's entry between planning and now: another patcher, a probe or a
+    // debugger. If the bytes changed, the trampoline holds a copy of different
+    // bytes, and the sweep's conclusion about branches into these bytes was
+    // reached about different instructions. They are compared while execution
+    // is stopped, because a comparison made while they can still change would
+    // be out of date at once.
+    //
+    // The opening and the body are two separate checks. The bytes being moved
+    // show whether the copy matches the entry. The whole body shows whether
+    // the sweep's conclusion still holds, and changing a later instruction into
+    // a branch back into the opening leaves the opening unchanged.
     const bool openingMatches =
         std::memcmp(patchAt, plan.expectedBytes.data(), plan.takenBytes) == 0;
     const bool bodyMatches =
         digestOf(static_cast<const std::uint8_t*>(plan.entry), plan.functionBytes)
         == plan.bodyDigest;
     if (!openingMatches || !bodyMatches) {
-        // Threads first: formatting the refusal can wait on a lock a parked
-        // thread is holding.
+        // Release the threads first: formatting the refusal can wait on a lock
+        // held by a parked thread.
         lease.reset();
         (void)::munmap(trampoline, mappedBytes);
         installed = RelocatedPrologue{};
@@ -1195,21 +1240,22 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
         return false;
     }
 
-    // What the entry reaches from its first call, in the word before the jump
-    // that reads it exists. A caller with nothing to select yet asks for the
-    // copy, which runs the original: installing early is a write and nothing
-    // else, and choosing comes afterwards.
+    // The word holds the entry's destination before the jump that reads it
+    // exists, so the first call through the jump already goes there. A caller
+    // that is not selecting a replacement yet passes null and gets the copy,
+    // so the entry keeps running the original function: the install is then
+    // only a write, and the choice comes afterwards.
     selection->store(replacement != nullptr ? replacement : copy,
                      std::memory_order_release);
 
-    // Into room taken above, so this is a copy and not an allocation.
+    // This copies into storage reserved above, so it does not allocate.
     std::memcpy(installed.savedBytes.data(), patchAt, plan.takenBytes);
 
     const TextWriteResult result = writer.write(patchAt, written.data(), written.size());
 
-    // Threads go here, before anything below can allocate. What is left is
-    // reading the result, filling in scalar fields, and possibly building an
-    // error string, and the last of those takes the allocator.
+    // The threads are released here, before anything below can allocate. The
+    // rest reads the result, fills in scalar fields and may build an error
+    // string, and building the string takes the allocator.
     lease.reset();
 
     if (!result.changedBytes()) {
@@ -1219,8 +1265,8 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
         return false;
     }
 
-    // Scalars, and the fields a caller reads to tell a partial write from a
-    // refusal. The vectors are filled in above, before the lease.
+    // The scalars, including the fields read by a caller to tell a partial
+    // write from a refusal. The vectors were filled in above, before the lease.
     installed.trampoline = trampoline;
     installed.trampolineBytes = trampolineBytes;
     installed.mappedBytes = mappedBytes;
@@ -1228,9 +1274,9 @@ bool installRelocatedPrologue(const ProloguePlan& plan,
     installed.original = copy;
 
     if (!result.complete()) {
-        // The bytes changed and the mapping could not be put back. The entry
-        // reaches the replacement as asked, and something that should be
-        // read-only is not, so the caller is told both.
+        // The bytes changed, and the protection of the mapping could not be
+        // restored. The entry reaches the requested destination, and the page
+        // that holds the entry is still writable, so the caller is told both.
         error = result.message();
         return false;
     }
@@ -1253,25 +1299,26 @@ bool restoreRelocatedPrologue(const RelocatedPrologue& installed,
         return false;
     }
 
-    // The same bytes going back, so the same question about them.
+    // The restore writes the same bytes as the install, so it asks the
+    // quiescer about the same range.
     std::unique_ptr<QuiescenceLease> lease = quiescer.acquire(
         WriteRegion{installed.plan.patchAddress, installed.plan.takenBytes}, error);
     if (lease == nullptr) {
         return false;
     }
 
-    // The entry has to still hold what this record's install put there.
+    // The entry has to hold the bytes written by this record's install.
     //
-    // Installing compares the opening and the body before writing, and restore
-    // had no equivalent: it wrote savedBytes back whenever the record looked
-    // filled in. A record outliving its claim on the entry would then put its
-    // bytes over whatever holds the entry now, which is the newer install, and
-    // the caller would be told it succeeded.
+    // Installing compares the opening and the body before writing, and the
+    // restore compares the entry with installedBytes for the same reason.
+    // Without that check, a record that outlived its claim on the entry would
+    // put its bytes over the newer install that holds the entry now, and the
+    // caller would be told that the restore succeeded.
     if (std::memcmp(installed.plan.patchAddress, installed.installedBytes.data(),
                     installed.installedBytes.size())
         != 0) {
-        // Threads first: building the message can wait on a lock a parked
-        // thread holds.
+        // Release the threads first: building the message can wait on a lock
+        // held by a parked thread.
         lease.reset();
         error = "this entry no longer holds what installing wrote, so this record is not the "
                 "one describing it and putting these bytes back would overwrite whatever "
@@ -1283,15 +1330,15 @@ bool restoreRelocatedPrologue(const RelocatedPrologue& installed,
         writer.write(installed.plan.patchAddress, installed.savedBytes.data(),
                      installed.savedBytes.size());
 
-    // Threads go before anything composes a message, for the reason the check
-    // above gives.
+    // The threads are released before a message is built, for the reason
+    // given at the check above.
     lease.reset();
 
     if (result.changedBytes() && !result.complete()) {
-        // The entry holds the function's own bytes again and the page is
-        // writable. Reporting that as a failure would say the restore did not
-        // happen, and a caller acting on it would put the same bytes back over
-        // themselves or leave the entry described as still redirected.
+        // The entry holds the function's own bytes again, and its page is still
+        // writable. Reporting that as a failure would say that the restore did
+        // not happen, and a caller acting on it would write the same bytes back
+        // over themselves or keep describing the entry as redirected.
         error = result.message()
             + "; the entry holds the function's own bytes again, and the page it is on is "
               "still writable, which repairing needs no code write and no stop";
@@ -1302,7 +1349,7 @@ bool restoreRelocatedPrologue(const RelocatedPrologue& installed,
         return false;
     }
 
-    // The copy stays mapped. A replacement was handed its address and may still
+    // The copy stays mapped. A replacement was given its address and may still
     // hold it, and a thread may be executing inside it now.
     return true;
 }
