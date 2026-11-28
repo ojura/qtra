@@ -1,16 +1,18 @@
-// A scene provider that changes a widget inside the cube's paint, for the
-// scene's record of such changes (sceneDepth.providerWidgetChanges,
-// include/demo/scene.h) to count, read by tests/test_scene_provider_changes.py
-// on a private host.
+// This module adds a scene provider that changes a widget inside the cube's
+// paint. The scene counts each such change in its record
+// (sceneDepth.providerWidgetChanges, include/demo/scene.h), and
+// tests/test_scene_provider_changes.py reads that record on a private host.
 //
 // Requests, run under gui:
 //
-//   {"action": "start"}   adds a provider to the cube's scene that moves a
-//     label of this module's own by one pixel each time the scene records a
-//     frame, and shows it the first time. The label is a child of the cube's
-//     window and holds a name, so the record names it.
-//   {} or {"action": "status"}   answers the scene's status, or null without
-//     a scene.
+//   {"action": "start"}   adds a provider to the cube's scene. The provider
+//     moves the module's own label one pixel to the right each time the scene
+//     records a frame, back to x = 1 once it has reached x = 40, and shows the
+//     label the first time. The label is a child of the cube's window and has
+//     an object name, so the record identifies it by that name.
+//   {} or {"action": "status"}   answers with the scene's status under
+//     "scene", or null while the module does not hold a scene, as before
+//     "start".
 //
 // The release removes the provider and deletes the label.
 

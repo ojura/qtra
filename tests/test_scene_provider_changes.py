@@ -1,9 +1,11 @@
-"""A scene provider runs inside the cube's paint, and a widget it shows,
-hides, moves, resizes, restyles or raises there is repainted in a pass of the
-window of its own. The scene counts each such change by the provider's owner
-and by the change, with the last ones (sceneDepth.providerWidgetChanges,
-include/demo/scene.h), read here through tests/scene_provider_probe.cpp on a
-private host: its provider moves a label of its own on each recorded frame."""
+"""A scene provider runs inside the cube's paint, and a widget shown, hidden,
+moved, resized, restyled or raised there by the provider is repainted in a
+separate pass of the window. The scene counts each such change by the
+provider's owner and by the change, and keeps the last providerChangeRecords
+(16) of them (sceneDepth.providerWidgetChanges, include/demo/scene.h). This
+test reads that record through tests/scene_provider_probe.cpp on a private
+host; the probe's provider moves a label of the probe's own on each recorded
+frame."""
 
 from __future__ import annotations
 
