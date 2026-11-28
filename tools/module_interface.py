@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The host interface a module was compiled against, and the one a host was
-built from.
+"""Record and compare the host interface used to compile a module and the
+interface used to build a host.
 
-A module reads the host's types at offsets fixed when it is compiled, so what
-decides whether it may run in a host is whether the declarations it compiled
-against are the ones the host was built from. That is recorded on both sides
-in the same form, by this file and nothing else:
+A module reads the host's types at offsets fixed when it is compiled, so it
+may run in a host only when it was compiled against the declarations used to
+build the host. Both sides are recorded in the same form, and this module is
+the only code that writes the record:
 
     {"headers": {path: {"digest": d, "blob": b, "as": [spelled, ...],
                         "compared": false}},
@@ -14,78 +14,88 @@ in the same form, by this file and nothing else:
      "sourceBlobs": {path: b}, "revision": {"commit": c, "differsFromCommit": [path, ...]},
      "shares": [{"object": name, "header": path, "identity": i}, ...]}
 
-  headers  every header the compiler read, keyed by where it is: its path in
-           the source tree ("source:include/agent/patch_manager.h") or the
-           build tree ("build:generated/x.h"), and anything else (Qt, the C++
-           and C libraries) by absolute path.
-    digest   of the header's text with comments removed and whitespace
-             collapsed, so editing a comment or reformatting leaves it equal.
-             This is what is compared.
+  headers  every header read by the compiler, keyed by its location: its path
+           in the source tree ("source:include/agent/patch_manager.h") or the
+           build tree ("build:generated/x.h"), and any other header (Qt, the
+           C++ and C libraries) by absolute path.
+    digest   the digest of the header's text with comments removed and
+             whitespace collapsed, so editing a comment or reformatting leaves
+             it equal. The comparison uses this field.
     blob     the git blob id of the header's content, for a header in the
              source tree, so the text can be fetched again from the
              repository; recording writes the blob into the object database.
-    as       how the source spelled it, when it was found through a -I or
-             -iquote directory ("include:agent/patch_manager.h"), so another
-             checkout, or a changed copy placed earlier on the search path,
-             is compared with the host's.
-    compared false for a header the check leaves out:
+    as       the name written in the source, when the header was found
+             through a -I or -iquote directory
+             ("include:agent/patch_manager.h"), so a header from another
+             checkout, or a changed copy placed earlier on the search path, is
+             compared with the host's.
+    compared false for a header left out of the check:
              include/agent/agent_abi.h, whose structures are versioned by
-             their struct_size fields, which the host and the module check.
-  layout   the historical digest of the driver's basename and layout options.
-           Old readers compare it and shared object identities still use it.
-  toolchain  the actual producer compiler family and version, effective C++
-             ABI version, and the options that decide type layout.
-  sources  the translation units, named like headers. sourceDir and buildDir
+             their struct_size fields, and the host and the module check those
+             fields.
+  layout   the digest of the driver's basename and of the layout options in
+           their historical form (LEGACY_LAYOUT_FLAG_PREFIXES). Readers built
+           before the toolchain field compare it, and the identities of shared
+           objects use it.
+  toolchain  the compiler family and version that produced the binary, the
+             effective C++ ABI version, and the options that decide type
+             layout.
+  sources  the translation units, keyed like headers. sourceDir and buildDir
            give the actual directories even when the compiler remaps paths in
-           debug information and __FILE__. A module the build oracle built also records
-           the unit whose flags it took (context, named like a header) and the
-           oracle's options (oracleOptions: extra, optimization,
-           respectAccessControl), with which agentctl builds it again.
-  sourceBlobs  the git blob id of each translation unit in the source tree, written
-           into the object database as the headers' are, so the exact text a
-           binary was compiled from can be fetched again, also when it was never
-           committed.
+           debug information and __FILE__. A module built by the build oracle
+           also records the unit whose flags were taken by the oracle
+           (context, keyed like a header) and the oracle's options
+           (oracleOptions: extra, optimization, respectAccessControl), and
+           agentctl uses them to build the module again.
+  sourceBlobs  the git blob id of each translation unit in the source tree,
+           written into the object database as the headers' blobs are, so the
+           exact source text of a binary can be fetched again, also when it was
+           never committed.
   revision the source tree's HEAD when the binary was recorded (commit), and
-           the recorded files in the source tree whose content is not HEAD's
-           (differsFromCommit): empty when the binary was built from that
-           commit's files as committed. A host reports it in hello as builtFrom.
-           A tool that needs a function's code as the host has it takes the
-           unit by its blob; the commit is for reading the history around it.
-  shares   the objects the module shares with other modules
-           (include/agent/shared_object.h), one per class it joins: the
+           the recorded files in the source tree whose content differs from
+           HEAD's (differsFromCommit): empty when the binary was built from
+           that commit's files as committed. A host reports it in hello as
+           builtFrom. A tool that needs a function's code as built into the
+           host takes the unit by its blob; the commit serves for reading the
+           history around it.
+  shares   the objects shared by the module with other modules
+           (include/agent/shared_object.h), one for each class it joins: the
            object's name, the header that defines the class, and the identity
-           of that code as this module compiled it, which write_record also
-           writes into the module's join record. Empty when it joins none.
-           shared_splits compares identities; admission does not.
-  keep     what a change to the running host keeps of the module, as the
-           module declares it in its source (QTRA_KEEP,
-           include/agent/module_handover.h): {"objects": [name or path of
-           names, ...], "requests": [{"request": {...}, "fields": {path:
-           rule}}, ...]}, checked by keep_declaration, which names the rules
-           (KEEP_RULES). agentctl's checks before and after a change read it
-           from each installed generation's file (tools/host_state.py).
-           Absent when the module declares nothing.
+           of the class's code as compiled by this module. write_record also
+           writes the identity into the module's join record. The list is
+           empty when the module does not join a shared object. shared_splits
+           compares identities; admission does not.
+  keep     the module's declaration, in its source (QTRA_KEEP,
+           include/agent/module_handover.h), of the state to be kept by a
+           change to the running host: {"objects": [name or path of names,
+           ...], "requests": [{"request": {...}, "fields": {path: rule}},
+           ...]}. keep_declaration checks it against the rules in KEEP_RULES.
+           agentctl's checks before and after a change read it from each
+           installed generation's file (tools/host_state.py). The field is
+           absent when the module does not declare a keep.
 
-Two records agree when every header both read has the same digest, and the
-layouts agree. sourceBlobs, revision, buildDir, context and oracleOptions
-describe where a binary came from and how it was built, and are not compared
-(PROVENANCE). Both read a header when they name the same file by either name:
-the same path, or a spelling in common, so a file one side reached through a
-search directory and the other by a relative path is still compared. A header
-only one side read decides nothing about the other's types.
+Two records agree when every header read by both has the same digest, and
+their toolchains agree; for a host record without a toolchain field, the
+legacy layout digests must agree instead. sourceBlobs, revision, buildDir,
+context and oracleOptions describe the origin of a binary and how it was
+built, and are not compared (PROVENANCE). Both records read a header when
+they refer to the same file by either key: the same path, or a spelling in
+common, so a file reached by one side through a search directory and by the
+other through a relative path is still compared. A header read by only one
+side is not compared, because the other side's types do not depend on it.
 
-The record is written into the ELF file as a section the loader never maps,
-.qtra_interface, so the host reads it from the file without running anything
-in the module, and the host reads its own from /proc/self/exe, which a rebuild
-cannot replace under a running process. The host's comparison is
-src/agent/module_interface.cpp; admits() here is the same rule for tools that
-decide before asking the host, and tests/test_module_interface.py checks the
-two give the same answers.
+The record is written into the ELF file as the section .qtra_interface. The
+loader does not map that section, so the host reads the record from the file
+without running any code of the module, and it reads its own record from
+/proc/self/exe; a rebuild cannot replace that file under a running process.
+The host's comparison is in src/agent/module_interface.cpp, and admits() here
+implements the same rule for tools that decide before asking the host;
+tests/test_module_interface.py checks that the two give the same answers.
 
-What is compared depends on header contents and compile options only. It does
-not depend on the host binary, so building a module does not need the host
-linked, and relinking the host without changing a header leaves every record's
-comparison as it was.
+The compared fields depend only on header contents and compile options, and
+not on the host binary. Building a module therefore does not need a linked
+host, and relinking the host without changing a header leaves the result of
+every comparison as it was.
 """
 
 from __future__ import annotations
@@ -105,8 +115,9 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
-# Run as a script, this file is also the module module_interface, so a module that
-# imports module_interface gets this one, with the same classes.
+# When this file runs as a script, it registers itself as the module
+# module_interface, so a module that imports module_interface gets this module
+# and its classes, not a second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("module_interface", sys.modules[__name__])
 
@@ -116,25 +127,26 @@ from cpu_weight import run_in_background  # noqa: E402
 import elf_file  # noqa: E402
 
 SECTION = ".qtra_interface"
-# The section QTRA_KEEP puts a module's declaration in (keep).
+# The section that holds a module's QTRA_KEEP declaration (keep).
 KEEP_SECTION = ".qtra_keep"
-# The rules a declared field follows from the reading before a change to the
-# one after it (tools/host_state.py compares by them).
+# The rules for a declared field, from the reading before a change to the
+# reading after it (tools/host_state.py compares by them).
 KEEP_RULES = {
     "equal": "the value after equals the value before",
     "rising": "a number that is the same or larger after",
     "changes": "the value may change; both values are reported",
 }
-# How a header's digest is made. A running host keeps the record it was built
-# with for as long as it runs, so a record made another way is reported as
-# such and not as differing headers.
+# How a header's digest is made. A running host keeps its build's record for
+# as long as it runs, so a record made with another method is reported as such
+# and not as differing headers.
 DIGEST_METHOD = "declarations without comments, whitespace collapsed"
-# Left out of the comparison, because struct_size versions its structures.
+# agent_abi.h is left out of the comparison, because struct_size versions its
+# structures.
 NOT_COMPARED = frozenset({"source:include/agent/agent_abi.h"})
 
 
-# Kept unchanged for native readers built before toolchain evidence and for
-# existing shared class identities.
+# These prefixes stay unchanged for native readers built before the toolchain
+# field, and for the identities of existing shared classes.
 LEGACY_LAYOUT_FLAG_PREFIXES = (
     "-std=", "-m", "-fabi-version", "-fpack-struct", "-fshort-enums", "-fshort-wchar",
     "-D_GLIBCXX", "-U_GLIBCXX", "-D_FILE_OFFSET_BITS", "-D_TIME_BITS", "-frtti", "-fno-rtti",
@@ -157,9 +169,9 @@ Places = Sequence[tuple[str, Path]]
 
 
 def declarations_digest(text: str) -> str:
-    """The digest of a header's text without its comments and with its
-    whitespace collapsed, so only a change to what the compiler reads changes it.
-    String and character literals are kept as they are."""
+    """Return the digest of a header's text without its comments and with its
+    whitespace collapsed, so only a change to the text read by the compiler
+    changes it. String and character literals are kept as they are."""
     parts: list[str] = []
     for token in _TOKENS.findall(text):
         if token.startswith(("//", "/*")) or token.isspace():
@@ -179,8 +191,8 @@ def declarations_digest(text: str) -> str:
 
 
 def trees(build_dir: Path) -> list[tuple[str, Path]]:
-    """The build and source trees of a build directory, the build tree first,
-    since it sits inside the source tree."""
+    """Return the build and source trees of a build directory, the build tree
+    first, because it is inside the source tree."""
     cache = (build_dir / "CMakeCache.txt").read_text().splitlines()
     source = next(line.split("=", 1)[1] for line in cache
                   if line.startswith("CMAKE_HOME_DIRECTORY"))
@@ -188,9 +200,10 @@ def trees(build_dir: Path) -> list[tuple[str, Path]]:
 
 
 def search_directories(arguments: Sequence[str]) -> list[Path]:
-    """The -I and -iquote directories of one compilation, in the order searched
-    for a quoted include. -isystem directories are left out: what is found there
-    is the same file for every checkout and is named by its absolute path."""
+    """Return the -I and -iquote directories of one compilation, in the order
+    searched for a quoted include. -isystem directories are left out: a file
+    found there is the same file for every checkout and is keyed by its
+    absolute path."""
     quote: list[str] = []
     plain: list[str] = []
     index = 0
@@ -209,7 +222,7 @@ def search_directories(arguments: Sequence[str]) -> list[Path]:
 
 
 def place_name(path: Path | str, places: Places) -> str:
-    """A file named by its place in the source or build tree, or by its
+    """Return the key of a file: its place in the source or build tree, or its
     absolute path outside them."""
     resolved = Path(path).resolve()
     for label, tree in places:
@@ -221,8 +234,8 @@ def place_name(path: Path | str, places: Places) -> str:
 
 
 def spelled_name(path: Path | str, searched: Sequence[Path]) -> str | None:
-    """How a source names a header it reaches through a search directory: its
-    path below the first such directory that holds it."""
+    """Return the name used by a source for a header found through a search
+    directory: its path below the first such directory that holds it."""
     resolved = Path(path).resolve()
     for directory in searched:
         try:
@@ -261,11 +274,12 @@ def effective_layout_flags(flags: Sequence[str]) -> list[str]:
 
 
 def toolchain_record(arguments: Sequence[str], directory: Path, source: Path) -> dict[str, Any]:
-    """Ask this unit's compiler for its version and the ABI its options select.
+    """Ask this unit's compiler for its version and the ABI selected by its
+    options.
 
     Run the unit's driver or launcher from its own directory with the same
     compiler options. Use an empty unit and leave out forced headers and
-    overrides of the compiler macros this probe reads.
+    overrides of the compiler macros read by this probe.
     Keep layout-affecting options in order: the last of conflicting options
     wins. The compiler's ABI macro already accounts for -fabi-version, including
     its default and repeated values.
@@ -311,9 +325,10 @@ def layout_digest(arguments: Sequence[str]) -> str:
 
 
 def preprocessor_command(arguments: Sequence[str], directory: Path, source: Path) -> list[str]:
-    """One compilation's command without what makes it compile, link or write
-    a depfile, and without its source: what is left runs the preprocessor with
-    the compilation's own options and defines."""
+    """Return one compilation's command without the options that make it
+    compile, link or write a depfile, and without its source; the remaining
+    command runs the preprocessor with the compilation's own options and
+    defines."""
     kept: list[str] = []
     skip = False
     for token in arguments:
@@ -331,10 +346,12 @@ def preprocessor_command(arguments: Sequence[str], directory: Path, source: Path
 
 
 def headers_read(arguments: Sequence[str], directory: Path, source: Path) -> list[str]:
-    """Every header one compilation reads, by preprocessing it with -M.
+    """Return every header read by one compilation, by preprocessing it with
+    -M.
 
-    The compiler is asked again rather than read from the build's own depfiles,
-    which Ninja consumes into its log while the build runs."""
+    The compiler is asked again instead of reading the build's own depfiles,
+    because Ninja reads each depfile into its deps log and deletes it while
+    the build runs."""
     with tempfile.NamedTemporaryFile(suffix=".d") as depfile:
         run_in_background(preprocessor_command(arguments, directory, source) + ["-M", "-MF", depfile.name, str(source)],
                           cwd=directory, check=True, stdout=subprocess.DEVNULL)
@@ -344,10 +361,10 @@ def headers_read(arguments: Sequence[str], directory: Path, source: Path) -> lis
 
 
 # The builtin macros whose value depends on where a file is, how deep or how
-# often it is included, or when it is compiled, and not on what it declares.
-# preprocessed_digests holds each constant, so a checkout in another folder, a
-# header read from a host's overlay, a comment that moves lines or another
-# include order leaves a digest equal.
+# often it is included, or when it is compiled, and not on its declarations.
+# preprocessed_digests holds each one constant, so a checkout in another
+# folder, a header read from a host's overlay, a comment that moves lines or
+# another include order leaves a digest equal.
 PLACE_MACROS = {"__FILE__": '""', "__BASE_FILE__": '""', "__FILE_NAME__": '""', "__LINE__": "0",
                 "__INCLUDE_LEVEL__": "0", "__COUNTER__": "0", "__DATE__": '""', "__TIME__": '""',
                 "__TIMESTAMP__": '""'}
@@ -356,16 +373,16 @@ _MARKER_ESCAPE = re.compile(rb'\\([0-7]{1,3}|.)')
 
 
 def preprocessed_digests(arguments: Sequence[str], directory: Path, source: Path) -> dict[Path, str]:
-    """For one compilation, what the compiler saw from each file it read: the
-    digest of the text the preprocessor made of that file, by the file's
-    resolved path. That text has every macro expanded and every conditional
-    section decided as this compilation defines them, on its command line, in
-    the headers read before and in the unit itself, so a define that changes a
-    class changes the digest of the header that declares it, and a define no
-    line of the file reads leaves it as it was. Each run of whitespace counts
-    as one space, string literals stay as they are, and the macros in
-    PLACE_MACROS are held constant. The preprocessor's line markers say which
-    file each line came from."""
+    """Return, for one compilation, the digest of the preprocessed text of
+    each file read by the compiler, by the file's resolved path. In that text,
+    every macro is expanded and every conditional section decided as this
+    compilation defines them (on its command line, in the headers read before,
+    and in the unit itself), so a define that changes a class changes the
+    digest of the header that declares the class, and a define not read by any
+    line of the file leaves the digest as it was. Each run of whitespace
+    counts as one space, string literals stay as they are, and the macros in
+    PLACE_MACROS are held constant. The preprocessor's line markers give the
+    source file of each line."""
     command = [*preprocessor_command(arguments, directory, source),
                *(f"-D{name}={value}" for name, value in PLACE_MACROS.items()), "-w", "-E", str(source)]
     done = run_in_background(command, cwd=directory, capture_output=True)
@@ -395,9 +412,9 @@ def preprocessed_digests(arguments: Sequence[str], directory: Path, source: Path
 
 
 def blob_ids(repository: Path, files: Sequence[Path]) -> list[str | None]:
-    """The git blob id of each file's content, written into the repository's
-    object database so the content can be fetched again by that id. None for
-    every file when the tree is not a git repository."""
+    """Return the git blob id of each file's content, and write the content
+    into the repository's object database so it can be fetched again by that
+    id. Return None for every file when the tree is not a git repository."""
     if not files:
         return []
     done = subprocess.run(["git", "-C", str(repository), "hash-object", "-w", "--stdin-paths"],
@@ -409,9 +426,10 @@ def blob_ids(repository: Path, files: Sequence[Path]) -> list[str | None]:
 
 
 def built_from(repository: Path, blobs: dict[str, str]) -> dict | None:
-    """The repository's HEAD, and which of the named source-tree files
-    ("source:<path>" with their blob ids) differ from HEAD's: added, changed,
-    or absent there. None when the tree is not a git repository."""
+    """Return the repository's HEAD, and the given source-tree files
+    ("source:<path>" with their blob ids) that differ from HEAD's: added,
+    changed, or absent there. Return None when the tree is not a git
+    repository."""
     head = subprocess.run(["git", "-C", str(repository), "rev-parse", "--verify", "HEAD"],
                           capture_output=True, text=True)
     if head.returncode != 0:
@@ -431,12 +449,13 @@ def built_from(repository: Path, blobs: dict[str, str]) -> dict | None:
 
 
 # Shared objects (include/agent/shared_object.h). A module that joins a shared
-# object carries a join record, qtra::detail::JoinRecordOf<Class>::record, for
-# each class it joins; write_record finds them by their symbols, computes each
-# object's identity from what this module's compilation saw of the headers
-# (shared_identity), writes it into the record's placeholder and lists the
-# object under "shares". The one comparison of identities is shared_splits,
-# and the one comparison of two builds' headers is header_differences.
+# object contains a join record, qtra::detail::JoinRecordOf<Class>::record, for
+# each class it joins. write_record finds the records by their symbols,
+# computes each object's identity from the headers as seen by this module's
+# compilation (shared_identity), writes the identity into the record's
+# placeholder and lists the object under "shares". shared_splits is the single
+# comparison of identities, and header_differences is the single comparison of
+# two builds' headers.
 
 JOIN_MAGIC = b"qtrajoin"
 JOIN_SYMBOL = "JoinRecordOf"
@@ -448,12 +467,13 @@ UNWRITTEN_IDENTITY = b"?" * IDENTITY_LENGTH
 
 
 def join_records(data: bytes) -> list[dict]:
-    """The join records in a linked module's bytes: for each, its file offset,
-    its object's name, its defining header's path as the compilation found it,
-    and its identity bytes. The records are found by their symbols (a template's
-    static member is placed in a section of its own, so it is found by symbol and
-    not by section), and each must begin with its magic at its file offset, which
-    proves the placeholder is in the file and not filled in at load time."""
+    """Return the join records in a linked module's bytes: for each, its file
+    offset, its object's name, its defining header's path as found by the
+    compilation, and its identity bytes. The records are found by their
+    symbols (a template's static member is placed in a section of its own, so
+    it is found by symbol and not by section), and each must begin with its
+    magic at its file offset; the magic proves that the placeholder is in the
+    file and not filled in at load time."""
     found = []
     for symbol in elf_file.symbols(data, lambda name: JOIN_SYMBOL in name and name.endswith("6recordE")):
         if symbol.table != ".symtab":
@@ -477,24 +497,24 @@ def join_records(data: bytes) -> list[dict]:
 
 def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path], record: Mapping[str, Any],
                     keys: Mapping[Path, str], seen: Mapping[Path, str] | None = None) -> str:
-    """The identity of the code a shared object is made from, as one module's
-    compilation saw it: the layout digest of the options that decide type
-    layout, and for the defining header and every project header it includes,
-    sorted by the key the interface record the same step has just made names
-    it by (`record`, with `keys` from record_and_keys), the key and the digest
-    of what this compilation's preprocessor made of it (preprocessed_digests,
-    passed as `seen` when the caller has it). So a define that adds a field,
-    on the command line or in the unit before the include, gives another
-    identity, and a define none of those headers reads, such as the ones a
-    build adds per target, does not. One -M run on the header with the
-    compilation's own command finds the headers. The record names a header
-    read from a host's overlay by its source name, as admission compares it,
-    and the preprocessor's text is digested with the place macros held
-    constant, so the identity does not depend on the folder a header was read
-    from: a build against a host, a plain build and a build in another
-    checkout of the same declarations agree. A compilation that defines
-    QTRA_SHARED_IDENTITY_VARIANT on its command line adds that name, for a test
-    build of a second identity from the same code."""
+    """Return the identity of a shared object's code, as seen by one module's
+    compilation: the layout digest of the options that decide type layout,
+    and, for the defining header and every project header it includes, the
+    key and the digest of the header's preprocessed text in this compilation
+    (preprocessed_digests, passed as `seen` when the caller has it). The
+    headers are sorted by their keys in the interface record just made by the
+    same step (`record`, with `keys` from record_and_keys). A define that adds
+    a field, on the command line or in the unit before the include, therefore
+    gives another identity, and a define not read by any of those headers,
+    such as the defines a build adds per target, does not. One -M run on the
+    header with the compilation's own command finds the headers. The record
+    keys a header read from a host's overlay by its source name, as admission
+    compares it, and the preprocessed text is digested with the place macros
+    held constant, so the identity does not depend on the folder of a header:
+    a build against a host, a plain build and a build in another checkout of
+    the same declarations agree. A compilation that defines
+    QTRA_SHARED_IDENTITY_VARIANT on its command line adds that name, for a
+    test build of a second identity from the same code."""
     arguments, directory, source = compilation
     unit = compile_snippet.CompileEntry(directory, source, None, ())
     own = [token for token in arguments if not compile_snippet._same_file_argument(token, unit)]
@@ -505,8 +525,8 @@ def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path],
     variant = next((token.partition("=")[2] for token in arguments if token.startswith(f"-D{IDENTITY_VARIANT}=")), "")
     if variant:
         parts.append(f"variant:{variant}")
-    # The defining header counts wherever it is; of the headers it includes,
-    # those of the project's trees, as the record's comparison does.
+    # The defining header counts wherever it is. Of the headers it includes,
+    # only those in the project's trees count, as in the record's comparison.
     defining = Path(header).resolve()
     named: dict[str, str] = {}
     for path in {defining, *(Path(p).resolve() for p in read)}:
@@ -515,18 +535,19 @@ def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path],
             raise RuntimeError(f"{path}, which {defining} includes, is not among the headers the module's "
                                "compilations read, so the record holds no digest for it")
         if path == defining or key.startswith(("source:", "build:")):
-            # A header this unit never reached, while its others did, adds
-            # nothing to what the compiler saw.
+            # A header not reached by this unit, although other units of the
+            # module reached it, does not change the text seen by this unit's
+            # compiler, so it is recorded as "not read".
             named[key] = seen.get(path, "not read")
     parts += [f"{key}:{digest}" for key, digest in sorted(named.items())]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:IDENTITY_LENGTH]
 
 
 def shared_splits(modules: Iterable[tuple[str, Sequence[dict]]]) -> list[dict]:
-    """Where modules that would be in one host together disagree about the code
-    of an object they share: the rule is equality of one identity per object
-    name, here and in the host. `modules` holds a label and the shares of each
-    (the interface record's "shares", or the joins read in the host). Returns
+    """Return the shared objects whose code differs between modules that would
+    be in one host together. The rule, here and in the host, is one identity
+    per object name. `modules` holds a label and the shares of each module
+    (the interface record's "shares", or the joins read in the host). Return
     {"object", "identities": {identity: [labels]}} for each object name whose
     modules hold more than one identity."""
     seen: dict[str, dict[str, list[str]]] = {}
@@ -537,8 +558,9 @@ def shared_splits(modules: Iterable[tuple[str, Sequence[dict]]]) -> list[dict]:
 
 
 def header_differences(first: dict | None, second: dict | None, names: Iterable[str] | None = None) -> list[str]:
-    """The headers whose declarations differ between two records, among `names`
-    or among those both hold: the one comparison of two builds' headers."""
+    """Return the headers whose declarations differ between two records, among
+    `names` or among the headers in both records. This is the single
+    comparison of two builds' headers."""
     a = (first or {}).get("headers", {})
     b = (second or {}).get("headers", {})
     wanted = names if names is not None else sorted(set(a) & set(b))
@@ -547,13 +569,16 @@ def header_differences(first: dict | None, second: dict | None, names: Iterable[
 
 def retained_runtime(data: bytearray, compilations: Sequence[tuple[Sequence[str], Path, Path]],
                      shares: list[dict]) -> str | None:
-    """Write the compiled identity used by a renderer adopting an existing runtime.
+    """Write the compiled identity used by a renderer that adopts an existing
+    runtime, and return it.
 
-    The drawing translation unit supplies the new callback. Compare the actual
-    relocatable objects for everything that stays in use, including their code,
-    constants, initializers, relocations and symbols. Debug info does not execute.
-    Link-time optimization can put drawing code into a retained caller after
-    compilation; leave that build without a transferable identity.
+    The drawing translation unit supplies the new callback. The identity
+    covers the relocatable objects of everything that stays in use: their
+    code, constants, initializers, relocations and symbols, without debug
+    information, because debug information does not execute. Link-time
+    optimization can put drawing code into a retained caller after
+    compilation, so such a build gets an empty identity, and its runtime is not
+    transferable. A module without a .qtra_retained section gets None.
     """
     section = next((s for s in elf_file.sections(data) if s.name == ".qtra_retained"), None)
     if section is None:
@@ -586,11 +611,11 @@ def retained_runtime(data: bytearray, compilations: Sequence[tuple[Sequence[str]
 
 def joined_header(spelling: str, compilation: tuple[Sequence[str], Path, Path],
                   read: set[Path]) -> Path | None:
-    """Resolve the join record's __FILE__ among the headers this unit read.
+    """Resolve the join record's __FILE__ among the headers read by this unit.
 
-    The compiler can write a different prefix into __FILE__ without changing
-    which file it opens. Use its compile command to recover the physical name;
-    two headers with the same recorded name would make the join ambiguous.
+    The compiler can write a different prefix into __FILE__ without opening a
+    different file. Use its compile command to recover the physical name; two
+    headers with the same recorded name would make the join ambiguous.
     """
     arguments, directory, source = compilation
     candidates = {(directory / spelling).resolve()}
@@ -607,10 +632,10 @@ def joined_header(spelling: str, compilation: tuple[Sequence[str], Path, Path],
 
 
 def keep_declaration(value: Any, where: str = "the declaration") -> dict:
-    """A module's declaration of what a change keeps of it (the record's
-    "keep"), checked and in its one form: {"objects": [...], "requests":
-    [{"request": {...}, "fields": {path: rule}}]}. Raises ValueError for one
-    that does not follow it."""
+    """Check a module's keep declaration (the record's "keep"), and return it
+    in its one form: {"objects": [...], "requests": [{"request": {...},
+    "fields": {path: rule}}]}. Raise ValueError for a declaration that does
+    not have this form."""
     if not isinstance(value, Mapping):
         raise ValueError(f'{where} must be a JSON object with "objects" and "requests"')
     unknown = sorted(set(value) - {"objects", "requests"})
@@ -639,11 +664,11 @@ def keep_declaration(value: Any, where: str = "the declaration") -> dict:
 
 
 def declared_keep(data: bytes) -> dict | None:
-    """What a linked module declares a change keeps of it: the JSON text
-    QTRA_KEEP put in its .qtra_keep section, one per translation unit that
-    declares, merged and checked (keep_declaration). None without the
-    section. Raises RuntimeError for a declaration that does not follow the
-    form, so the build that records it fails."""
+    """Return the keep declaration of a linked module: the JSON texts written
+    by QTRA_KEEP into its .qtra_keep section, one for each translation unit
+    with a declaration, merged and checked (keep_declaration). Return None
+    without the section. Raise RuntimeError for a declaration that does not
+    have the form, so the build that records it fails."""
     section = next((s for s in elf_file.sections(data) if s.name == KEEP_SECTION), None)
     if section is None:
         return None
@@ -665,11 +690,12 @@ def declared_keep(data: bytes) -> dict | None:
 
 def write_record(binary: Path, compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
                  build_dir: Path | None = None, extra: Mapping[str, Any] | None = None) -> dict:
-    """The one step that writes a linked module's interface record, for a CMake
-    build and the build oracle alike: the record of its compilations
-    (record_for), the identity of each shared object it joins written into the
-    join record's placeholder in the file and listed under "shares", and the
-    record embedded. The file is rewritten by copy and rename, never in place."""
+    """Write a linked module's interface record. This is the single step that
+    does so, for a CMake build and for the build oracle: it makes the record
+    of the module's compilations (record_for), writes the identity of each
+    shared object joined by the module into the join record's placeholder in
+    the file and lists the object under "shares", and embeds the record. The
+    file is rewritten through a new file and a rename, never in place."""
     record, keys = record_and_keys(compilations, places, build_dir)
     record.update(extra or {})
     data = bytearray(binary.read_bytes())
@@ -719,10 +745,10 @@ INDEX_NAMES = ("sharedIndexName", "sharedEntryPrefix", "joinerPrefix", "unrecord
 
 
 def index_names(header: Path = SHARED_OBJECT_HEADER) -> dict[str, str]:
-    """The names the host's index of shared objects is made of, read from the
-    header that defines them, so the tools keep no copy: the index's object
-    name, the prefixes of its entries and of their joins, and the prefix of an
-    identity that was never written."""
+    """Return the names used in the host's index of shared objects, read from
+    the header that defines them, so the tools do not keep a copy: the
+    index's object name, the prefixes of its entries and of their joins, and
+    the prefix of an identity that was never written."""
     found = dict(re.findall(r'inline constexpr const char\* (\w+) = "([^"]*)";', header.read_text()))
     missing = [name for name in INDEX_NAMES if name not in found]
     if missing:
@@ -731,9 +757,9 @@ def index_names(header: Path = SHARED_OBJECT_HEADER) -> dict[str, str]:
 
 
 def index_joins(tree: Mapping[str, Any], names: Mapping[str, str]) -> list[dict]:
-    """The shared objects of an object.tree answer for the index (depth 2), one
-    per entry: its name, its identity and the paths of the modules joined to
-    it, in the form include/agent/shared_object.h writes them."""
+    """Return the shared objects in an object.tree answer for the index (depth
+    2), one for each entry: its name, its identity and the paths of the
+    modules joined to it, in the form written by include/agent/shared_object.h."""
     found = []
     for entry in tree.get("children") or []:
         name = entry.get("objectName", "")
@@ -751,19 +777,20 @@ def index_joins(tree: Mapping[str, Any], names: Mapping[str, str]) -> list[dict]
 
 def record_for(compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
                build_dir: Path | None = None) -> dict:
-    """The record for one binary from the compilations that make it up.
+    """Return the record for one binary, from the compilations that make it
+    up.
 
-    `places` names the trees, in the order a file is looked up in them; a
-    directory that holds a copy of the source tree's headers, such as the
-    overlay a module is built against a host's interface with, is named
-    "source" too, so its files are recorded as the source tree's files."""
+    `places` lists the trees with their labels, in lookup order. A directory
+    that holds a copy of the source tree's headers, such as the overlay used
+    to build a module against a host's interface, is labelled "source" too, so
+    its files are recorded as the source tree's files."""
     return record_and_keys(compilations, places, build_dir)[0]
 
 
 def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], places: Places,
                     build_dir: Path | None = None) -> tuple[dict, dict[Path, str]]:
-    """record_for's record, and for each header file the compilations read, by
-    its resolved path, the key the record names it by."""
+    """Return record_for's record and, for each header file read by the
+    compilations, its key in the record, by the file's resolved path."""
     headers: dict[str, dict[str, Any]] = {}
     files: dict[str, Path] = {}
     keys: dict[Path, str] = {}
@@ -792,9 +819,10 @@ def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], pl
         raise RuntimeError("the compilations of one binary disagree on the compiler, C++ ABI or layout options: "
                            + "; ".join(f"{source}: {record}" for record, source in toolchains.values()))
     toolchain, _ = next(iter(toolchains.values()))
-    # A binary built through multiple aliases may have one real toolchain but
-    # no single digest a legacy reader would have accepted. Record the actual
-    # digests so an old host refuses rather than trusting one of them.
+    # A binary built through several compiler aliases may have one real
+    # toolchain and still several legacy layout digests, one for each driver
+    # name. The record keeps all of them joined, so a host with a legacy reader
+    # refuses the module instead of trusting one of them.
     legacy_layout = "+".join(sorted(legacy_layouts))
     repository = next((tree for label, tree in reversed(places) if label == "source"), None)
     project = sorted(name for name in headers if name.startswith("source:"))
@@ -841,7 +869,8 @@ def compilations_of(build_dir: Path, target: str) -> list[tuple[list[str], Path,
 
 
 def embed(binary: Path, record: dict) -> None:
-    """Writes the record into the binary as a section the loader never maps."""
+    """Write the record into the binary as the section SECTION; the loader
+    does not map that section."""
     with tempfile.NamedTemporaryFile("w", suffix=".json") as data:
         json.dump(record, data, sort_keys=True, separators=(",", ":"))
         data.flush()
@@ -850,54 +879,57 @@ def embed(binary: Path, record: dict) -> None:
                         f"{SECTION}=readonly,contents", str(binary)], check=True)
 
 
-# The record's fields that say where a binary came from and how it was built:
-# the tree and commit, the units' blobs, the build directory, the unit whose
-# flags the build oracle took (context) and the oracle's options
+# The record's fields about the origin of a binary and how it was built: the
+# tree and commit, the units' blobs, the build directory, the unit whose flags
+# were taken by the build oracle (context) and the oracle's options
 # (oracleOptions). agentctl reads the last three to build a module again the
-# same way (rebuild_joiner). What they decide about the module's behaviour, its
-# flags, optimization and access control and its build tree's configuration,
-# is in the compiled code and in the headers' digests, which same_code and
-# admission compare themselves; so admission does not compare these fields,
-# and neither does same_code, and two builds of one code by the oracle with
-# different options, or by the oracle and by CMake, are the same code.
+# same way (rebuild_joiner). Their effect on the module's behaviour (its
+# flags, optimization, access control and the configuration of its build
+# tree) is in the compiled code and in the headers' digests, and same_code and
+# admission compare those directly. Admission and same_code therefore do not
+# compare these fields, so two builds of the same code by the oracle with
+# different options, or by the oracle and by CMake, count as the same code.
 PROVENANCE = ("revision", "sourceBlobs", "sourceDir", "buildDir", "context", "oracleOptions")
-# The fields outside PROVENANCE that the record step writes for every module
+# The fields outside PROVENANCE written by the record step for every module
 # (record_and_keys, write_record). A record without one of them was written by
-# a step older than the field, as a module recorded before toolchain was is;
-# same_code compares such a field only when both records hold it.
+# a version of the step older than the field, such as a module recorded before
+# the toolchain field existed; same_code compares such a field only when both
+# records have it.
 WRITTEN_FOR_EVERY_MODULE = ("headers", "layout", "toolchain", "digest", "sources", "shares")
-# The note that names a build by a hash of the whole linked file, debug
-# information included, so a unit compiled again after a header edit that
-# moved only line numbers gets another one with the same code.
+# The note that identifies a build by a hash of the whole linked file, debug
+# information included, so a unit compiled again after a header edit that only
+# moved line numbers gets a different build ID with the same code.
 BUILD_ID_NOTE = ".note.gnu.build-id"
 
 
 def same_code(installed: Path, built: Path) -> dict:
-    """Whether a module built again runs the same code as the one installed,
-    so bringing it up may keep the installed generation. Two files run the
-    same code when every section the loader maps has the same name, type,
-    flags, address and bytes, except the build ID note; their symbol tables
-    (.symtab and its strings, which name the functions the patch service
-    reaches) are equal; and their interface records are equal outside
-    PROVENANCE, where a field the record step writes for every module and one
-    record lacks, because the step that wrote it predates the field, does not
-    decide (WRITTEN_FOR_EVERY_MODULE). A build from a later commit of unchanged code, or of a unit
-    compiled again after a header edit that changed no code, differs only in
-    the record's provenance, the build ID and the debug information.
+    """Return whether a module built again runs the same code as the installed
+    one, so that bringing it up may keep the installed generation. Two files
+    run the same code when every section mapped by the loader has the same
+    name, type, flags, address and bytes, except the build ID note; when their
+    symbol tables (.symtab and its strings, with the names of the functions
+    reached by the patch service) are equal; and when their
+    interface records are equal outside PROVENANCE. A field written by the
+    record step for every module (WRITTEN_FOR_EVERY_MODULE) and missing from
+    one record does not decide, because the step that wrote that record
+    predates the field. A build of unchanged code from a later commit, or of a
+    unit compiled again after a header edit that did not change any code,
+    differs only in the record's provenance, the build ID and the debug
+    information.
 
-    Answers "same", "identical" (the files are byte for byte equal),
-    "differs": what differs between the files, each part named once
-    (a PROVENANCE field by its name, "record:<field> only in the installed
-    file" or "... built file" for a field one record lacks, "record:<field>"
-    for its other fields, "build ID", "mapped section <name>", "symbol table"
-    and "unmapped sections", the debug information and the like), and
-    "deciding": the parts of "differs" that make the code differ."""
+    The result has "same", "identical" (the files are equal byte for byte),
+    "differs" (each difference between the files, listed once: a PROVENANCE
+    field by its name, "record:<field> only in the installed file" or "...
+    built file" for a field missing from one record, "record:<field>" for its
+    other fields, "build ID", "mapped section <name>", "symbol table", and
+    "unmapped sections" for the debug information and the like), and
+    "deciding" (the entries of "differs" that make the code differ)."""
     a, b = elf_file.read(installed), elf_file.read(built)
     if a == b:
         return {"same": True, "identical": True, "differs": [], "deciding": []}
-    # A file that is not an ELF object, such as a build output a failed link
-    # left, runs no code that could be the same; loading it is the host's to
-    # refuse.
+    # A file that is not an ELF object, such as the output left by a failed
+    # link, does not run the same code, so the result is not "same"; refusing
+    # to load it is the host's decision.
     for data, which in ((a, "the installed file"), (b, "the built file")):
         try:
             elf_file.sections(data)
@@ -918,13 +950,13 @@ def same_code(installed: Path, built: Path) -> dict:
     tables = lambda data: [(s.name, contents(data, s)) for s in elf_file.sections(data) if s.name in (".symtab", ".strtab")]
     if tables(a) != tables(b):
         differs.append("symbol table")
-    # A field the record step writes for every module (WRITTEN_FOR_EVERY_MODULE)
-    # that only one record holds was not written by the step that made the
-    # other, which is older than the field: whether such a record suffices
-    # for a host is admission's to judge, so it does not decide here. Any
-    # other field only one record holds is one the step writes where it
-    # applies (a retained runtime, a declaration), and decides; so does a
-    # field both hold that differs, and a record only one file has.
+    # When a field written by the record step for every module
+    # (WRITTEN_FOR_EVERY_MODULE) is in only one record, the step that made the
+    # other record is older than the field. Admission judges whether such a
+    # record is enough for a host, so the field does not decide here. Any other
+    # field in only one record is written by the step only where it applies (a
+    # retained runtime, a declaration), and it decides; so does a field in both
+    # records that differs, and a record present in only one file.
     ra, rb = read(installed), read(built)
     if (ra is None) != (rb is None):
         differs.append(f"interface record only in the {'installed' if ra is not None else 'built'} file")
@@ -949,8 +981,8 @@ def same_code(installed: Path, built: Path) -> dict:
 
 
 def read(binary: Path) -> dict | None:
-    """The record in a binary, or None. The section is not loaded, so it is
-    dumped as it is in the file."""
+    """Return the record in a binary, or None. The loader does not map the
+    section, so the record is dumped from the file."""
     with tempfile.TemporaryDirectory() as directory:
         out = Path(directory) / "record.json"
         done = subprocess.run(["objcopy", "--dump-section", f"{SECTION}={out}", str(binary),
@@ -959,8 +991,9 @@ def read(binary: Path) -> dict | None:
     return json.loads(text) if text else None
 
 
-# The comparison. src/agent/module_interface.cpp is the host's; this is the same
-# rule, for a tool that decides before it asks the host.
+# The comparison. The host's comparison is in src/agent/module_interface.cpp;
+# admits() implements the same rule for a tool that decides before it asks the
+# host.
 
 def _spellings(record: dict) -> dict[str, list[str]]:
     index: dict[str, list[str]] = {}
@@ -978,13 +1011,15 @@ def has_toolchain(record: Mapping[str, Any]) -> bool:
 
 
 def admits(module: dict | None, host: dict | None, accept: Iterable[str] = ()) -> dict:
-    """Whether a host whose record is `host` admits a module whose record is
-    `module`, given the headers whose difference the load accepts.
+    """Return whether a host whose record is `host` admits a module whose
+    record is `module`, given the headers whose differences are accepted by
+    the load.
 
-    Returns {"admitted": bool or None, "by": "interface" | "accepted" | None,
+    Return {"admitted": bool or None, "by": "interface" | "accepted" | None,
     "compared": n, "differing": [...], "accepted": [...], "reason": text};
-    toolchainCompared reports whether producer evidence was checked, and
-    toolchainNote explains what a legacy reader does not check.
+    toolchainCompared reports whether the producer's compiler, version and
+    ABI were checked, and toolchainNote reports the checks missing from a
+    legacy reader.
     admitted is None when the records do not settle it: a host without a record
     decides by its own check, and a module without one is refused unless the
     load accepts it unchecked."""
@@ -1050,11 +1085,12 @@ def admits(module: dict | None, host: dict | None, accept: Iterable[str] = ()) -
     return verdict
 
 
-# A running host's record, and the headers it names.
+# A running host's record, and the headers listed in it.
 
 def listening_sockets(pid: int) -> list[str]:
-    """The paths of the Unix sockets a process listens on, from /proc. A host
-    can listen on more than its agent's, such as an accessibility bus."""
+    """Return the paths of a process's listening Unix sockets, read from
+    /proc. A host can listen on more sockets than its agent's, such as an
+    accessibility bus."""
     inodes = set()
     for fd in Path(f"/proc/{pid}/fd").iterdir():
         try:
@@ -1067,8 +1103,8 @@ def listening_sockets(pid: int) -> list[str]:
     for line in Path("/proc/net/unix").read_text().splitlines()[1:]:
         fields = line.split()
         # Num RefCount Protocol Flags Type St Inode Path; a listening socket
-        # has __SO_ACCEPTCON (0x10000) in its flags. An abstract one has no path
-        # this client can connect to.
+        # has __SO_ACCEPTCON (0x10000) in its flags. An abstract socket does not
+        # have a path for this client to connect to.
         if len(fields) >= 8 and fields[6] in inodes and int(fields[3], 16) & 0x10000 \
                 and not fields[7].startswith("@"):
             found.append(fields[7])
@@ -1076,8 +1112,9 @@ def listening_sockets(pid: int) -> list[str]:
 
 
 def agent_client_of(pid: int) -> Any:
-    """A connected agentctl client of the agent running in process `pid`: the
-    socket among those it listens on that answers hello with that PID."""
+    """Return a connected agentctl client of the agent running in process
+    `pid`: the client of the listening socket that answers hello with that
+    PID."""
     from agentctl import AgentClient, ProtocolError  # noqa: PLC0415
     for path in listening_sockets(pid):
         client = AgentClient(path, timeout=20)
@@ -1092,16 +1129,15 @@ def agent_client_of(pid: int) -> Any:
 
 
 def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dict | None, dict]:
-    """The record of the interface a host was built from, and where it was found.
+    """Return the interface record of a host, and where it was found.
 
-    `host` is a running host's PID or socket, or an executable. A running host's
-    record is read from the file its process was started from (/proc/<pid>/exe),
-    which is the one it checks against; a host built where CMake found no
-    Python to record it has none. `client` is a connected agentctl client of
-    that host, when the caller has one. Where it was found includes the host's
-    build id: the one a running
-    host reports, or the one the executable's build-id note holds (None when
-    it has none)."""
+    `host` is a running host's PID or socket, or an executable. A running
+    host's record is read from its process's executable (/proc/<pid>/exe);
+    the host checks modules against this same record. A host built where
+    CMake did not find Python does not have a record. `client` is a connected
+    agentctl client of that host, when the caller has one. The location
+    includes the host's build id: the one reported by a running host, or the
+    one in the executable's build-id note (None when the note is missing)."""
     text = str(host) if host is not None else ""
     pid: int | None = int(text) if text.isdigit() else None
     path = Path(text)
@@ -1134,14 +1170,16 @@ def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dic
 
 
 def overlay(record: dict, repository: Path, under: Path, *, historical: bool = False) -> Path:
-    """A directory holding the source tree's headers a host's record names, each
-    at its place in the tree, fetched from the repository by blob id: the host's
-    project headers as it was built from them.
+    """Return a directory that holds the source-tree headers listed in a
+    host's record, each at its place in the tree and fetched from the
+    repository by blob id: the host's project headers as they were when the
+    host was built.
 
-    For new snippets, omit headers excluded from admission so they compile
-    against the tree's own agent_abi.h and check struct_size. Historical builds
-    instead use every recorded source header to reproduce the host's code.
-    Directories are shared between compiles against the same headers."""
+    For new snippets, the headers excluded from admission are left out, so the
+    snippets compile against the tree's own agent_abi.h and check
+    struct_size. A historical build (historical=True) uses every recorded
+    source header, to reproduce the host's code. Compiles against the same
+    headers share one directory."""
     wanted = {name.partition(":")[2]: entry for name, entry in record.get("headers", {}).items()
               if name.startswith("source:") and (historical or entry.get("compared") is not False)}
     missing = sorted(name for name, entry in wanted.items() if not entry.get("blob"))
@@ -1189,7 +1227,8 @@ def overlay(record: dict, repository: Path, under: Path, *, historical: bool = F
 
 
 def overlay_path(path: Path, overlay_root: Path, source_tree: Path) -> Path | None:
-    """The same source-tree path in the overlay, if it exists there."""
+    """Return the same source-tree path in the overlay, or None when it does
+    not exist there."""
     try:
         counterpart = overlay_root / path.resolve().relative_to(source_tree)
     except ValueError:
@@ -1199,10 +1238,11 @@ def overlay_path(path: Path, overlay_root: Path, source_tree: Path) -> Path | No
 
 def search_path_with(arguments: Sequence[str], overlay_root: Path, source_tree: Path,
                      directory: Path | None = None) -> list[str]:
-    """A compile command whose search directories inside the source tree each
-    have the overlay's counterpart right before them, so a header the overlay
-    holds is found there and any other where it was before. A relative
-    directory is taken from `directory`, where the compile runs."""
+    """Return the compile command with the overlay's counterpart of each
+    search directory inside the source tree placed right before that
+    directory, so a header held by the overlay is found there and any other
+    header is found where it was before. A relative directory is resolved
+    against `directory`, where the compile runs."""
     where = directory if directory is not None else Path.cwd()
     out: list[str] = []
     index = 0
@@ -1226,7 +1266,8 @@ def search_path_with(arguments: Sequence[str], overlay_root: Path, source_tree: 
 
 
 def record_target(build_dir: Path, target: str, binary: Path | None) -> dict:
-    """The record of a CMake target, from the source tree as it is."""
+    """Return the record of a CMake target, from the source tree as it is, and
+    write it into `binary` when one is given."""
     if binary is not None:
         return write_record(binary, compilations_of(build_dir, target), trees(build_dir), build_dir)
     return record_for(compilations_of(build_dir, target), trees(build_dir), build_dir)
