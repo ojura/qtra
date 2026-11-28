@@ -1652,122 +1652,139 @@ with their identities.
 
 ## Magic box commands
 
-`booth/stage/commands.h` owns a third shared object, `partyCommands`,
-one per registry identity (see [Registry identities](#registry-identities)). It deletes
-itself when the last owner of a command or a setting and its console owner
-have left.
-A module registers the commands it can carry out with itself as the owner; the
-desk lists, completes and dispatches whatever is registered at that moment.
-A command has a name, aliases, a usage line, a one-line help, a group and the
-choices for its first argument. Names match without case or Croatian
-diacritics. A name or alias registered again replaces the older command, and an
-owner's commands leave with it, so a released or reloaded module takes its
-commands along without restarting the desk. The stage owns the speech, scene,
-caption, robot, countdown, photo, lyrics and playback commands, the dance owns
-`/ples` and `/konfeti`, and the desk owns `/pjesma`, `/pomoć`, `/postavi` and the
-console commands. A command reports back once with whether it did what it says and a
-notice; a second reply is ignored. It may also write console output lines, before
-or after that reply. The desk completes a command's first argument from its
-`complete` function when it has one, given what was typed, and from its choices
-otherwise. Each offer can carry its own help, which its row shows in place of
-the command's: `/pomoć` completes every command word, each with the help of the
-command it names, and `/postavi` the setting keys followed by `=`, each with its
-setting's help and value now, then the values of the key typed, the one already
-set saying so. The desk's `commands.details` status gives each listed row's help.
+`booth/stage/commands.h` defines a third shared object, `partyCommands`, one
+per registry identity (see [Registry identities](#registry-identities)). It
+deletes itself when the last owner of a command or a setting and its console
+owner have left. Each module registers its own commands, with itself as their
+owner, and the desk lists, completes and runs every command registered at the
+moment. A command has a name, aliases, a usage line, a one-line help, a group
+and the choices for its first argument. Names match regardless of case and of
+Croatian diacritics. A newer registration takes over every name and alias it
+uses from the older commands, an older command whose names have all been taken
+leaves the list, and an owner's commands leave with their owner, so a released
+or reloaded module takes its commands along without a restart of the desk. The
+stage registers the speech, scene, caption, robot, countdown, photo, lyrics
+and playback commands, the dance registers `/ples` and `/konfeti`, and the
+desk registers `/pjesma`, `/pomoć`, `/postavi` and the console's commands. A
+command replies once, with whether it succeeded and a notice for the desk; a
+second reply is ignored. It may also write console output lines, before or
+after that reply. The desk completes a command's first argument from the
+command's `complete` function, given the text typed, when the command has one,
+and from its choices otherwise. Each offer can have its own help, and its row
+then shows that help in place of the command's. `/pomoć` completes every
+command word, each with the help of its command. `/postavi` completes the
+setting keys followed by `=`, each with its setting's help and current value,
+and after a key it offers the key's values, the current one marked as already
+set. The desk's `commands.details` status gives the help of each listed row.
 
-The registry also holds the modules' settings, with the same owners: a
-setting has a key, aliases, its values, a help line, a function that reads its
-value now and one that sets it and replies like a command. `/postavi` lists
-them with their values and `/postavi ključ=vrijednost` (or `ključ vrijednost`)
-sets one; the desk's `commands.settings` status reports the same list. The
-stage's switches are `govor` (the service's `speechEnabled`), `vicevi`
-(`autoJokes`), `slike` (`bookEnabled`) and `stihovi` (the lyrics view), and the
-dance's is `zumiranje` (the matrix board's enlarging). Each is set by the one
-function that `/govor`, `/vic`, `/slika`, Ctrl+L or `/matrica zumiraj` also
-calls, and accepts `uključeno`, `isključeno` and their short forms (`uključi`,
-`da`, `on`, `true`, `1` and the opposites).
+The registry also holds the modules' settings, with the same owners. A setting
+has a key, aliases, its values, a help line, a function that reads its current
+value, and a function that sets it and replies as a command does. `/postavi`
+lists the settings with their values, and `/postavi ključ=vrijednost` (or
+`ključ vrijednost`) sets one; the desk's `commands.settings` status reports
+the same list. The stage's switches are `govor` (the service's
+`speechEnabled`), `vicevi` (`autoJokes`), `slike` (`bookEnabled`) and
+`stihovi` (the lyrics view), and the dance's switch is `zumiranje` (the matrix
+board's enlarging). Each switch is set by one function, also called by
+`/govor`, `/vic`, `/slika`, Ctrl+L or `/matrica zumiraj`, and accepts
+`uključeno`, `isključeno` and their short forms (`uključi`, `da`, `on`,
+`true`, `1` and the opposites).
 
 Service commands post to `/api/admin/<action>` with the local admin token and
-the `qtra-native` operator label; a remote service or a missing token refuses
-them before anything is sent. `/slika` (`/foto`) shows a random
-photograph other than the one on screen; `/slika iduća` and `/slika prethodna` step
-through the book's cards in their order, from the card on screen or the last one
-shown (the service's `book` action with `step` `next` or `previous`); `/slika
-uključi` and `/slika isključi` set `bookEnabled`, and `/slika stanje` reports it
-and the card on screen. `/robot` and `/posveta` start a
-delivery that keeps its words for the whole bubble, which widens and wraps up to
-three lines. `/odbrojavanje` draws a large number with a sweeping ring in the
-time-driven overlay and, at zero, its finale word; each second is a console
-line, and the finale's rule feeds the confetti cannons' input, which the dance
-module owns ([The countdown and the confetti](controller.md#the-countdown-and-the-confetti)). `/pauza`,
-`/dalje` and `/natrag` use the shortcuts' guarded dispatch, and their run stays
-open until Spotify confirms or refuses. The
-confetti cannons fire 120 pieces from both bottom corners with drag, gravity
-and flipping, each a front actor over the whole stage.
+the `qtra-native` operator label. The stage sends them only to a service on
+the loopback address and only with a readable token; otherwise the command
+fails before anything is sent. `/slika` (`/foto`) shows a random photograph
+other than the one on screen; `/slika iduća` and `/slika prethodna` step
+through the book's cards in their order, from the card on screen or the last
+one shown (the service's `book` action with `step` `next` or `previous`);
+`/slika uključi` and `/slika isključi` set `bookEnabled`, and `/slika stanje`
+reports it and the card on screen. `/robot` and `/posveta` start a delivery
+whose bubble keeps the message's words to the end, and the bubble widens and
+wraps the words onto up to three lines. `/odbrojavanje` draws a large number
+with a sweeping ring in the time-driven overlay and, at zero, its finale
+word. Each second of the count is a console line, and the finale's rule feeds
+the input of the confetti cannons, an input of the dance module
+([The countdown and the confetti](controller.md#the-countdown-and-the-confetti)).
+`/pauza`, `/dalje` and `/natrag` go through the same dispatch as the
+keyboard shortcuts: the controller must accept the run, and the request to the
+service includes the expected song and device (`dispatchPlayback`). Their
+run stays open until Spotify confirms or refuses. The confetti cannons fire
+120 pieces from both bottom corners with drag, gravity and flipping, each
+piece a front actor over the whole stage.
 
 ### The popup
 
 Command completions and song results are rows of one list, drawn by one
-delegate from one palette, `DeskPalette`. The panel above the composer hugs its
-rows, unfolds when it appears, and eases its height, its highlight and its
-scrolling. A command row shows its group's line icon, the name with the typed
-letters in the warm colour, its arguments and its help. On the right it says
-what the command would do from the current state, read as a discrete-event
-transition. A setting shows its current value, such as `/govor` šuti, `/ples`
-kolo, or samo kolo while an act is held. A command that changes state shows the
-transition it causes: `/pauza` svira → stoji, `/stihovi` zatvoreni → otvoreni,
-`/dalje` → the next title, `/natrag` → početak pjesme or → prethodna. A space
-after a name lists its choices, and the choice that is already the state
-carries a self-loop, sada ↺. A command that cannot take effect in the current
-state is dimmed and names the resource it lacks, ⊗ Spotify or ⊗ pjesma koja
-svira, as the console does. Each choice row asks for itself, so only the choices
-that need the missing resource are marked: while the scene keeps photographs
-away, `/slika` iduća and prethodna show ⊗ živa scena, and uključi, isključi and
-stanje, which only ask the service, stay clear. The row that Tab completes, the
-first one or the one the arrows picked, shows the key. A click on a command
-row puts its text into the box. A double click also runs it when the row
-leaves a whole command, with no more to pick or type: a command that takes no
-argument, a choice that leads to no further choices (a value of `/postavi`,
-where a key leads on to its values), or a command typed with its argument. The
-row that runs is the one the first press was on: the first click lists the
-rows again and the popup shrinks or grows with them, so the second press may
-land on another row or outside the popup, and from the first press until the
-double click the stage takes a second press within Qt's double-click interval
-and distance, and the double click after it, wherever they land. The stage's
-status lists the whole rows in `commands.whole`, and the row a double click
-would run now in `commands.pressed`. A row that the selection
-or the pointer rests on for 650 ms opens, wrapped over as many lines as it
-takes by `text_fit::fit`: a command row to its whole help, a choice row to
-its command's help below the choice, and a song row to its whole title and
-artist (two lines each) and how a description matched it. An open row stays
-open until the selection or the pointer has rested on another row; then the
-two change in one motion, the old row closing while the new one opens at the
-fade's pace (`scene::Fade`), with their texts crossfaded inside the
-rows' heights, and the panel follows the rows in the same frame. The row the
-pointer or the selection is on keeps its place while rows above it change. A
-row is known by what it shows, so it stays open when typing replaces the list
-around it, and a list of one row keeps it open. Only the pointer moving counts
-as pointing: when rows move under a pointer that stands still, the row now
-under it does not start a rest, and a leave the list's own motion causes does
-not hand the rest back to the selection. The stage's status names an open
-command row in `commands.expanded` with `by` (`single`, `selection` or
-`pointer`), `level` (how far it has opened, eased) and `opening` (rows still
-moving). The rows have no tooltips; the open row is where a row's text is
-read in full. A song row says upravo svira for the song
-playing and već u redu for one in the queue, and how a description matched it.
+delegate in the colours of one palette, `DeskPalette`. The panel above the
+composer fits its height to its rows, unfolds when it appears, and eases its
+height, its highlight and its scrolling. A command row shows its group's
+line icon, the name with the typed letters in the warm colour, its arguments
+and its help. On the right, the row shows the command's effect from the
+current state, as a discrete-event transition. A setting shows its current
+value, such as `/govor` šuti, `/ples` kolo, or samo kolo while an act is
+held. A command that changes state shows the resulting transition: `/pauza`
+svira → stoji, `/stihovi` zatvoreni → otvoreni, `/dalje` → the next title,
+`/natrag` → početak pjesme or → prethodna. A space after a name lists the
+command's choices, and the choice that matches the current state is marked
+with a self-loop, sada ↺. A command that cannot take effect in the current
+state is dimmed and shows the missing resource, such as ⊗ Spotify or
+⊗ pjesma koja svira, as the console does. The desk asks about each choice row
+separately, so only the choices that need the missing resource are marked:
+while the scene is quiet, the photograph's rule lacks its condition `awake`,
+and `/slika` iduća and prethodna show ⊗ živa scena, while uključi, isključi
+and stanje stay unmarked because they only ask the service. The row completed
+by Tab, the first one or the one picked with the arrow keys, shows the key.
+
+A click on a command row puts its text into the box. A double click also runs
+the row when the row gives a complete command, ready to run: a command that
+takes no argument, a final choice (a value of `/postavi`, whereas a key of
+`/postavi` leads on to its values), or a command typed with its argument. The
+row that runs is the row of the first press. The first click lists the rows
+again and the popup shrinks or grows with them, so the second press may be on
+another row or outside the popup; from the first press until the double
+click, the stage therefore takes a second press within Qt's double-click
+interval and distance, and the double click after it, wherever the pointer
+is. The stage's status lists the complete rows in `commands.whole`, and gives
+in `commands.pressed` the row to be run by a double click now.
+
+When the selection or the pointer rests on a row for 650 ms, the row opens and
+shows its text in full, wrapped by `text_fit::fit` over as many lines as it
+needs: a command row shows its whole help, a choice row shows the help of its
+command below the choice, and a song row shows its whole title and artist (two
+lines each) and how a description matched it. An open row stays open until the
+selection or the pointer has rested on another row. Then the two rows change
+in one motion: the old row closes while the new one opens at the fade's pace
+(`scene::Fade`), their texts crossfade inside the rows' heights, and the panel
+follows the rows in the same frame. The row under the pointer or the selection
+keeps its place while the rows above it change. The desk identifies an open
+row by its contents, not by its place, so the row stays open when typing
+replaces the list around it, and a list of one row keeps its row open. Only a
+moving pointer counts as pointing: when rows move under a pointer that is
+still, the row now under the pointer does not start a rest, and when the
+list's own motion moves a row out from under the pointer, the rest does not go
+back to the selection. The stage's status reports an open command row in
+`commands.expanded`, with `by` (`single`, `selection` or `pointer`), `level`
+(how far the row has opened, eased) and `opening` (rows still moving). The
+rows do not show tooltips; a row's text is shown in full when the row opens. A
+song row shows upravo svira for the song playing and već u redu for a song in
+the queue, and how a description matched it.
+
 A command supplies its state through two optional callbacks, `now` and
-`blocked`; `blocked` receives the choice, or what was typed after the name, and
-an empty argument for the command alone. A command bound to a controller input
-lists the arguments that do not post to it (`DesCommand::blockedHook`). The
-stage's status lists the marked rows in `commands.blocked`.
+`blocked`. `blocked` receives the choice, or the text typed after the name,
+and an empty argument for the command alone. A command bound to a controller
+input gives the arguments whose run does not post to the input
+(`DesCommand::blockedHook`), and while the input is blocked, the other
+arguments and the command alone are marked. The stage's status lists the
+marked rows in `commands.blocked`.
 
 ### Declared commands
 
-Commands can also be declared as data. The launcher passes
-`booth/plugins/magic-commands.json` (`--commands-file`) to the stage, which
-watches the file and its directory and replaces the declared commands whenever
-the file is saved. A run request's `commands` array declares commands for the
-agent in the same format; each request replaces the previous set.
+Commands can also be declared as data. The launcher sets the manifest
+variable `commandsFile` to `booth/plugins/magic-commands.json`, and the stage
+receives the path in the `commandsFile` field of its run request. The stage
+watches the file and its directory, and replaces the declared commands
+whenever the file is saved. A run request's `commands` array declares the DJ
+agent's commands in the same format; each request replaces the previous set.
 
 ```json
 {"commands": [
@@ -1779,17 +1796,20 @@ agent in the same format; each request replaces the previous set.
 ]}
 ```
 
-A step has exactly one of `run` (another command line), `admin` (`cue`, `speak`,
-`scene` or `book`, with a `body`), `caption` (with optional `seconds`) or
-`speak`, and an optional `delay` from 0 to 600 seconds after the command starts.
+A declared command has a name and steps, and it may have aliases, a group, a
+usage line, a help line and choices for its first argument. A step has
+exactly one of `run` (another command line), `admin` (`cue`, `speak`, `scene`
+or `book`, with a `body`), `caption` (with optional `seconds`) or `speak`,
+and an optional `delay` from 0 to 600 seconds after the command starts.
 `{args}` and `{sender}` are replaced in every string. A name has no spaces or
 slashes, and a command has 1 to 24 steps; the stage reports problems in
-`magicCommands.error` and on the desk. Each step announces itself in the console
-when it starts, a command it runs is nested under it, and a failed step is
-reported there without stopping the others. The declared command's run answers
-once its last step has answered: ok when every step succeeded. Stage status lists every live command with its names,
-group and owner in `magicCommands`; the desk reports `commands` with the current
-suggestions, the run count and the last command.
+`magicCommands.error` and on the desk. Each step announces itself in the
+console when it starts, a command run by a step is nested under the step,
+and a failed step is reported there without stopping the others. The
+declared command's run answers once its last step has answered, and it
+reports success when every step succeeded. Stage status lists every live
+command with its names, group and owner in `magicCommands`; the desk reports
+`commands` with the current suggestions, the run count and the last command.
 
 ### Console
 
