@@ -626,13 +626,16 @@ public:
     // between modules even though each is opened on its own, and a module that
     // carries a newer engine would then read the installed engine's number.
     enum : int { version = 8 };
-    // A digest of this header's engine code: everything from the top of this
-    // file to the end of DesMachine, without this line. tests/test_engine_identity.py
-    // computes it again and fails when the code changed and this digest, and
-    // with it version, did not, so a changed engine cannot keep an old number.
-    // The port reports an installed engine whose digest differs from a module's
-    // engine of the same version (Des::engineMismatches).
-    static const char* codeDigest() { return "69a1300391b45b6cd8e43d93ba981db4a640b5efdd6a7958257e15fc3666309e"; }
+    // A digest of this header's engine code: the text from the top of this
+    // file to the end of DesMachine, except this function's line, with its
+    // comments removed and its whitespace collapsed (declarations_digest in
+    // tools/module_interface.py), so a comment edit leaves the digest as it is.
+    // tests/test_engine_identity.py computes the digest again and fails when it
+    // differs from the one stated here; its message asks for a new version
+    // together with the new digest. The test does not check the version
+    // itself. The port reports a module whose engine has the installed
+    // engine's version and a different digest (Des::engineMismatches).
+    static const char* codeDigest() { return "d3956e39d9cbadc5"; }
     enum : qint64 { never = std::numeric_limits<qint64>::min() / 4 };
 
     // Installs this engine on the port. An engine already there hands over its

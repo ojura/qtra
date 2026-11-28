@@ -2,19 +2,26 @@
 
 acquire() installs a module's engine only when its DesMachine::version is
 higher than the installed one, so a changed engine that kept its number would
-silently run against the installed engine in a live host. The header carries a
-digest of its engine code beside the version (DesMachine::codeDigest), and this
-test computes it again: when the code changed and the digest did not, it fails
-and says to raise the version and write the new digest.
+run against the installed engine in a live host without replacing it. The
+header states a digest of its engine code beside the version
+(DesMachine::codeDigest), and this test computes it again: when the code
+changed and the digest did not, it fails and says to raise the version and
+write the new digest. The digest is computed without comments and with
+whitespace collapsed (declarations_digest in tools/module_interface.py), so a
+comment edit in the engine does not ask for a new version.
 """
 
-import hashlib
 import pathlib
 import re
+import sys
 import unittest
 
-HEADER = pathlib.Path(__file__).resolve().parent.parent / "include" / "agent" / "discrete_events.h"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+HEADER = ROOT / "include" / "agent" / "discrete_events.h"
 DIGEST_LINE = re.compile(r'^\s*static const char\* codeDigest\(\) \{ return "([0-9a-f]*)"; \}\s*$')
+
+sys.path.insert(0, str(ROOT / "tools"))
+from module_interface import declarations_digest  # noqa: E402
 
 
 def engine_code(text: str) -> tuple[str, str]:
@@ -35,7 +42,7 @@ def engine_code(text: str) -> tuple[str, str]:
 
 
 def digest(code: str) -> str:
-    return hashlib.sha256(code.encode()).hexdigest()
+    return declarations_digest(code)
 
 
 class EngineIdentity(unittest.TestCase):
@@ -47,6 +54,19 @@ class EngineIdentity(unittest.TestCase):
             stated, digest(code),
             f"the engine's code in {HEADER.name} changed since engine {version}: raise "
             f"DesMachine::version and set codeDigest() to {digest(code)}")
+
+    def test_a_comment_edit_leaves_the_digest_as_it_is(self):
+        code, _ = engine_code(HEADER.read_text())
+        edited = code.replace("class DesMachine ", "// A comment added by the test.\n/* And a block\n   comment. */\nclass DesMachine ", 1)
+        self.assertNotEqual(edited, code)
+        self.assertEqual(digest(edited), digest(code))
+
+    def test_a_code_edit_changes_the_digest(self):
+        code, _ = engine_code(HEADER.read_text())
+        edited = re.sub(r"enum : int \{ version = (\d+) \};",
+                        lambda m: f"enum : int {{ version = {int(m.group(1)) + 1} }};", code, count=1)
+        self.assertNotEqual(edited, code)
+        self.assertNotEqual(digest(edited), digest(code))
 
 
 if __name__ == "__main__":
