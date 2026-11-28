@@ -845,8 +845,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         subprocess.run(["xdotool", "windowsize", "--sync", windows[-1], "2560", "1600"], env=self.environment, check=True)
         self.eventually(lambda: int(self.run_stage()["paintCount"]) > 2, "the overlay did not paint")
         time.sleep(.6)
-        # State-driven UI is drawn into a layer once per change; the progress
-        # line keeps repainting its own region without redrawing that layer.
+        # The parts of the overlay that depend on the state are drawn into a
+        # layer once per change; the progress line keeps repainting its own
+        # region without redrawing that layer.
         before = self.run_stage()
         time.sleep(1.5)
         after = self.run_stage()
@@ -2179,7 +2180,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             image = self.cursor_image()
             return image["width"] == 48 and image["height"] == 48 and image["opaque"] > 100
 
-        # A dynamically changed role must keep its text shape and size.
+        # A field whose role changes at run time must keep its text cursor's
+        # shape and size.
         move_widget("partyMessage")
         self.eventually(lambda: large() and self.cursor_image()["hotspot"] == [24, 24],
                         "the editor's actual text cursor was not applied after the hover event")
@@ -2190,25 +2192,27 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         px, py = move_widget("partyDjOnlineBadge")
         self.eventually(lambda: self.run_stage()["tooltip"]["shown"], "the stage window's tooltip never opened")
         tip = self.run_stage()["tooltip"]
-        # The badge's tooltip as the stage keeps it current.
+        # The tooltip shows the badge's toolTip property, and the stage keeps
+        # that property current.
         expected = self.client.request("object.get", {"objectName": "partyDjOnlineBadge", "property": "toolTip"})
         self.assertEqual((tip["text"], tip["owner"], tip["shows"], tip["qtWindows"]),
                          (expected, "partyDjOnlineBadge", shows + 1, 0), tip)
         x, y, w, h = tip["box"]
         width, height = tip["window"]
         self.assertTrue(0 <= x and 0 <= y and x + w <= width and y + h <= height, f"the tooltip left the window: {tip}")
-        # Next to the pointer: below its drawn cursor, or above it at the window's bottom.
+        # The tooltip opens next to the pointer: below the drawn cursor, or
+        # above it at the window's bottom.
         self.assertTrue(x <= px <= x + w or abs(x - px) < 80, tip)
         self.assertTrue(py < y < py + 80 or py - h - 40 < y < py, f"the tooltip is not next to the pointer at {px},{py}: {tip}")
         self.assertTrue(tip["fit"]["fits"], tip)
         self.assertEqual(visible() - before, set(), "Qt opened a tooltip window")
         self.eventually(large, "tooltip hover reverted the native cursor")
-        # The tooltip takes no pointer input, so over it the pointer keeps the
-        # cursor of what lies below.
+        # The tooltip does not take pointer input, so over it the pointer keeps
+        # the cursor of what lies below.
         subprocess.run(["xdotool", "mousemove", "--sync", "--window", window, str(x + w // 2), str(y + h // 2)],
                        env=self.environment, check=True)
         self.eventually(large, "the pointer over the tooltip used a small cursor")
-        # Leaving the owned window closes the tooltip and leaves the private
+        # Leaving the stage's window closes the tooltip and leaves the private
         # desktop's cursor alone.
         subprocess.run(["xdotool", "mousemove", "--sync", "2500", "1550"], env=self.environment, check=True)
         self.eventually(lambda: self.cursor_image()["width"] != 48, "the DJ cursor escaped its window")
@@ -2221,7 +2225,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertFalse(self.server.playback_requests or self.server.skip_requests or self.server.requests or self.server.message_attempts)
 
         # The fixture module supplies actual custom cursors and a child that
-        # acquires a native surface later, then leaves/re-enters the DJ tree.
+        # acquires a native surface later, then leaves and re-enters the DJ
+        # tree.
         probe_source = self.folder / "cursor_probe.cpp"
         probe_source.write_text(r"""#include "agent/agent_abi.h"
 #include <QCursor>
@@ -2310,10 +2315,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "release did not restore the original native cursor")
 
     def test_a_command_confirmed_within_the_wait_shows_nothing(self):
-        """A wait shorter than scene::Fade::waitSeconds, such as a pause the
-        service confirms at once, shows no text and greys no control: the
-        button and the shortcut buttons keep their look, and the line under
-        the button stays empty, from the press to the confirmed state."""
+        """A wait shorter than scene::Fade::waitSeconds, such as a pause
+        confirmed by the service at once, does not show text or grey a
+        control: the button and the shortcut buttons keep their look, and the
+        line under the button stays empty, from the press to the confirmed
+        state."""
         admin_token_file(self.folder).write_text("private-fixture-token")
         stamp = int(time.time() * 1000)
         self.state["spotify"] = {"connected": True, "observedAt": stamp}
@@ -2322,8 +2328,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.write_state(); self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         control = lambda: self.run_stage()["playbackControl"]
         self.eventually(lambda: control()["enabled"], "private playback control never became ready")
-        # The shortcut buttons' look before the press; the Spotify one is
-        # disabled here, since this fixture runs no window switcher.
+        # Record the shortcut buttons' look before the press; the Spotify
+        # button is disabled here, because this fixture does not run a window
+        # switcher.
         before = {item["action"]: item["looksEnabled"] for item in self.run_stage()["shortcutControls"]}
         self.client.request("widget.click", {"objectName": "partyPlaybackButton"})
         samples, deadline = [], time.time() + 3
@@ -2336,20 +2343,20 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue(any(sample["busy"] for sample, unused in samples), "no sample saw the command in flight")
         for sample, shortcuts in samples:
             if sample["wait"]["lastedSeconds"] >= sample["wait"]["thresholdSeconds"]:
-                continue  # the fixture took longer than a short wait; such a reading proves nothing here
+                continue  # the fixture took longer than a short wait, so this reading does not test a short wait
             self.assertEqual(sample["verification"], "", sample)
             self.assertTrue(sample["looksEnabled"], sample)
             self.assertEqual(shortcuts, before)
         self.assertEqual(self.server.playback_commands, [True])
-        # The quick pause wrote no progress line to the console either: a
-        # request's line comes only once it has lasted (WaitWords).
+        # The quick pause did not write a progress line to the console either:
+        # a request's line comes only once it has lasted (WaitWords).
         console = self.run_stage().get("console", {})
         self.assertNotIn("Šaljem Spotifyju…", json.dumps(console, ensure_ascii=False), "a quick pause wrote its wait to the console")
 
     def test_every_wait_text_shows_only_through_its_wait(self):
         """The stage reports its table of wait texts (waits.words), the one in
         its source, and a wait text is on the screen only while its wait
-        shows: the playback status line says a wait's words only at a
+        shows: the playback status line shows a wait's words only at a
         strength above zero, and the notice and the lyrics card report the
         same for theirs."""
         sys.path.insert(0, str(Path(__file__).parent))
@@ -2408,8 +2415,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         try:
             self.eventually(lambda: control()["busy"] and len(self.server.playback_requests) == 1, "pointer click did not start one command")
             self.assertEqual(control()["label"], label, "verification replaced the observed play/pause label")
-            # A wait shows nothing until it has lasted (scene::Fade::Wait);
-            # this one lasts, since the service holds its reply.
+            # A wait stays invisible until it has lasted (scene::Fade::Wait);
+            # this one lasts, because the service holds its reply.
             early = control()
             if early["wait"]["lastedSeconds"] < early["wait"]["thresholdSeconds"]:
                 self.assertEqual(early["verification"], "", "a short wait showed its text")
@@ -2550,7 +2557,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         stamp = int(time.time() * 1000)
         self.server.llm = {"status": "online", "lastSeen": stamp, "expiresAt": stamp + 30000, "remainingMs": 2600, "activeCount": 1}
         self.eventually(lambda: presence()["status"] == "online", "valid explicit LLM lease was not shown")
-        # The badge shows a presence the chat's reply brought with the desk's next frame.
+        # The badge shows the presence brought by the chat's reply with the
+        # desk's next frame.
         self.eventually(lambda: "online" in self.client.request("object.get", {"objectName": "partyDjOnlineBadge", "property": "text"}),
                         "the badge did not show the lease", seconds=1)
         self.eventually(lambda: presence()["status"] == "offline", "unchanged lease did not expire locally", seconds=4)
@@ -2656,7 +2664,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         phrase = "Molim povećaj font ovog gumba u panelu."
         # The popup leaves by its fade (scene::Fade::responseSeconds) and is
-        # hidden at the fade's end, so its visibility is awaited.
+        # hidden at the fade's end, so the test waits for it to be hidden.
         suggestions_hidden = lambda: not self.client.request("object.get", {"objectName": "partySuggestions", "property": "visible"})
         self.set_text("partyMessage", phrase)
         time.sleep(.45)
@@ -2765,9 +2773,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def test_a_superseded_search_is_let_go_without_reading_its_closed_reply(self):
         """A search superseded by the next one is let go through dropReply,
-        which cuts its handler before aborting it, so nothing reads the closed
-        reply: the host's output has no "device not open", and the newer
-        search's results show."""
+        and dropReply cuts the reply's handler before it aborts the reply, so
+        the closed reply is not read: the host's output does not contain
+        "device not open", and the newer search's results show."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False, panel=True)
         self.eventually(lambda: self.run_stage()["panelVisible"], "the desk did not show")
         gate = threading.Event(); self.server.search_gates["first held search"] = gate
@@ -2786,12 +2794,12 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def test_the_desks_own_work_paints_with_the_frame(self):
         """The desk's work every 250 ms (its badges, the DJ's presence, the
-        console's running rows) and the presence the chat's reply brings step
-        on the scene's frame clock through the stage, and a widget is
-        restyled only when its sheet changes, so no pass of the window
-        without a cube frame paints a widget of the desk or follows a restyle
-        (sceneDepth.window.offFrame names what each such pass painted and the
-        events before it)."""
+        console's running rows) and the presence brought by the chat's reply
+        step on the scene's frame clock through the stage, and a widget is
+        restyled only when its sheet changes. A pass of the window without a
+        cube frame therefore does not paint a widget of the desk or follow a
+        restyle (sceneDepth.window.offFrame lists the widgets painted by each
+        such pass and the events before it)."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False, panel=True)
         self.eventually(lambda: self.run_stage()["panelVisible"], "the desk did not show")
         time.sleep(1)
@@ -2809,18 +2817,19 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         for record in after["offFrame"]["last"][-new:] if new else []:
             self.assertFalse([name for name in record["painted"] if "partyRequestPanel" in name or name.startswith("party")],
                              f"a pass without a cube frame painted the desk: {record}")
-            # A restyle of a desk widget, and the main window's layout that
-            # runs after one, each made such a pass (showLook).
+            # A restyle of a desk widget, and the layout of the main window
+            # that runs after a restyle, each make such a pass, so a restyle
+            # must go through showLook.
             self.assertFalse([event for event in record["before"] if event.startswith("style: party") or event == "layout: mainWindow"],
                              f"a restyle or a layout of the main window came before a pass without a cube frame: {record}")
 
     def test_a_state_change_updates_the_controls_with_the_frame(self):
         """A state read that finds a changed state applies it, and the
         playback controls follow with the next frame (controlsDue_); they are
-        raised only when their stacking order is wrong (raiseInOrder). A
-        raise of the eight controls one by one moved every one of them and
-        repainted the overlay under them, which made a pass of the window
-        without a cube frame whenever it ran outside a frame step."""
+        raised only when their stacking order is wrong (raiseInOrder).
+        Raising the eight controls one by one moves every one of them and
+        repaints the overlay under them, and outside a frame step that makes
+        a pass of the window without a cube frame."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         time.sleep(1)
         first = self.run_stage()["sceneDepth"]["window"]
@@ -2837,15 +2846,15 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                              f"a pass without a cube frame painted the playback controls: {record}")
 
     def test_the_transcript_is_written_only_when_its_html_changes(self):
-        """A message whose fields change without changing what the
-        transcript shows renders the transcript again with the HTML it
-        already holds, and showLook does not write it (the desk's status:
-        transcript.renders, sameHtml, writes)."""
+        """When a message's fields change but the transcript's text stays the
+        same, the transcript is rendered again with the same HTML, and
+        showLook does not write it (the desk's status: transcript.renders,
+        sameHtml, writes)."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.eventually(lambda: self.run_stage()["chatCount"] >= 1, "fixture chat did not arrive")
         time.sleep(1)
         before = self.run_stage()["transcript"]
-        self.server.messages[0]["unshown"] = 1   # a field the transcript does not show
+        self.server.messages[0]["unshown"] = 1   # a field not shown in the transcript
         self.eventually(lambda: self.run_stage()["transcript"]["sameHtml"] > before["sameHtml"],
                         "a change the transcript does not show did not render it again")
         after = self.run_stage()["transcript"]
@@ -2872,10 +2881,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
     def test_a_pass_without_a_cube_frame_names_the_events_before_it(self):
         """A repaint asked for between two of the cube's frames, here the main
         window's update() invoked through the agent's endpoint, makes a pass
-        without a cube frame. Its record names what it painted and the events
-        delivered since the window's previous update request (the endpoint's
-        socket among them), bounded per record (eventsPerRecord) and counted
-        per event (offFrame.causes)."""
+        without a cube frame. Its record lists the widgets painted by the pass
+        and the events delivered since the window's previous update request
+        (the endpoint's socket among them), bounded per record
+        (eventsPerRecord) and counted per event (offFrame.causes)."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         window = lambda: self.run_stage()["sceneDepth"]["window"]
         self.assertEqual(window()["offFrame"]["eventsPerRecord"], 24)
@@ -2909,10 +2918,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.assertNotIn("partyStage", names, "a composer RPC recreated the resident released stage")
             self.assertNotIn("partyRequestPanel", names, "a composer RPC recreated its request panel")
         self.assertFalse(self.server.posts); self.assertFalse(self.server.requests); self.assertFalse(self.server.playback_requests)
-        # Installed again, the stage comes up from the draft it handed over at
-        # its release, with that draft's identity and revision, as a new
-        # generation does after a reload (cd3a497, booth/docs/stage.md): a
-        # cue bound before the release applies after it.
+        # Installed again, the stage comes up from the draft handed over at its
+        # release, with that draft's identity and revision, as a new
+        # generation does after a reload (booth/docs/stage.md): a cue bound
+        # before the release applies after it.
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         restored = self.run_stage(getComposerDraft=True)["composerDraft"]
         self.assertEqual((restored["composerId"], restored["draftRevision"], restored["text"]),
@@ -3284,7 +3293,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.run_stage()["composerMode"], "dedication")
         self.assertEqual(self.editor_draft()["selectedTrack"], resolved, "selection dropped the resolver explanation")
         # The selected song's page shows how the description matched it, as
-        # plain text: supplied words appear as written and are never markup.
+        # plain text: supplied words appear as written and are not read as
+        # markup.
         explanation = self.client.request("object.get", {"objectName": "partySelectedMatch", "property": "text"})
         for expected in ("Po značenju", "<not markup>", "73%", "Fixture & source", "https://example.invalid/reference?x=1&y=2"):
             self.assertIn(expected, explanation)
@@ -3330,7 +3340,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         # The desk reports each smooth scroll of the transcript: why it ran,
         # from which value to which, and how it ended. The checks read those
-        # facts, so a slow machine cannot make them miss an animation.
+        # facts, so a slow machine does not make them miss an animation.
         def scrolls(after=0):
             return [run for run in self.run_stage()["chatScrolls"] if run["id"] > after]
 
@@ -3350,7 +3360,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "initial history did not smoothly reach the bottom")
         self.assertEqual(self.run_stage()["processingCount"], 1)
         self.assertIn("●", self.client.request("object.get", {"objectName": "partyChat", "property": "plainText"}))
-        # The line above the transcript shows what the desk set with its next frame.
+        # The line above the transcript shows the text set by the desk with its
+        # next frame.
         self.eventually(lambda: "radi" in self.client.request("object.get", {"objectName": "partyDjPresence", "property": "text"}),
                         "the presence line did not say the DJ works on a message", seconds=1)
         bounds = self.magic_bounds()
@@ -3433,11 +3444,12 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def test_stage_release_cuts_only_the_connections_into_its_objects(self):
         # The desk and its lists cut the connections into themselves as they
-        # are destroyed (cutConnectionsInto), and leave other objects'
-        # connections to their destroyed() signal, by which the command
-        # registry and the index of shared objects learn that they are gone.
-        # A wildcard disconnect() cut those too, and Qt said so on the host's
-        # output at every release.
+        # are destroyed (cutConnectionsInto), and they leave other objects'
+        # connections to their destroyed() signal; through that signal the
+        # command registry and the index of shared objects learn that the desk
+        # and its lists are gone. A wildcard disconnect() would cut those
+        # connections too, and Qt reports that on the host's output at every
+        # release.
         self.run_stage(stateFile=str(self.state_file), fullscreen=False, panel=True)
         self.eventually(lambda: self.run_stage()["panelVisible"], "the desk did not show")
         self.run_stage(restore=True)
@@ -3465,7 +3477,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         def hold():
             # A running scroll is stretched to ten minutes, so it is still
             # running when the stage is released. A later layout of the new
-            # reply can replace it with a fresh scroll, which is stretched too.
+            # reply can replace it with a fresh scroll, and that scroll is
+            # stretched too.
             for _ in range(10):
                 if last_run()["outcome"] != "running":
                     return False
@@ -3540,19 +3553,20 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(self.magic_bounds(), bounds)
 
     def test_covers_of_the_songs_that_can_start_next_are_read_ahead(self):
-        """The song card shows a song's cover with its title: the covers of
-        the songs on the queue strip, which the next skips reach, are read
-        while the song before them plays, so a song that starts after a skip
-        or two has its cover at once. A song past the strip is read when the
-        strip reaches it."""
+        """The song card shows a song's cover with its title. The next skips
+        reach the songs on the queue strip, and their covers are read while
+        the song before them plays, so a song that starts after a skip or two
+        has its cover at once. A song past the strip is read when the strip
+        reaches it."""
         base = f"http://127.0.0.1:{self.server.server_port}"
         colours = [(185, 65, 80), (50, 115, 180), (40, 155, 130), (200, 150, 40), (120, 60, 160), (90, 90, 90)]
         self.server.covers.update({f"/cover/{i}.png": cover_png(rgb) for i, rgb in enumerate(colours)})
         self.state["nowPlaying"].update(uid="cover-0", artUrl=base + "/cover/0.png")
         self.state["queue"] = [{"uid": f"cover-{i}", "title": f"Original queued song {i}", "artist": "Private fixture band",
                                 "status": "queued", "artUrl": base + f"/cover/{i}.png"} for i in range(1, 6)]
-        # The service names the songs ahead (server.py SONGS_AHEAD); the stage
-        # reads exactly their covers, so the two cannot disagree.
+        # The service publishes the songs ahead (server.py SONGS_AHEAD), and
+        # the stage reads exactly their covers, so the stage's covers are those
+        # of the service's songs ahead.
         def name_ahead():
             self.state["ahead"] = [{"uid": track["uid"], "artUrl": track["artUrl"]} for track in self.state["queue"][:4]]
         name_ahead()
@@ -3566,7 +3580,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: not self.run_stage()["artwork"]["reading"], "the cover reads did not finish")
         self.assertNotIn(f"/cover/{ahead + 1}.png", read(), "a cover of a song the service did not name was read")
         requests = len(self.server.cover_requests)
-        # Two skips: the song that starts was not the next one.
+        # After two skips, the song that starts was not the next one.
         self.state["revision"] += 1
         self.state["nowPlaying"].update(uid="cover-2", title="Original queued song 2", artUrl=base + "/cover/2.png")
         self.state["queue"] = self.state["queue"][2:]
@@ -3577,7 +3591,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue(artwork["loaded"], "the card waited for a cover it had read")
         self.assertEqual(artwork["shown"], 1, "a cover read before its song came in late")
         self.assertNotIn("/cover/2.png", [path for path, unused in self.server.cover_requests[requests:]], "the started song's cover was read again")
-        # The song the service names now is read ahead in turn.
+        # The song newly published as ahead by the service is read ahead in
+        # turn.
         self.eventually(lambda: "/cover/5.png" in read(), "the newly named song's cover was not read ahead")
 
     def test_artwork_cache_stale_reply_and_four_upcoming_cards(self):
@@ -3623,8 +3638,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             cover(f"/cover/cache-{i}.png")
             self.eventually(lambda: self.run_stage()["artwork"]["loaded"], "bounded-cache fixture cover did not load")
         artwork = self.run_stage()["artwork"]
-        # The cache holds the songs ahead (none named in this fixture) with the
-        # song playing's cover and the one before's.
+        # The cache holds the covers of the songs ahead (this fixture does not
+        # publish any) together with the song playing's cover and the
+        # previous one.
         self.assertEqual(artwork["cacheLimit"], artwork["ahead"] + 2)
         self.assertEqual(artwork["cacheSize"], artwork["cacheLimit"])
         self.server.covers["/cover/large.png"] = b"x" * (2 * 1024 * 1024 + 1)
@@ -3644,7 +3660,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         (scene::Scene::onFrame), on the cube's animation timer, so what changes
         on it is painted in the same pass as the cube's frame. Over an
         interval its frame ticks match the scene's steps, and its own timer
-        adds no ticks while steps come."""
+        does not add ticks while steps come."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.eventually(lambda: self.run_stage()["sceneDepth"].get("frameStepOwners", 0) >= 1, "the stage did not step on the scene's clock")
         before = self.run_stage(); time.sleep(1.5); after = self.run_stage()
@@ -3713,12 +3729,12 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         watch("book", a_photograph)
 
     def test_state_reads_repaint_with_the_frame(self):
-        """A repaint the stage asks for between two frames, as when a state
-        read changes what it shows and its controls follow, waits for the next
-        step of the scene's frame clock, so Qt paints it in the frame's pass
-        (requestRepaint). The scene counts the window's passes in which the
-        cube did not paint; a run of state changes adds none, while the
-        window's passes go on."""
+        """A repaint requested by the stage between two frames, as when a
+        state read changes the stage's content and its controls follow, waits
+        for the next step of the scene's frame clock, so Qt paints it in the
+        frame's pass (requestRepaint). The scene counts the window's passes
+        without a cube paint, and a run of state changes does not add to that
+        count while the window's passes go on."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.eventually(lambda: self.run_stage()["sceneDepth"].get("frameStepOwners", 0) >= 1, "the stage did not step on the scene's clock")
         time.sleep(1)
@@ -3742,11 +3758,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         field's input control is held, and the desk's frame step hands each
         blink to the control, so Qt toggles its caret and repaints the caret's
         rectangle inside the cube's frame. With the composer and then the name
-        field focused for some seconds, nobody typing, the window composites
-        no pass outside a frame while its passes go on, and the caret goes on
-        blinking: the blinks are handed over at the pace of the flash time,
-        and the field as drawn differs between two blinks and is the same
-        again two blinks apart."""
+        field focused for some seconds, without typing, the window does not
+        composite a pass outside a frame while its passes go on, and the caret
+        goes on blinking: the blinks are handed over at the pace of the flash
+        time, and the field as drawn differs between two blinks and is the
+        same again two blinks apart."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.eventually(lambda: self.run_stage()["sceneDepth"].get("frameStepOwners", 0) >= 1, "the stage did not step on the scene's clock")
         windows = subprocess.check_output(["xdotool", "search", "--pid", str(self.process.pid), "--name", "LARICS"],
@@ -3757,8 +3773,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             return next(f for f in self.run_stage()["carets"]["fields"] if f["name"] == name)
 
         def drawn(name, box):
-            """The field as the window draws it now, with the count of blinks
-            handed over while the capture ran, or None when one was."""
+            """Return the count of blinks handed over and the field as the
+            window draws it now, or None when a blink was handed over while the
+            capture ran."""
             blinks = field(name)["blinks"]
             image = self.folder / f"caret-{name}.ppm"
             self.capture_window(str(image))
@@ -3794,8 +3811,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                 half = self.run_stage()["carets"]["flashMs"] / 2000
                 self.assertGreaterEqual(later["blinks"] - caret["blinks"], int(seconds / half) - 2, f"{name}'s caret stopped blinking")
                 self.assertEqual(later["unheld"], caret["unheld"], f"{name} blinked on Qt's own timer")
-                # As drawn: one image for each parity of the blinks handed
-                # over, two of one of them.
+                # Collect the field as drawn after an even and after an odd
+                # number of blinks, and two images of one of the parities.
                 seen = {}
                 deadline = time.monotonic() + 20
                 while time.monotonic() < deadline and not (len(seen) == 2 and max(len(v) for v in seen.values()) >= 2):
@@ -3809,13 +3826,14 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def test_qts_animations_step_on_the_frame_clock(self):
         """Qt's animations, such as the Magic box popup's slide and
-        highlight, advance on the scene's animation driver, which only the
-        frame clock steps, and the rows' opening steps on the same clock. The
-        text typed into the composer repaints at once, as the answer to the
-        input; everything that follows it while the popup opens and closes
-        (the animations, the rows, the layouts they change, and Qt's start of
-        each animation) makes the window composite no pass of its own. The
-        driver runs while they do."""
+        highlight, advance on the scene's animation driver, and only the frame
+        clock steps that driver; the rows' opening steps on the same clock.
+        The text typed into the composer repaints at once, as the answer to
+        the input. The changes that follow the input while the popup opens and
+        closes (the animations, the rows, the layouts changed by them, and
+        Qt's start of each animation) are composited in the cube's frames, so
+        the window does not composite a pass of its own for them, and the
+        driver runs meanwhile."""
         self.run_stage(stateFile=str(self.state_file), fullscreen=False)
         self.eventually(lambda: self.run_stage()["sceneDepth"]["animationDriver"]["present"], "the scene installed no animation driver")
         time.sleep(1)
@@ -3833,9 +3851,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                              f"the popup made the window composite outside a frame while it {what}: "
                              + json.dumps(after.get("offFrame"), ensure_ascii=False))
 
-        # The driver counts the frame steps in which it advanced Qt's
-        # animations, so a reading taken after the popup's animations ended
-        # still shows that they ran on it.
+        # The driver counts the frame steps that advanced Qt's animations, so
+        # a reading taken after the popup's animations ended still shows that
+        # they ran on the driver.
         steps = lambda: self.run_stage()["sceneDepth"]["animationDriver"]["steps"]
         before_steps = steps()
         self.assertTrue(self.magic("/", enter=False)["commands"]["suggestions"], "the Magic box popup offered nothing")
@@ -3850,8 +3868,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         # at both ends, that dims to passStrength at its middle, its old
         # number crossfading into its new one. The song that started goes
         # towards the place to its left fading out, and a card new on the
-        # strip comes from the place to its right fading in. The first queue
-        # the stage reads only places its cards.
+        # strip comes from the place to its right fading in. For the first
+        # queue read by the stage, the stage only places the cards.
         self.state["queue"] = [{"uid": f"next-{i}", "title": f"Upcoming song {i}", "artist": "Fixture band", "status": "queued"}
                                for i in range(1, 7)]
         self.write_state(); self.run_stage(stateFile=str(self.state_file), fullscreen=False)
@@ -3869,7 +3887,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         def check(passage):
             # Every reading, mid-way or after the end, places each card on its
-            # one path by the passage's rule at the progress it reports.
+            # one path by the passage's rule at the reported progress.
             floor, eased = passage["passStrength"], smoothstep(passage["progress"])
             for card in passage["cards"]:
                 origin, destination = card["origin"], card["destination"]
@@ -3895,7 +3913,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         check(during["queuePassage"])
         # While the cached layer is drawn without the queue's cards, every
         # frame draws them, also after the passage's clock ends and before the
-        # layer takes them over again: a frame never shows the strip empty.
+        # layer takes them over again: a frame must not show the strip empty.
         deadline = time.time() + 3
         while time.time() < deadline:
             passage = self.run_stage()["queuePassage"]
@@ -3903,9 +3921,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                 self.assertGreater(passage["spritesLastFrame"], 0, "a frame drew the strip without its cards")
             elif passage["progress"] == 1:
                 break
-        # The cards pass in the time-driven pass from images rendered once;
-        # the cached layer is drawn when the passage starts and when it ends,
-        # not on every frame of it.
+        # During the passage, the frames draw the cards from images rendered
+        # once; the cached layer is drawn when the passage starts and when it
+        # ends, and not on every frame of it.
         self.eventually(lambda: self.run_stage()["queuePassage"]["progress"] == 1, "the queue's passage did not end")
         after = self.run_stage()
         if during["queuePassage"]["progress"] < .5:
@@ -4073,7 +4091,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                         "the private composer did not gain focus before opening lyrics")
         draft, bounds = self.editor_draft(), self.magic_bounds()
         # The lines are read in the background, with the screen closed, so
-        # opening it shows them at once and reads nothing again.
+        # opening it shows them at once and does not read them again.
         self.eventually(lambda: self.run_stage()["sourceLyrics"]["state"] == "ready", "the lines were not read in the background")
         closed = self.run_stage()["sourceLyrics"]
         self.assertFalse(closed["open"]); self.assertTrue(closed["needed"])
@@ -4250,8 +4268,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertFalse(self.server.playback_requests or self.server.skip_requests or self.server.requests or self.server.message_attempts)
 
     def test_the_desk_bounds_what_it_sends_by_what_the_service_publishes(self):
-        """The service states what it takes from a guest and publishes it in
-        its state (limits.guestInput); the desk keeps no bounds of its own."""
+        """The service states the bounds on guest input and publishes them in
+        its state (limits.guestInput), and the desk does not keep bounds of its
+        own."""
         self.run_stage(stateFile=str(self.state_file))
         self.run_stage(panel=True)
         self.eventually(lambda: self.run_stage()["guestInput"] == GUEST_INPUT, "the desk did not take the published bounds")
@@ -4265,7 +4284,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.set_text("partyMessage", "Pozdrav, DJ! Kako si?"); self.key("Return")
         self.eventually(lambda: "do 12 znakova" in self.run_stage()["panelNotice"], "a message over the published bound was not refused")
         self.assertEqual(len(self.server.messages), sent)
-        # Without published bounds the desk sends nothing that they bound.
+        # Without published bounds, the desk refuses to send a bounded field,
+        # such as a message.
         del self.state["limits"]
         self.state["revision"] += 1; self.write_state()
         self.eventually(lambda: self.run_stage()["guestInput"] == {}, "the desk kept bounds the state no longer has")
@@ -4284,9 +4304,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.eventually(lambda: self.run_stage()["sourceLyrics"]["state"] == "instrumental", "explicit instrumental result was lost")
         self.assertIn("instrumental", self.run_stage()["sourceLyrics"]["reason"])
         self.assertEqual(self.run_stage()["sourceLyrics"]["provider"], "Instrumentalna proba")
-        # The stage takes an answer to its own request, within its byte limit.
-        # The rules a payload's contents follow are the service's, which
-        # checks every answer before serving it (booth/service/lyrics.py,
+        # The stage accepts an answer to its own request within its byte
+        # limit. The service sets the rules for a payload's contents and checks
+        # every answer before serving it (booth/service/lyrics.py,
         # validate_result, tested in booth/service/test_lyrics.py).
         mutations = {
             "wrong-id": lambda payload: payload.update(requestId="other-generation"),
@@ -4499,7 +4519,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                                           env=self.environment, text=True).splitlines()
         subprocess.run(["xdotool", "windowsize", "--sync", windows[-1], "2560", "1600"], env=self.environment, check=True)
         self.eventually(lambda: self.magic_bounds()["partySuggestions"]["height"] == 340, "the desk did not take its size")
-        # A failing chat service names its error in the line above the chat.
+        # A failing chat service reports its error in the line above the chat.
         self.server.chat_error = long_text
         keys = {f"desk.keys.{i}" for i in range(1, 5)}
         self.sample_text({"desk.title", "desk.online", "desk.presence"} | keys, ("desk.presence",), 10)
@@ -4517,7 +4537,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.sample_text({"desk.song.title", "desk.song.artist"}, ("desk.song.title", "desk.song.artist"), 10)
         self.client.request("widget.click", {"objectName": "partyCancelSong"})
 
-        # The command rows, the hint for an unknown command and the notice.
+        # Fill the command rows, the hint for an unknown command and the
+        # notice.
         self.set_text("partyMessage", "/")
         self.eventually(lambda: self.run_stage()["suggestionState"] == "commands", "the command list did not open")
         self.sample_text({"popup.1.name", "popup.1.help"}, (), 10)
@@ -4644,11 +4665,12 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 @unittest.skipUnless(can_draw(), "a private display is required")
 class SceneTags(unittest.TestCase):
     def test_tags_follow_robots_to_the_frame_edge_and_report_only_what_is_drawn(self):
-        # A probe tags four robots in the shared scene: one partly past the right
-        # edge, one as tall as the frame (neither side has room for its tag),
-        # one entirely past the left edge, and one inside. The edge robot's tag
-        # stays in the frame at that edge. The scene reports only the tags it
-        # drew, with their sprites and text, never a placement outside the frame.
+        # A probe tags four robots in the shared scene: one partly past the
+        # right edge, one as tall as the frame (its tag does not fit beside it
+        # on either side), one entirely past the left edge, and one inside. The
+        # edge robot's tag stays in the frame at that edge. The scene reports
+        # only the tags drawn by it, with their sprites and text, and it does
+        # not report a placement outside the frame.
         stage = PartyStage()
         self.addCleanup(stage.doCleanups)
         stage.setUp()
@@ -4743,8 +4765,8 @@ class FleetKeepClear(unittest.TestCase):
         # A probe act publishes marks for the fleet and puts its text across
         # each robot: across both walkers, and across the flyer's carried
         # record, announced first and shown a second later. Every robot moves
-        # out vertically, the walkers along the floor, and no robot, tag or
-        # shadow covers a shown text in any sampled frame.
+        # out vertically, the walkers along the floor, and in every sampled
+        # frame the robots, tags and shadows stay clear of a shown text.
         stage = PartyStage()
         self.addCleanup(stage.doCleanups)
         stage.setUp()
@@ -5022,8 +5044,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertGreater(measured["bottomNearCorrect"], measured["bottomSamples"] * .97, measured)
         self.assertTrue(measured["stateRestored"], measured)
 
-        # Replace the actual legacy providers with distinct loaded generations,
-        # in the opposite registration order, while the actor registry survives.
+        # Replace the orbit and Möbius providers with distinct loaded
+        # generations, in the opposite registration order, while the actor
+        # registry stays.
         import shutil
         invoke(mobius, restore=True)
         invoke(orbit, restore=True)
@@ -5033,7 +5056,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             shutil.copyfile(BUILD / f"agent_snippet_{name}.so", copied)
             replacements[name] = client.request("snippet.load", {"path": str(copied)})["moduleId"]
         orbit, mobius = replacements["orbit_sphere"], replacements["mobius_ring"]
-        # The generations taken off above handed over "installed": false, and a
+        # The generations removed above handed over "installed": false, and a
         # new generation's first run takes that as its default, as a reload of
         # a visual that is off keeps it off (module_handover in
         # snippets/orbit_sphere.cpp and mobius_ring.cpp), so each new one is
