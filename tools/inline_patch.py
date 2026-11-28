@@ -79,6 +79,7 @@ from compile_snippet import (  # noqa: E402
     load_database,
 )
 from cpu_weight import background_command, run_in_background  # noqa: E402
+from cxx_symbols import demangle  # noqa: E402
 import elf_file  # noqa: E402
 from inline_set import (  # noqa: E402
     HostImage,
@@ -180,11 +181,6 @@ struct __qtra_probe_scope {
 
 def c_string(text: str) -> str:
     return '"' + text.encode("unicode_escape").decode("ascii").replace('"', '\\"') + '"'
-
-
-def demangle(name: str) -> str:
-    result = subprocess.run(["c++filt", name], capture_output=True, text=True, check=False)
-    return result.stdout.strip() or name
 
 
 def split_signature(text: str) -> tuple[str, str]:

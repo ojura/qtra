@@ -235,16 +235,21 @@ class HostImage:
         any other name unchanged."""
         return name[:-5] if name.endswith(".cold") else name
 
+    @cached_property
+    def disassembly(self) -> str:
+        """One listing supplies instructions and their operands to every check on this host image."""
+        return run(["objdump", "-d", "-w", "--no-show-raw-insn", str(self.binary)])
+
     def _scan(self) -> None:
         if self._uses is not None:
             return
         uses: dict[int, list[Use]] = defaultdict(list)
         header = re.compile(r"^([0-9a-f]+) <(.+)>:$")
-        line_re = re.compile(r"^\s+([0-9a-f]+):\t((?:[0-9a-f]{2} )+)\s*\t(\S+)\s*(.*)$")
+        line_re = re.compile(r"^\s*([0-9a-f]+):\s+(\S+)\s*(.*)$")
         target_re = re.compile(r"^([0-9a-f]+) <([^>]+)>$")
         comment_re = re.compile(r"#\s+([0-9a-f]+) <([^>]+)>")
         current = None
-        for line in run(["objdump", "-d", "-w", str(self.binary)]).splitlines():
+        for line in self.disassembly.splitlines():
             match = header.match(line)
             if match:
                 current = match.group(2)
@@ -253,7 +258,7 @@ class HostImage:
             if not match or current is None:
                 continue
             site = int(match.group(1), 16)
-            mnemonic, operands = match.group(3), match.group(4)
+            mnemonic, operands = match.group(2), match.group(3)
             owner = self.owner_of(current.split("@")[0])
             if mnemonic in ("call", "jmp") or (mnemonic.startswith("j") and mnemonic != "jmp"):
                 target = target_re.match(operands.strip())

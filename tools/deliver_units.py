@@ -352,29 +352,23 @@ def read_only(path: pathlib.Path, defined: Defined) -> bool:
 
 
 
-_LOADABLE: dict[str, set[str]] = {}
-
-
 def loader_names(binary: pathlib.Path) -> set[str]:
     """Return the names resolved by the dynamic loader for a module loaded
     into the host: the executable's dynamic symbols and those of every library
     it needs."""
-    key = str(binary)
-    if key not in _LOADABLE:
-        names: set[str] = set()
-        objects = [str(binary)] + [line.split("=>")[1].split("(")[0].strip()
-                                   for line in subprocess.run(["ldd", str(binary)], capture_output=True, text=True,
-                                                              check=False).stdout.splitlines()
-                                   if "=>" in line and "/" in line.split("=>")[1]]
-        for path in objects:
-            try:
-                dynamic = elf_file.table_symbols(elf_file.read(pathlib.Path(path)), ".dynsym")
-            except (OSError, elf_file.ElfError, struct.error, ValueError, IndexError):
-                continue
-            names |= {symbol.name.split("@")[0] for symbol in dynamic
-                      if symbol.section != elf_file.SHN_UNDEF and symbol.name}
-        _LOADABLE[key] = names
-    return _LOADABLE[key]
+    names: set[str] = set()
+    objects = [str(binary)] + [line.split("=>")[1].split("(")[0].strip()
+                               for line in subprocess.run(["ldd", str(binary)], capture_output=True, text=True,
+                                                          check=False).stdout.splitlines()
+                               if "=>" in line and "/" in line.split("=>")[1]]
+    for path in objects:
+        try:
+            dynamic = elf_file.table_symbols(elf_file.read(pathlib.Path(path)), ".dynsym")
+        except (OSError, elf_file.ElfError, struct.error, ValueError, IndexError):
+            continue
+        names |= {symbol.name.split("@")[0] for symbol in dynamic
+                  if symbol.section != elf_file.SHN_UNDEF and symbol.name}
+    return names
 
 
 TYPE_NAME = re.compile(r"(?:(?:[A-Za-z_]\w*|\(anonymous namespace\))::)*[A-Za-z_]\w*")
@@ -510,17 +504,6 @@ def scope_of(symbol: str) -> str | None:
 # ---------------------------------------------------------------------------
 # The executable's data words and the functions that read them.
 
-_DISASSEMBLY: dict[str, str] = {}
-
-
-def disassembly(image: HostImage) -> str:
-    """Return the executable's disassembly; it is read once."""
-    key = str(image.binary)
-    if key not in _DISASSEMBLY:
-        _DISASSEMBLY[key] = subprocess.run(["objdump", "-d", "-w", "--no-show-raw-insn", key],
-                                           capture_output=True, text=True, check=True).stdout
-    return _DISASSEMBLY[key]
-
 def words_holding(image: HostImage, symbol: HostSymbol) -> list[int]:
     """Return the link-time addresses of the executable's data words relocated
     by the loader to hold the function's address."""
@@ -565,7 +548,7 @@ def readers_of(image: HostImage, addresses: Iterable[int]) -> dict[int, list[str
     header = re.compile(r"^([0-9a-f]+) <(.+)>:$")
     comment = re.compile(r"#\s+([0-9a-f]+) <")
     current = None
-    for line in disassembly(image).splitlines():
+    for line in image.disassembly.splitlines():
         match = header.match(line)
         if match:
             current = image.owner_of(match.group(2).split("@")[0])
@@ -935,7 +918,7 @@ def data_readers(image: HostImage, symbol: HostSymbol) -> list[str]:
     header = re.compile(r"^([0-9a-f]+) <(.+)>:$")
     current = None
     readers: set[str] = set()
-    for line in disassembly(image).splitlines():
+    for line in image.disassembly.splitlines():
         match = header.match(line)
         if match:
             current = image.owner_of(match.group(2).split("@")[0])
@@ -1323,7 +1306,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                 raise refuse(obj["name"], "the host's read-only object does not have a unique symbol in this unit",
                              "identify the object in the linked executable")
             symbol = hosts[0]
-            readers, unknown = immutable_readers.evidence(image, symbol, disassembly(image))
+            readers, unknown = immutable_readers.evidence(image, symbol, image.disassembly)
             if unknown:
                 raise refuse(obj["name"], "the readers of this changed read-only object are not established: "
                              + "; ".join(unknown), "prove where each reference to the object's address can reach")
@@ -1613,12 +1596,6 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     unit_of_layout: dict[str, str] = {}
     not_reached: list[str] = [f"a pointer to {', '.join(t['takesTheAddressOf'])} that {t['function']} stored "
                               "before the bind still reaches the host's copy" for t in address_takers]
-    file_cache: list[bytes] = []
-
-    def host_file_bytes() -> bytes:
-        if not file_cache:
-            file_cache.append(elf_file.read(image.binary))
-        return file_cache[0]
 
     # Parse every unit's assembly, and find the functions and objects that
     # exist only in the tree and are called from the rebuilt code of other
@@ -1839,7 +1816,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             # with elf_file: zeros for a section without bytes in the file
             # (filled at load), else the stored bytes. At bind, the module
             # compares the live bytes with them.
-            data = host_file_bytes()
+            data = image.elf.data
             found = next((e for e in elf_file.symbols(data, lambda n: n == name)
                           if e.value == symbol.address), None)
             section = next((t for t in elf_file.sections(data) if found and t.index == found.section), None)
@@ -2046,7 +2023,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     unresolved = sorted(symbol.name.split("@")[0]
                         for symbol in elf_file.table_symbols(elf_file.read(module), ".dynsym")
                         if symbol.section == elf_file.SHN_UNDEF and symbol.name and symbol.binding != "WEAK"
-                        and symbol.name.split("@")[0] not in loader_names(image.binary))
+                        and symbol.name.split("@")[0] not in loadable)
     if unresolved:
         raise refuse(str(module), "the module needs symbols that it does not define and that the host's "
                      "loader cannot resolve: "
