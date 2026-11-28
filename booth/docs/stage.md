@@ -1151,201 +1151,234 @@ through `Fade::Level`:
 
 ### Fleet marks
 
-`booth/stage/formation.h` owns a second shared object, `partyFormations`.
-An act publishes marks: floor points where visiting walkers stand, floor points
-under visiting flyers with their height, and a floor lane for performers who
-cross the set. The dance module provides the marks for the current act, computed
-from the same set geometry its drawing uses. The stage's fleet reads them every
-frame: EagleRed takes the first flyer mark, VIV and Navines the walker marks,
-and the delivery robot drives or flies along the lane. Each robot's depth comes
-from its floor point, and a flyer casts a floor shadow there. Without a
-provider the fleet keeps its original spread across the stage.
+`booth/stage/formation.h` defines a second shared object, `partyFormations`.
+An act publishes marks in it: floor points for visiting walkers, floor
+points under visiting flyers with each flyer's height above its point, and a
+floor lane for performers who cross the set. The dance module computes the
+marks for the current act from the same set geometry as the act's drawing.
+The stage's fleet reads them every frame: EagleRed takes the first flyer
+mark, VIV and Navines take the walker marks, and the delivery robot drives or
+flies along the lane. Each robot's depth comes from its floor point, and a
+flyer casts a floor shadow there. While no act provides marks, the fleet
+rests spread across the stage (`FleetRest` in `booth/stage/stage.cpp`).
 
 The registry has two kinds of owner, the act that provides the marks and the
 stage that publishes its panels, and it deletes itself when its last owner has
 left, as the scene and the command registry do. The stage acquires it once,
-when it is built, and owns it through its panels for as long as it lives, so
-the next act of its identity publishes into the same object and the fleet
-follows a replaced dance's marks through it
-(`test_stage_fleet_follows_the_marks_of_a_replaced_dance` in
+when the stage is built, and remains its owner through its panels for as long
+as the stage exists. The next act of the stage's identity therefore publishes
+into the same object, and the fleet follows the marks of a replaced dance
+through it (`test_stage_fleet_follows_the_marks_of_a_replaced_dance` in
 `booth/tests/test_dance.py`). Once the stage and the act have both left, the
-object goes, so an object of an older identity does not stay under the cube.
+object deletes itself, so an object of an older identity does not stay under
+the cube.
 
 | Act | Walkers | Flyer | Lane |
 | --- | --- | --- | --- |
 | disco | dance on the floor in front of the fans | circles the disco ball, passing in front of and behind it | in front of the fans |
 | streamers | dance between the fans | weaves along the ribbons | in front of the fans |
 | conga | join the end of the line | leads the line with a record | in front of the line |
-| stadium | stand in the aisle between the rows | sweeps above the crowd | the aisle |
+| stadium | wait in the aisle between the rows | sweeps above the crowd | the aisle |
 | kolo | turn a small ring inside the kolo, against its direction | circles above the dancers with a record | in front of the ring |
 | tram | wait on the platform in front of the tram | patrols above the roof, in front of the wire | the platform |
 
-An act's text is never covered by a visiting performer, its record, its name
-tag or its speech bubble. With its marks, an act publishes keep-clear regions
-(`Formation::keepClear`), from the same boxes its drawing uses, each with a
-kind. Its text areas are kind `text`: the tram's destination sign for the whole
-act, and the stadium's card from 0.6 seconds before it fades in until it is
-gone, marked as not yet shown for those first 0.6 seconds. Its performers' heads
-and bodies are kind `performer`, and its scenery, the disco ball and the
-streamers' orbiting records, kind `scenery`. The act's own props keep clear of
-every kind. The stage's visiting performers, on the floor or in the air, keep
-clear of the text only, and pass in front of and behind the act's performers,
-props (kind `prop`) and scenery by depth: EagleRed circles the disco ball
-through the fans' raised props instead of steering around them. Every visiting
-performer's depth, the robots' on their marks, a delivery's and its record's,
-goes through one rule, `scene::OverlapSides` (`include/demo/scene.h`). A
-performer's depth comes from its floor point. Where the performer and an actor
-it overlaps both stand on the floor, each drawn above its own floor point (a
-robot on its wheels, a dancer, a fan, the tram on its rails; the dance adds
-these with `Frame::stand`), their floor points are their true order, and the
-performer takes that side in every frame: a walker passes a dancer and her
-raised prop as it walks past her, and stands in front of the tram it stands in
-front of. Where one of the two does not stand on its floor point (a flyer above
-its shadow, a record in the air, the disco ball, the streamers, the city behind
-the tram), its depth does not say which of the two is in front where they
-overlap, and in the conga the drone's floor point and the leader's swap which
-is nearer twice in every wave while it hovers over the leader's prop. For such
-a pair the performer holds a side for as long as they overlap, and changes it
-only beside the actor, never while drawn over it. A hold starts on the side the
-floor points give, unless the sides the performer already keeps rule that side
-out; then it starts on the side they allow. Two visiting performers that hold a
-side keep one side between them, and the one the stage places later in the
-frame keeps it against where the other stands in that frame. When the sides
-cannot all be kept, as when two kolo dancers EagleRed overlaps circle past each
-other, the performer keeps as many as it can, floor orders first, then the
-act's actors, then other visiting performers, choosing the set that leaves it
-nearest to where it was drawn. It passes the actors whose side it gave up, and
-from then on holds the side it is drawn on. The stage reports the rule's
-outcome under `overlapSides`: per performer, whether it stands and its floor
-point's depth, the actors whose side it keeps (`front` or `behind`, whether the
-floor points give it, and whether its floor point asks for the other side now),
-how many changes of side it refused, in how many frames its sides conflicted,
-whether they conflict now, and in the last conflict the actors whose side it
-gave up. The scene reports whether each actor stands under `sceneDepth.actors`.
-The stage
-reports what each performer keeps clear of in `keepClear.avoids`, and what
-each name tag keeps clear of in `keepClear.tagAvoids`. A region
-never pushes a performer off the stage, and the stage does not hold one on it
-either: a performer whose own path leaves the stage, as EagleRed's does in the
-conga and a delivery robot's does as it arrives and leaves, follows it off and
-back. An act that adds text or scenery publishes it the same way.
+Visiting performers, their records, their name tags and their speech bubbles
+keep clear of an act's text. With its marks, an act publishes keep-clear
+regions (`Formation::keepClear`), computed from the same boxes as its
+drawing, each with a kind. Its text areas are of kind `text`: the tram's
+destination sign for the whole act, and the stadium's card from 0.6 seconds
+before it fades in until 0.6 seconds after it has gone, marked as shown only
+while the card is drawn. Its performers' heads and bodies are of kind
+`performer`, and its scenery, the disco ball and the streamers' orbiting
+records, of kind `scenery`. The act's own props keep clear of every kind. The
+stage's visiting performers, on the floor or in the air, keep clear of the
+text only, and pass in front of or behind the act's performers, props (kind
+`prop`) and scenery by depth: EagleRed circles the disco ball through the
+fans' raised props instead of steering around them. An act that adds text or
+scenery publishes it in the same way.
 
-An act can also stand in front of the stage's own panels. Its Formation lists
-the regions it covers (`Formation::covers`): there the stage leaves out its
-header and the shade behind it, the card of the song playing and the request
-card with its QR code, and shows its control buttons (the playback button,
-its status line and the shortcut row) at 8% opacity until the pointer is on
-one. An act that covers the song card's place can keep another place for it
-(`Formation::songCard`): the stage draws the card there, as wide as the place
-and as tall as the place allows, and does not publish it as a panel, so
-nothing keeps clear of it. The matrix act does both. Its board stands at the
-top of the pane, at the size and in the arrangement it had when it stood a
-quarter of the pane lower, and is drawn just behind the robots on the docks,
-so the set is behind it and the robots and their props are in front. The
-board's outline leaves out a cut at its lower left, below the flow of the
-robots' resources (`DesBoard::cutBox`); no flow and no enlarged flow reaches
-into it, and the stage shows the song card there. The board pushes no
-performer: the robots cross it freely. Stage status reports `actCovers`,
-`songCardPlace` and `faintControls`; the dance's `matrix` status reports the
-board's `area`, the `songCard` box, its `depth`, and the board's `cut` with
-whatever reaches into it as `cutCrossed`.
+Every visiting performer's depth goes through one rule, `scene::OverlapSides`
+in `include/demo/scene.h`: the depth of each robot on its mark, of a delivery
+robot and of the record it delivers. A performer's depth comes from its floor
+point. Where the performer overlaps an actor and both stand on the floor, each
+drawn above its own floor point (a robot on its wheels, a dancer, a fan, the
+tram on its rails; the dance adds these actors with `Frame::stand`), their
+floor points give their true order, and the performer takes that side in every
+frame: a walker passes a dancer and her raised prop as it walks past her, and
+a walker on the platform is drawn in front of the tram. Where one of the two
+is not drawn above its floor point (a flyer above its shadow, a record in the
+air, the disco ball, the streamers, the city behind the tram), its depth does
+not tell which of the two is in front where they overlap. In the conga, for
+example, while the drone hovers over the leader's prop, the nearer of the
+drone's floor point and the leader's changes twice in every wave. For such a
+pair the performer holds a side for as long as the two overlap, so it changes
+sides beside the actor and not while it is drawn over the actor, unless its
+sides conflict. A hold starts on the side given by the floor points, unless
+the sides already kept by the performer rule that side out and allow the
+other; then the hold starts on the other side. Two visiting performers that
+overlap keep one shared side between them: the performer placed later in the
+frame keeps that side against the other's depth in the same frame. When the
+performer cannot keep every side, as when EagleRed overlaps two kolo dancers
+that circle past each other, it keeps as many sides as it can: first the floor
+orders, then the sides of the act's actors, then those of other visiting
+performers, and among the choices that keep equally many it takes the one that
+leaves it nearest to its depth in the frame before. It passes the actors whose
+side it gave up, and from then on it holds the side it is drawn on.
+
+The stage reports the rule's outcome under `overlapSides`. For each
+performer it gives whether the performer stands on the floor, its floor
+point's depth, the actors whose side it keeps (with the side, `front` or
+`behind`, whether the floor points give the side, and whether the floor
+point asks for the other side now), how many changes of side it refused, in
+how many frames its sides conflicted, whether they conflict now, and the
+actors whose side it gave up in the last conflict. The scene reports whether
+each actor stands under `sceneDepth.actors`. For each performer, the stage
+lists the kinds of region to keep clear of in `keepClear.avoids`, and for
+each name tag in `keepClear.tagAvoids`.
+
+An act can also be drawn in front of the stage's own panels.
+`Formation::covers` lists the regions covered by the act, and there the stage
+leaves out its header and the shade behind it, the card of the song playing
+and the request card with its QR code, and shows its control buttons (the
+playback button, its status line and the shortcut row) at 8% opacity until the
+pointer is on one. An act that covers the song card's usual place can keep
+another place for the card (`Formation::songCard`). The stage then draws the
+card there, as wide as the place and as tall as the place allows, and does not
+publish it as a panel, so the act's props do not keep clear of it. The matrix
+act does both. Its board is at the top of the pane, 48.8% of the pane's height
+tall, and it arranges its flows as it would a quarter of the pane lower
+(`boardTopBefore` in `booth/stage/des_view.h`). The board is drawn just behind
+the robots on the docks, so the set is behind it and the robots and their
+props are in front. The board's outline leaves out a cut at its lower left,
+below the flow of the robots' resources (`DesBoard::cutBox`); every flow and
+every enlarged flow stays out of the cut, and the stage shows the song card
+there. The board does not push the performers: the robots cross it freely.
+Stage status reports `actCovers`, `songCardPlace` and `faintControls`; the
+dance's `matrix` status reports the board's `area`, the `songCard` box, the
+board's `depth`, and its `cut`, with whatever reaches into the cut listed in
+`cutCrossed`.
 
 When a rule fires, the board shows its flow enlarged (the lens). The lens
-opens and closes at its own pace, 0.9 seconds each way from where it stands:
-when the same flow fires again while the lens closes, it opens again from
-there, and a firing in another flow waits until the lens has closed on the
-one it shows, so the lens never jumps and never shows two flows at once.
-Once the lens is open, the board holds still on the rule before its dots
-run: 1.1 seconds after the lens has opened, or 0.6 seconds when it was open
-on that flow already. Meanwhile a soft glow breathes along the rule's arcs,
-round its bar and round each place it is going to mark, and it fades as the
-dots arrive; the places and the rule's column in the matrices light when the
-dots get there. An entry of the queue therefore stays at least 5.2 seconds,
-and it waits at most two entries' time (10.4 seconds) behind the firings
-before it, so the rules that fire in one step after another firing, such as
-a countdown's end and the volley it feeds, are each shown in turn; a firing
-that would wait longer shows on the map only. A job that the rule in focus
-started and that ended before the board shows its dot arriving, such as the
-2-second volley, glows from then on for as long as it ran.
-The board's `focus` status reports the hold as `leadMs` (-1 while the lens
-is not open on the rule's flow) and the flow the lens shows as `lensFlow`.
+opens and closes at its own pace, 0.9 seconds each way, continuing from its
+current opening. When the same flow fires again while the lens closes, the
+lens opens again from there, and a firing in another flow waits until the
+lens has closed on its current flow, so the lens moves without a jump and
+shows one flow at a time. Once the lens is open, the board holds still on
+the rule before the rule's dots run: 1.1 seconds after the lens has opened,
+or 0.6 seconds when the lens was open on that flow already. Meanwhile a soft
+glow pulses along the rule's arcs, round its bar and round each place that
+the rule is going to mark, and the glow fades as the dots arrive; the places
+and the rule's column in the matrices light up when the dots get there. The
+board shows the rules that fired and the events that were refused as entries
+of a queue, in the order of the controller's log. Because of the lens's pace
+and its hold, an entry lasts at least 5.2 seconds: the lens closing and
+opening, the hold of 1.1 seconds, and 2.3 seconds for the dots. An entry
+waits at most two entries' time (10.4 seconds) behind the firings before it,
+so the rules that fire in one step after another firing, such as a
+countdown's end and the volley it feeds, are each shown in turn; a firing
+that would wait longer is shown on the map only. When the rule in
+focus started a job that ended before the board shows the job's dot
+arriving, such as the 2-second volley, the job glows from then on for as
+long as it ran. The board's `focus` status reports the hold as `leadMs` (-1
+while the lens is not open on the rule's flow) and the flow shown in the
+lens as `lensFlow`.
 
-A button in the board's lower right corner, a play sign under a magnifying
-glass, turns the enlarging on and off, as do `/matrica zumiraj uključeno` and
-`/matrica zumiraj isključeno` (which do not change the act) and the setting
-`/postavi zumiranje=uključeno|isključeno`. With it off, the
-flow in focus stays in its place on the map and only the rest of the map steps
-back around it, at the same pace and with the same hold before its dots run.
-The button shows only in the matrix act and stands on the cube, as the stage's
-buttons do, since the dance's own layer lets the mouse through. The setting
-has one owner, the board (`DesBoard::Settings`): the board makes each new
-layout on a worker thread and takes it on show without touching its owner's
-settings, so the setting holds across every layout; the button only shows it,
-and the dance reads it from the board for its handover entry (`lensZoom`),
-its status and `/postavi`. The dance reports it as `lensZoom` and the button
-as `lensButton`, whose `showsSetting` is false if the button's state ever
-differs from the setting; the board reports it as `focus.lensZoom`.
+A button in the board's lower right corner, showing a play triangle with a
+magnifying glass over its corner, turns the enlarging on and off. The
+commands `/matrica zumiraj uključeno` and `/matrica zumiraj isključeno` do the
+same without changing the act, and so does the setting
+`/postavi zumiranje=uključeno|isključeno`. With the enlarging off, the flow in
+focus stays in its place on the map and only the rest of the map dims around
+it, at the same pace and with the same hold before its dots run. The button
+shows only in the matrix act. Like the stage's buttons, it is a child widget
+of the cube, because the dance's own layer lets mouse events through. The
+board holds the only copy of the setting (`DesBoard::Settings`). It makes
+each new layout on a worker thread with the settings of the moment the
+layout starts, and when it shows the new layout it keeps the settings of that
+moment, so the setting holds across every layout. The button only displays
+the setting, and the dance reads the setting from the board for its handover
+entry (`lensZoom`), its status and `/postavi`. The dance reports the setting
+as `lensZoom` and the button as `lensButton`; `lensButton.showsSetting` is
+false whenever the button's state differs from the setting. The board reports
+the setting as `focus.lensZoom`.
 
-The button is an act's control over the stage, and an act's control never
-covers one of the stage's panels or controls (`party::placeControl` in
-`formation.h`). Where a panel the stage shows meets the button's place, such
-as the karaoke card, the button moves up inside the board, its margin clear of
-the panel; while no place on the board keeps clear of them, it is not shown.
-`lensButton.keptClearOf` names the panel it moved for or hid behind.
+The button is an act's control over the stage, and `party::placeControl` in
+`formation.h` places an act's control clear of the stage's panels and
+controls. Where one of the stage's panels, such as the karaoke card, meets the
+button's place, the button moves the shortest way inside the board, upward
+where it can, until its margin is clear of the panel. While every place on
+the board meets a panel, the button is hidden. `lensButton.keptClearOf` gives
+the name of the panel that moved or hid the button.
 
-The stage publishes as its panels everything it shows over the set: each card
-it draws goes through one function that also records it (`drawPanel`; the
-QR code and the book's photograph through `recordPanel`), so the song card,
-the request card, the karaoke card, the caption, a delivery's bubble, the
-book and the queue preview are published by drawing them, and each widget it
-puts over the set is registered where it is made (`overSet`) and published
-while visible: the playback button, its status line, the shortcut row and the
-untimed lyrics' view. The act's props keep clear of all of them, as of its
-own set.
+Everything shown by the stage over the set is published as one of its
+panels. The stage draws each card through one function that also records the
+card (`drawPanel`), and
+it records the QR code and the book's photograph through `recordPanel`, so
+drawing the song card, the request card, the karaoke card, the caption, a
+delivery's bubble, the book or the queue preview also publishes it. Each
+widget placed by the stage over the set is registered where the stage makes
+it (`overSet`) and is published while it is visible: the playback
+button, its status line, the shortcut row and the view of untimed lyrics. The
+act's props keep clear of all of these panels, as they keep clear of the
+act's own set.
 
-The act does not know how large the cast draws its performers, so the stage
-places them. Every frame it measures what each robot draws, carried record
-included, and the regions repel it through a potential field
-(`party::clearPush`), with 6 pixels to spare. The push follows the
-gradient of a smooth distance between the robot's box and each region, so it
-turns and shrinks continuously as the robot and the region move: a robot
-drifts around text that moves in, such as the stadium's card, instead of
-flipping between the exit above and the exit below. Its sideways part counts
-0.4 of the push, so a walker mostly walks forward or back along the floor and a
-flyer mostly climbs or sinks over the same floor point. A weak spring draws the
-robot back toward its mark (`scene::motion::springBack`): 95% of its offset in a
-second, at most 144 pixels a second sideways and 360 up or down, the same over a
-second at any frame rate, and the push then moves the drawn-back place out of
-every region it reaches, so a robot that a region holds off its mark rests at
-the region's edge. The drift follows the stage's motion rule, so it
-leaves an announced region before the text shows. A shown region is never
-covered: when the drift has not got far enough, or text appears already shown,
-as when the act changes, the robot moves off it at once by the shortest move
-(`party::clearOffset`). The kinds of region a robot keeps clear of are the
-ones the stage's `clearRules` lists, which is the act's text alone. The act's
-text, which is never covered, counts as if it were wider on each side: 120u, or
-half the robot's width if that is more, for a robot on its mark, and 240u for
-the delivery robot, so its lane rises or sinks well before it reaches the text
-and its speech bubble moves with it. When the act's text leaves the lane less
-height than the robot, its bubble and its record need, the robot is drawn
-smaller, down to what fits between the header and the text. The delivered
-record lands next to text that lies on the deck, on the side it comes from, so
-its flight does not cross it; on the tram it lands on the roof. A name tag
-keeps clear of the act's text, as its robot does, and treats it like other
-tags, moving to its robot's other side; it passes the props by depth with its
-robot, which it cannot leave.
+The act does not know the size of the performers drawn by the stage's fleet,
+so the stage places them. In every frame the stage measures each robot's
+drawing, the carried record included, and the regions repel the robot through
+a potential field (`party::clearPush`), with 6 pixels to spare. The push
+follows the gradient of a smooth distance between the robot's box and each
+region, so it turns and shrinks continuously as the robot and the region move:
+a robot drifts around text that moves in, such as the stadium's card, instead
+of flipping between the exit above and the exit below. The sideways part of
+the push is scaled down to 0.4 (`clearPushSideways`), so a walker mostly walks
+forward or back along the floor, and a flyer mostly climbs or sinks over the
+same floor point. A weak spring draws the robot back toward its mark
+(`scene::motion::springBack`) by 95% of its offset in a second, at most 144
+pixels a second sideways and 360 up or down, by the same distance over a
+second at any frame rate. The push then moves the drawn-back place out of
+every region that overlaps it, so a robot held off its mark by a region rests
+at the region's edge. The drift follows the stage's motion rule
+(`scene::motion`) and starts as soon as a region is announced, so the robot
+has left the region before its text shows. The drift does not take a performer
+off the stage, and the stage does not hold a performer on it either: a
+performer whose own path leaves the stage, as EagleRed's does in the conga and
+a delivery robot's does as it arrives and leaves, follows that path off the
+stage and back. The stage keeps a shown region uncovered: when the drift has
+not got far enough, or when text appears already shown, as when the act
+changes, the robot moves off the region at once by the shortest move that
+clears it (`party::clearOffset`). The stage's `clearRules` lists the kinds of
+region to keep clear of, and the list holds only the act's text (`text`). For
+the push, the act's text counts as wider on each side: by 120 layout units, or
+by half the robot's width if that is more, for a robot on its mark, and by 240
+layout units for the delivery robot, so the delivery robot's lane rises or
+sinks well before the robot reaches the text, and its speech bubble moves with
+it. A layout unit is a pixel at the stage's reference size of 1280 by 800
+pixels, and on another pane it scales with the pane, from 0.65 to 2 pixels
+(`layoutUnit`). When the act's text leaves the lane too little height for the
+delivery robot, its bubble and its record, the robot is drawn smaller, down to
+the size that fits in the free height above or below the text and under the
+header, but not below scale 0.65 (`smallestDelivery`). When the deck lies
+under the act's text, the delivered record lands beside the text, on the side
+it comes from, so its flight does not cross the text; on the tram it lands on
+the roof. A name tag keeps clear of the act's text, as its robot does: the tag
+treats the text like another tag and moves to its robot's other side. It
+passes the props by depth together with its robot, because the tag stays
+placed against its robot.
 
-Stage status reports the regions as the last scene frame used them, and each
-performer's move, under `keepClear.regions` and `keepClear.shifts`;
-`delivery.bubble` is the speech bubble's box while it shows. `marks` reports the
-marks the last scene frame read: whether an act provides them, the identity of
-the marks registry, the walkers' and flyers' marks and the lane. Formation holds
-the regions with their kinds, the regions where the act covers the stage's
-panels and the song card's place. A dance and a stage of different identities
-do not see each other's marks (see [Registry identities](#registry-identities)),
-so a reload takes them together.
+Stage status reports the regions used in the last scene frame under
+`keepClear.regions`, and each performer's move under `keepClear.shifts`;
+`delivery.bubble` is the speech bubble's box while the bubble shows. `marks`
+reports the marks read in the last scene frame: whether an act provides them
+(`active`), the identity of the marks registry (`identity`), the walkers' and
+the flyers' marks, and the lane (`laneY`). `party::Formation` holds the
+regions with their kinds, the regions where the act covers the stage's
+panels, and the song card's place. A dance and a stage of different
+identities do not see each other's marks (see
+[Registry identities](#registry-identities)), so a reload replaces the two
+together.
 
-The focused private checks are:
+These tests check the shared scene and the marks, each with a private
+display and host:
 
 ```sh
 python3 -m unittest discover -s booth/tests -p test_stage.py -k shared_scene_crosses -v
@@ -1362,34 +1395,55 @@ python3 -m unittest discover -s booth/tests -p test_dance.py -k covers_the_stage
 python3 -m unittest discover -s booth/tests -p test_stage.py -k fleet_robots_move_out -v
 ```
 
-They draw a controlled real GL plane in front of and behind the fleet, check
-transparent padding and neighboring GL state, retain the editor and lyric mode,
-exercise 4K streamers within four atlas pages, and release/reload distinct
-module generations in both acquisition orders. The marks case checks that the
-tram's walkers stand nearer than the tram and below its wheels, that its flyer
-stays above the roof, and that the kolo's inner pair stays inside the ring and
-moves. The tags case runs every act over several frames and checks that each
-fleet tag touches what its own robot drew, that the flyer's tag is above it and
-that no tag covers another. The keep-clear case sends a delivery through every
-act, twice through the tram and through the stadium with the card timed to show
-while the delivery passes, and checks in every sampled frame that no fleet or
-delivery actor, record, tag or bubble covers a shown region, that each region
-encloses its text, and that the delivery and its record did move in the tram
-and the stadium. The fleet case loads a probe act whose text lies across both
-walkers and the flyer's record, and checks that each robot moves out vertically
-without covering it. The caption case shows a photograph with a white lower edge and checks
-that the photo ends above its caption band, that the band is dark beside its
-text, and that an unchanged state does not redraw the overlay layer. The transparency case uses the
-real Möbius/orbit providers, partial-alpha peers, tilted ground and reversed
-provider replacement order. Its audio child preloads a bounded synthetic Pulse
-reader that accepts only the fixture's device token, with an unreachable Pulse
-server and autospawn disabled; it opens no desktop monitor. The affinity case
-rejects off-thread release, keeps owners intact and then succeeds on GUI retry.
-The registry identity cases run a dance of a second identity beside the stage
-and are described under [Registry identities](#registry-identities).
-`PARTY_DEPTH_CAPTURE=/tmp/depth.png` saves these fixtures' useful crossing views.
-All inputs, rendering and synthetic events stay in the fixture-owned display
-and host.
+The crossing case draws a real OpenGL plane in front of the fleet and behind
+it, and checks that the scene behind an actor shows through the actor's
+transparent padding, that the compositor leaves the GL state for the
+neighboring render callbacks as it found it, and that the composer's draft, the
+Magic box's bounds and the lyrics mode stay as they were. The budget case
+draws the streamers in a 4K window within four atlas pages, and releases and
+reloads separate module generations in both orders of acquisition. The
+marks case checks that the tram's walkers are nearer than the tram and below
+its wheels, that its flyer stays above the roof and in front of the tram, and
+that the kolo's inner pair stays inside the ring and moves. The tags case
+runs the six acts of the table over several frames each, and checks that each
+fleet tag touches its own robot's drawing, that the flyer's tag is above the
+flyer, and that the tags do not overlap. `-k keep_clear` selects two tests.
+The first sends a delivery through the six acts of the table, the tram
+twice, with the stadium's card timed to show while the delivery passes, and
+checks in every sampled frame that the fleet's and the delivery's actors,
+records, tags and bubbles keep clear of every shown region, that each region
+encloses its text, and that the delivery robot moved in the tram and in the
+stadium and its record moved in the tram. The second checks in the same six
+acts that a held prop that crosses one of the stage's panels lists that panel
+in its collisions, and that in the conga only a prop on its way to another
+hand crosses a panel. The covers case runs the matrix act and checks that
+the board covers the stage's header and cards,
+that the stage shows the song card inside the board's cut and its playback
+controls at 8% opacity, that the robots stay in front of the board, and that
+another act gives the stage its panels back. The fleet case loads a probe act
+whose text lies across both walkers and the flyer's record, and checks that
+each robot moves out vertically without covering the text. The caption case
+shows a photograph with a white lower edge and checks that the photograph
+ends above its caption band, that the band is dark beside its text, and that
+an unchanged state does not redraw the overlay layer. The transparency case
+uses the real Möbius and orbit providers, peers drawn with partial alpha and
+a tilted ground, and replaces the providers with new generations in the
+reverse order of their registration. Its host loads a synthetic PulseAudio
+library in front of the real one: the library accepts only the fixture's
+own device token and bounds every read, the PulseAudio server address is
+unreachable and autospawn is off, so the test does not open a monitor of the
+desktop's audio. The release case
+(`test_shared_scene_keeps_its_owners_when_a_release_elsewhere_is_refused`)
+asks the host to release the stage and the dance under the `object`
+executor, checks that the host refuses with `wrong_executor` while the scene,
+its two owners and the composer's draft stay, and then releases both under
+`gui`. The registry identity cases run a dance of a second identity beside
+the stage and are described under [Registry identities](#registry-identities).
+With `PARTY_DEPTH_CAPTURE=/tmp/depth.png`, the crossing, budget and
+transparency cases save captures of the window beside that path, with the
+suffixes `.far.png`, `.near.png`, `.kolo.png`, `.transparent-front.png` and
+`.transparent-ground.png`. All input, rendering and synthetic events stay on
+the fixture's own private display and in its own host.
 
 ### Replacing modules in a running host
 
