@@ -146,9 +146,9 @@ QFont stageFont(double pixels, bool bold = false)
     result.setWeight(bold ? QFont::DemiBold : QFont::Normal);
     return result;
 }
-// UiMetrics holds one readable text scale for the controls and the painted
-// metadata; `reference` is the stage's scale on the free pane beside the 600
-// px desk on the target laptop.
+// UiMetrics holds one readable native text scale for the controls and the
+// painted metadata; `reference` is the stage's scale on the free pane beside
+// the 600-pixel desk on the target laptop.
 struct UiMetrics {
     static constexpr int body = 29, secondary = 26, small = 24, icon = 34;
     static constexpr double reference = 1.5;
@@ -7673,15 +7673,15 @@ private:
         pose.depth = scene::groundDepth(pose.floor.y() / h);
         return pose;
     }
-    // The kinds of region kept clear by the stage's visiting performers and
-    // their name tags, by the kind of region the act publishes: the act's
-    // text. Shown text is not covered: a performer starts to leave a text
-    // region `approach` pixels before reaching it, so it is gone before the
-    // text shows, and moves off it at once when the drift lags behind; the
-    // delivery robot is drawn smaller to fit between such regions. A performer
-    // passes every other kind of region (the act's performers, props and
-    // scenery) in front or behind by depth (OverlapSides), as EagleRed circles
-    // the disco ball and as a walker passes a dancer's raised prop.
+    // clearRules lists the kinds of published region to be kept clear by the
+    // stage's visiting performers and their name tags: the act's text. Shown
+    // text is not covered: a performer starts to leave a text region
+    // `approach` pixels before reaching it, so it is gone before the text
+    // shows, and moves off it at once when the drift lags behind; the delivery
+    // robot is drawn smaller to fit between such regions. A performer passes
+    // every other kind of region (the act's performers, props and scenery) in
+    // front or behind by depth (OverlapSides), as EagleRed circles the disco
+    // ball and as a walker passes a dancer's raised prop.
     static constexpr const char* clearRules[] = {"text"};
     static bool keptClear(const party::KeepClear& region)
     {

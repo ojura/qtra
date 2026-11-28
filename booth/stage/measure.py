@@ -9,8 +9,8 @@ Each argument is a step:
   rotation of acts);
 - hide:OBJECT and show:OBJECT hide or show a widget by object name, for
   example hide:partyDance to measure the stage's cost without the dance;
-- any other word takes a sample over --seconds seconds and prints it on one
-  line, labelled with that word.
+- any other word takes a sample over the --seconds interval and prints it on
+  one line, labelled with that word.
 
 A sample reads the stage's status before and after the interval: the number
 of frames drawn by the shared scene (fps), the overlay's repaints, the scene's
