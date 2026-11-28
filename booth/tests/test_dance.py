@@ -1,4 +1,5 @@
-"""Exercise the separate visual layer in an owned display, with synthetic beats."""
+"""Tests of the party dance, the visual layer separate from the stage, on a
+private display with synthetic beats."""
 from __future__ import annotations
 
 import json
@@ -96,8 +97,9 @@ class PartyDance(unittest.TestCase):
         self.addCleanup(self.beats.stop)
         self.module = self.client.request("snippet.load", {
             "path": str(fixture.BUILD / "agent_snippet_party_dance.so")})["moduleId"]
-        # The stage's end-of-test check of the controller runs in its own
-        # cleanups, whose failures this test would not report; it runs here.
+        # The stage's end-of-test check of the controller runs in the stage's
+        # own cleanups, and this test would not report a failure there, so the
+        # check runs in this test's cleanup instead.
         self.stage.check_controller = False
         self.addCleanup(self.check_controller)
 
@@ -109,7 +111,7 @@ class PartyDance(unittest.TestCase):
             self.stage.check_controller = False
 
     def new_generation(self, name):
-        """Loads a copy of a module's library as a new generation."""
+        """Load a copy of a module's library as a new generation."""
         copy = self.stage.folder / f"{name}-next-{time.monotonic_ns()}.so"
         shutil.copyfile(fixture.BUILD / f"agent_snippet_{name}.so", copy)
         return self.client.request("snippet.load", {"path": str(copy)})["moduleId"]
@@ -121,11 +123,12 @@ class PartyDance(unittest.TestCase):
         return result["result"]
 
     def test_every_word_of_every_command_is_listed_and_completed(self):
-        """The command list for "/", /moduli and /pomoć list every word of
-        every registered command, the act jumps included, and completion
-        offers exactly the words that start with what was typed. /pomoć
-        gives each command one row, so each word appears once; a run that
-        writes more lines than the console keeps says how many it left out."""
+        """The command list for "/" and the output of /moduli and /pomoć
+        contain every word of every registered command, the act jumps
+        included, and completion offers exactly the words that start with the
+        typed text. /pomoć gives each command one row, so each word appears
+        once, and a run that writes more lines than the console keeps reports
+        the number of lines left out."""
         import unicodedata
 
         def fold(word):
@@ -145,16 +148,17 @@ class PartyDance(unittest.TestCase):
             text = [o["text"] for o in job["output"]]
             shown = [token.strip(",") for row in text for token in row.split()]
             self.assertEqual([w for w in words if w not in shown], [], f"{line} leaves words out")
-        # /pomoć: a group heading, then one row per command that starts with
-        # its first word, so every word is shown exactly once.
+        # /pomoć writes a group heading, then one row per command that starts
+        # with the command's first word, so every word is shown exactly once.
         listed_commands = [c for c in self.stage.run_stage()["magicCommands"]["commands"] if c["words"]]
         rows = [o["text"] for o in self.stage.console_job("/pomoć", "ok")["output"] if o["kind"] == "info"]
         self.assertEqual([row.split()[0] for row in rows], ["/" + c["words"][0] for c in listed_commands])
         shown = [word for row in rows
                  for word in [row.split()[0]] + (row.split("  = ")[1].split(", ") if "  = " in row else [])]
         self.assertEqual(sorted(shown), sorted(words), "/pomoć shows a word twice or leaves one out")
-        # A run that writes more than the console keeps says how many lines
-        # it left out: enough declared commands make /pomoć that long.
+        # A run that writes more lines than the console keeps reports the
+        # number of lines left out, and 90 declared commands make /pomoć that
+        # long.
         self.stage.run_stage(commands=[{"name": f"proba{i}", "steps": [{"caption": "Proba"}]} for i in range(90)])
         self.stage.magic("/pomoć")
         job = self.stage.console_job("/pomoć", "ok")
@@ -183,8 +187,9 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(active["bpm"], 128)
         self.assertEqual(active["width"], active["parentWidth"])
         self.assertLess(active["width"], 2560)
-        # No status call may supply the animation's repaint. The private display
-        # renders the multisampled scene in software, so allow half a second.
+        # The animation must repaint without help from status calls, so the
+        # test waits without making one. The private display renders the
+        # multisampled scene in software, so the wait is half a second.
         time.sleep(.5)
         self.assertGreater(self.run_dance()["frames"], active["frames"] + 2, "animation timer stopped")
         for index, (title, theme) in enumerate([
@@ -309,7 +314,7 @@ class PartyDance(unittest.TestCase):
         left = min(a["bounds"][0] for a in dancers)
         right = max(a["bounds"][0] + a["bounds"][2] for a in dancers)
         for walker in ("fleet-VIV", "fleet-Navines"):
-            # The pair turns its own ring inside the kolo instead of standing in its path.
+            # The pair turns its own ring inside the kolo and does not block the dancers' path.
             box = scene[walker]["bounds"]
             self.assertLess(left, box[0]); self.assertGreater(right, box[0] + box[2])
         self.assertIn("fleet-EagleRed-shadow", scene)
@@ -348,8 +353,8 @@ class PartyDance(unittest.TestCase):
         before = scene["front"]["paints"]
         self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["front"]["paints"] > before + 2,
                               "the front layer did not repaint with the scene")
-        # The countdown's finale rule feeds the confetti's input, which the
-        # dance owns, so its cannons fire with the finale.
+        # The countdown's finale rule feeds the confetti's input, and the dance
+        # owns that input, so the dance's cannons fire with the finale.
         self.stage.magic("/odbrojavanje 1")
         self.stage.eventually(lambda: self.run_dance()["bursts"] == 2, "the countdown finale did not fire the confetti", seconds=6)
         fired = self.stage.fired()
@@ -394,15 +399,15 @@ class PartyDance(unittest.TestCase):
         stage.assert_des_consistent("with both modules at work")
         before = stage.des_model()
 
-        # The stage leaves while the dance holds the floor: its elements and
-        # rules go, and the parts in its jobs return what they held. The dance
-        # changes acts without the stage.
+        # The stage leaves while the dance holds the floor: the stage's
+        # elements and rules go, and the parts in its jobs return their
+        # resources. The dance changes acts without the stage.
         stage.run_stage(restore=True)
         self.assertEqual(self.run_dance()["act"], "kolo")
         self.run_dance(act="tram")
         stage.eventually(lambda: self.run_dance()["act"] == "tram", "the dance did not change acts without the stage")
-        # A new generation of the stage joins the same controller, where the
-        # floor has one act, and the counts go on.
+        # A new generation of the stage joins the same controller. The floor
+        # there still has one act, and the counts go on.
         stage.module = self.new_generation("party_stage")
         stage.run_stage(stateFile=str(stage.state_file))
         after = stage.des_model()
@@ -427,7 +432,8 @@ class PartyDance(unittest.TestCase):
         returned = stage.des_model()["returnedResources"]
         self.run_dance(restore=True)
         stage.eventually(lambda: "floor" not in {r["key"] for r in stage.des_model()["resources"]}, "the dance's floor stayed in the controller")
-        # Only the act's part held something of the dance's own.
+        # Only the act's part held a resource of the dance's own, the floor, so
+        # one resource is returned.
         self.assertEqual(stage.des_model()["returnedResources"], returned + 1)
         stage.eventually(lambda: stage.fired()["count.end"] == counted + 1 and "dial" not in held(),
                          "the countdown did not finish without the dance", seconds=10)
@@ -442,11 +448,11 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(port(), the_port)
         stage.assert_des_consistent("after the dance returned")
         # A volley that waits for the cannons when the dance leaves still
-        # answers its run, so the console does not show it running for good.
-        # The cannons stay busy until the volley before has run its life on
-        # the act's clock; the test fires it at clock 1000 and sets the clock
-        # back to 0, so they are still busy when the dance leaves, however
-        # long the host takes to get there.
+        # answers its run, so the console does not show it as running forever.
+        # The cannons stay busy until the previous volley has run its life on
+        # the act's clock. The test fires that volley at clock 1000 and sets
+        # the clock back to 0, so the cannons are still busy when the dance
+        # leaves, however long the host takes to get there.
         self.run_dance(clockSeconds=1000)
         stage.run_stage(runCommand="/konfeti", sender="test")
         self.run_dance(clockSeconds=0)
@@ -458,8 +464,8 @@ class PartyDance(unittest.TestCase):
     def test_the_next_volley_waits_for_the_pieces_of_this_one(self):
         # The dance draws one volley of confetti at a time, so the cannons stay
         # busy until a volley's pieces have fallen, Burst::life (4.6 s) on the
-        # act's clock after it fired: a second /konfeti waits instead of
-        # cutting the first one's pieces off in the air, and fires in the first
+        # act's clock after it fired: a second /konfeti waits and does not cut
+        # the first one's pieces off in the air, and it fires in the first
         # frame after they have fallen. The test sets the act's clock to reach
         # those moments, whatever the host's frame rate: it fires the first
         # volley near clock 1000 and holds the clock at 990 while it checks
@@ -478,9 +484,10 @@ class PartyDance(unittest.TestCase):
             frames = self.run_dance()["frames"]
             self.stage.eventually(lambda: self.run_dance()["frames"] >= frames + count, "the dance stopped drawing")
 
-        # While the first volley's pieces have not fallen, the second waits:
-        # for as long as they take to fall (Burst::life) in wall time too,
-        # which a hold of the cannons counted in wall time would not outlast.
+        # While the first volley's pieces have not fallen, the second waits,
+        # also through Burst::life of wall time. A hold of the cannons counted
+        # in wall time would end within that time, so the second volley still
+        # waiting shows that the hold follows the act's clock.
         time.sleep(5)
         frames_later(3)
         self.assertEqual(self.run_dance()["bursts"], 1, "the second volley cut the first one's pieces off")
@@ -493,8 +500,9 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
 
     def test_the_host_refuses_the_dance_under_the_render_executor(self):
-        # The dance declares gui; the host refuses a run under render before
-        # the module runs, so nothing is built inside the cube's paint.
+        # The dance declares gui, and the host refuses a run under render
+        # before the module runs, so the dance does not build its widgets
+        # inside the cube's paint.
         with self.assertRaises(ProtocolError) as refused:
             self.client.request("snippet.run", {"moduleId": self.module, "executor": "render",
                                                 "request": {"stateFile": str(self.stage.state_file)}})
@@ -505,8 +513,8 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(self.run_dance(stateFile=str(self.stage.state_file))["act"], "disco")
 
     def board_model(self):
-        """The controller's model as the stage reads it, and the key of each
-        element as the board names it."""
+        """Return the controller's model as the stage reads it, and the key of
+        each element as the board labels it ("<kind>:<key>")."""
         model = self.stage.run_stage(desModel=True)["desModel"]
         kinds = {"jobs": "job", "resources": "resource", "inputs": "input", "outputs": "output", "rules": "rule"}
         keys = {f"{kind}:{element['key']}" for plural, kind in kinds.items() for element in model[plural]}
@@ -559,17 +567,19 @@ class PartyDance(unittest.TestCase):
         tracks = [flow["tracks"] for flow in shown["flows"] if flow["tracks"]]
         self.assertIn(["EagleRed", "VIV", "Navines", "MORUS"], tracks)
         self.assertIn(["disco", "streamers", "conga", "stadium", "kolo", "tram", "matrix"], tracks)
-        # The act on the floor is itself a job of the controller it draws; its
-        # place lights once the dot of the rule that started it has arrived.
+        # The act on the floor is itself a job of the controller drawn by the
+        # act; the job's place lights once the dot of the rule that started
+        # the act has arrived.
         self.stage.eventually(lambda: "job:act.matrix" in board()["lit"], "the act's own job did not light")
         self.assertIn("resource:band", board()["lit"])
         self.assertNotIn("resource:floor", board()["lit"])
-        # The robots with a "mark" stand on docks in the order the model lists
-        # them, below the board and in front of it.
+        # The robots with a "mark" are placed on docks in the model's order,
+        # below the board and in front of it.
         marked = [r for r in model["resources"] if r["attrs"].get("mark")]
         self.assertEqual([(d["key"], d["mark"]) for d in shown["docks"]], [(r["key"], r["attrs"]["mark"]) for r in marked])
-        # The docks stand as far apart as the robots' published footprints
-        # need, and the stage centre's ring stands where the stage says it is.
+        # The docks are spaced as far apart as the robots' published
+        # footprints need, and the stage centre's ring is drawn at the position
+        # published by the stage (centreX).
         self.stage.eventually(lambda: all(r["attrs"].get("footprint") for r in self.board_model()[0]["resources"] if r["attrs"].get("mark")),
                               "the stage did not publish its robots' footprints")
         model, _ = self.board_model()
@@ -595,9 +605,10 @@ class PartyDance(unittest.TestCase):
         builds = shown["builds"]
         rules = [rule["key"] for rule in model["rules"]]
         number = lambda key: "".join(chr(0x2080 + int(digit)) for digit in str(1 + rules.index(key)))
-        # The board shows each firing large in turn, and one that would wait
-        # longer than its lag behind the others only on the map, so the
-        # delivery's firings end first.
+        # The board shows each firing large in turn; a firing that would wait
+        # longer than its allowed lag behind the others is shown only on the
+        # map. The test therefore waits until the delivery's firings have
+        # ended.
         self.stage.eventually(lambda: board()["focus"]["kind"] != "fired" and board()["focus"]["queued"] == 0,
                               "the board did not finish showing the delivery's firings", seconds=40)
         self.stage.magic("/konfeti")
@@ -613,10 +624,11 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(focus["leadMs"], 600 if focus["openedMs"] <= 0 else focus["openedMs"] + 1100,
                          f"the lens did not hold still on the fired rule before its dots ran: {focus}")
         self.assertEqual(board()["reading"], "x%s = /konfeti ⊗ topovi konfeta   →   salva" % number("fire"))
-        # The flow where it fired lifts out of the map with its labels large
-        # enough to read from across a room, while the volley's place lights:
-        # the volley ends after 2 s, before the board shows its dot
-        # arriving, and its place glows from then on for as long as it ran.
+        # The rule's flow lifts out of the map with labels large enough to
+        # read from across a room, while the volley's place lights. The volley
+        # ends after 2 s, before the board shows its dot arriving, and from
+        # the dot's arrival the volley's place glows for as long as the volley
+        # ran.
         seen = {"lens": None, "volley": False}
 
         def watch():
@@ -632,14 +644,16 @@ class PartyDance(unittest.TestCase):
         self.assertGreaterEqual(board()["lensImages"], 1)
         self.stage.eventually(lambda: board()["readingRule"] == "reload" and "resource:cannons" in board()["lit"],
                               "the cannons did not return to the board", seconds=6)
-        # A rule that feeds an input reads it out with what else it starts.
+        # The reading of a rule that feeds an input lists the input together
+        # with the rule's other outcomes.
         self.stage.eventually(lambda: board()["focus"]["kind"] != "fired" and board()["focus"]["queued"] == 0,
                               "the board did not finish showing the volley's firings", seconds=20)
         self.stage.magic("/odbrojavanje 1")
-        # The countdown's end and the volley it feeds fire in one step, a
+        # The countdown's end and the volley fed by it fire in one step, a
         # second after the countdown began; each gets the top line and the
         # lens in turn, the volley two entries (10.4 s) after the countdown.
-        # The top line reads each while it is shown (reading, readingRule).
+        # The top line shows each rule's reading while the rule is shown
+        # (reading, readingRule).
         shown, read = set(), {}
 
         def step():
@@ -654,8 +668,8 @@ class PartyDance(unittest.TestCase):
         # dispatcher's grant is one of its conditions.
         self.assertEqual(read.get("count.zero"), "x%s = odbrojavanje ⊗ nula ⊗ uD   →   finale, /konfeti" % number("count.zero"),
                          "the countdown's end was not read out")
-        # A robot the controller sends out leaves its dock for the lane, and a
-        # second one waits for the stage centre the first one holds.
+        # A robot sent out by the controller leaves its dock for the lane, and
+        # a second robot waits for the stage centre held by the first one.
         self.stage.magic("/robot VIV Na matrici sam.")
         self.stage.eventually(lambda: "job:arrive.VIV" in board()["lit"] and "fleet-VIV" not in actors() and "fleet-delivery-VIV" in actors(),
                               "VIV did not leave its dock for the lane")
@@ -670,9 +684,9 @@ class PartyDance(unittest.TestCase):
         self.stage.state["scene"]["mode"] = "robots"
         self.stage.write_state()
         self.stage.eventually(lambda: "input:awake" in board()["lit"], "the lamp did not return")
-        # While nothing happens the board goes through its flows, reading one
-        # rule of each family with its flow shown large, and then through the
-        # terms of the rule base.
+        # While the controller is idle, the board goes through its flows,
+        # reading one rule of each family with its flow shown large, and then
+        # through the terms of the rule base.
         self.stage.eventually(lambda: not self.stage.run_stage()["deliveries"], "the deliveries did not finish", seconds=40)
         self.stage.eventually(lambda: board()["focus"]["kind"] == "tourRule" and board()["focus"]["lens"] > .5,
                               "the idle board did not show its flows in turn", seconds=30)
@@ -685,10 +699,10 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
 
     def test_an_act_fades_in_and_the_one_it_replaces_fades_out(self):
-        # Each act is a fade group of the scene (scene::Fade): the act
-        # that comes on fades in, and the one it replaces keeps its last
-        # actors on screen, fading out, until it has gone. The stage's panels
-        # fade under the matrix act's board and back after it, and its control
+        # Each act is a fade group of the scene (scene::Fade): the act that
+        # comes on fades in, and the replaced act keeps its last actors on
+        # screen, fading out, until it has gone. The stage's panels fade under
+        # the matrix act's board and back after it, and the stage's control
         # buttons grow faint with them.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="disco")
 
@@ -725,13 +739,13 @@ class PartyDance(unittest.TestCase):
 
     def test_a_change_of_the_acts_cover_repaints_with_the_frame(self):
         """The stage learns of an act's cover inside the cube's paint, when the
-        scene records its frame. Its repaint and its controls' update under
-        the cover wait for the next step of the scene's frame clock
+        scene records its frame. The stage's repaint and its controls' update
+        under the cover wait for the next step of the scene's frame clock
         (requestRepaint, controlsDue_), and the dance's lens button is placed
-        in the dance's frame step, so the window does not composite a pass of
-        its own as the board covers its panels and gives them back
-        (sceneDepth.window), and the scene's providers do not change widgets
-        (sceneDepth.providerWidgetChanges keeps its count)."""
+        in the dance's frame step. The window therefore does not composite a
+        pass of its own as the board covers the stage's panels and gives them
+        back (sceneDepth.window), and the scene's providers do not change
+        widgets (sceneDepth.providerWidgetChanges keeps its count)."""
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="disco")
         self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"].get("frameStepOwners", 0) >= 1,
                               "the stage did not step on the scene's clock")
@@ -757,14 +771,15 @@ class PartyDance(unittest.TestCase):
                          f"a scene provider changed a widget inside the cube's paint: {after['providerWidgetChanges']['last']}")
 
     def test_the_board_covers_the_stages_panels_and_shows_the_song_card_in_its_cut(self):
-        # The matrix act's board stands at the top of the pane at its earlier
-        # size, so its arrangement is the one it had a quarter of the pane
-        # lower, and covers the stage's own header and cards, the QR code
-        # included (Formation::covers): the stage leaves them out, shows its
-        # control buttons faintly over the board, and shows the song card in
-        # the cut the board's outline leaves at its lower left
-        # (Formation::songCard), where nothing keeps clear of it. The board
-        # pushes no performer, and the robots stay in front of it.
+        # The matrix act's board is placed at the top of the pane at its
+        # earlier size, so its arrangement is the same as when it was a
+        # quarter of the pane lower. It covers the stage's own header and
+        # cards, the QR code included (Formation::covers): the stage leaves
+        # them out, shows its control buttons faintly over the board, and shows
+        # the song card in the cut left by the board's outline at its lower
+        # left (Formation::songCard). In the cut, performers do not keep clear
+        # of the song card. The board does not push performers, and the robots
+        # stay in front of it.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
 
         def view():
@@ -775,8 +790,8 @@ class PartyDance(unittest.TestCase):
                     and outer[1] - slack <= inner[1] and inner[1] + inner[3] <= outer[1] + outer[3] + slack)
 
         self.stage.eventually(lambda: self.stage.run_stage()["actCovers"] and view()["cut"], "the stage did not learn that the board covers it")
-        # The covered cards leave by the scene's fade (coverOver), so they are
-        # awaited.
+        # The covered cards leave by the scene's fade (coverOver), so the test
+        # waits for them to go.
         self.stage.eventually(lambda: self.stage.run_stage()["requestCardBounds"][2] == 0
                               and self.stage.run_stage()["qrBounds"][2] == 0, "the request card stayed under the board")
         dance = self.run_dance()
@@ -805,8 +820,9 @@ class PartyDance(unittest.TestCase):
             self.assertAlmostEqual(opacity[name], .08, msg=name)
         scene = {a["name"]: a for a in self.stage.run_stage()["sceneDepth"]["actors"]}
         board = scene["dance.matrix.board"]
-        # A flyer's shadow is drawn on the ground (frame.ground), which lies
-        # behind everything that stands on the stage, the board included.
+        # A flyer's shadow is drawn on the ground (frame.ground), and the
+        # ground lies behind everything placed on the stage, the board
+        # included.
         for name, actor in scene.items():
             if name.startswith("fleet-") and not name.endswith("ambience") and not actor["ground"]:
                 self.assertLess(actor["depth"], board["depth"], f"{name} is behind the board")
@@ -823,7 +839,8 @@ class PartyDance(unittest.TestCase):
         # In the matrix act a button in the board's lower right corner turns
         # the lens's enlarging on and off; /matrica zumiraj uključeno|isključeno
         # does the same without changing the act, and the handover keeps it.
-        # Off, the flow in focus stays in place and only the rest steps back.
+        # With the enlarging off, the flow in focus stays in place and only the
+        # rest steps back.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
         self.stage.eventually(lambda: self.run_dance()["lensButton"]["visible"], "the lens button did not show in the matrix act")
         dance = self.run_dance()
@@ -841,8 +858,9 @@ class PartyDance(unittest.TestCase):
         self.assertFalse(self.run_dance(handover=True)["lensZoom"])
         self.run_dance(lensZoom=True)
         self.assertTrue(self.run_dance()["lensButton"]["checked"])
-        # The same switch is the dance's setting for /postavi, listed with the
-        # stage's and set through the function /matrica zumiraj uses.
+        # The same switch is the dance's setting for /postavi. It is listed
+        # with the stage's settings and set through the same function as
+        # /matrica zumiraj.
         zoom = {s["key"]: s for s in self.stage.run_stage()["commands"]["settings"]}["zumiranje"]
         self.assertEqual((zoom["value"], zoom["values"]), ("uključeno", ["uključeno", "isključeno"]))
         self.stage.run_stage(runCommand="/postavi zumiranje=isključeno", sender="test")
@@ -855,10 +873,10 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
 
     def test_the_lens_setting_holds_across_a_new_layout_of_the_board(self):
-        # The board holds the lens setting (DesBoard::Settings) and takes each
-        # new layout on show without touching it, so the enlarging turned off
-        # stays off after the board lays out again: in the board's focus, in
-        # the dance's status and on the button, which only shows it.
+        # The board holds the lens setting (DesBoard::Settings) and shows each
+        # new layout without changing the setting, so the enlarging stays off
+        # after the board lays out again: in the board's focus, in the dance's
+        # status and on the button, and the button only shows the setting.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
         self.stage.eventually(lambda: self.run_dance()["matrix"]["placed"] > 0, "the controller's board did not render")
         self.stage.eventually(lambda: self.run_dance()["lensButton"]["visible"], "the lens button did not show in the matrix act")
@@ -882,12 +900,12 @@ class PartyDance(unittest.TestCase):
 
     def test_the_lens_button_keeps_clear_of_the_stages_panels(self):
         # The lens button is an act's control over the stage, and an act's
-        # control never covers one of the stage's panels or controls
-        # (party::placeControl). The stage publishes every card it draws
-        # and every widget it shows over the set; with the karaoke card shown
-        # in the matrix act, the card is published, and in every sample the
-        # visible button is clear of every published panel. Where a panel
-        # meets the button's place, the button names it in keptClearOf.
+        # control must not cover one of the stage's panels or controls
+        # (party::placeControl). The stage publishes all its cards and all its
+        # widgets over the set as panels. With the karaoke card shown in the
+        # matrix act, the card is published, and in every sample the visible
+        # button is clear of every published panel. Where a panel meets the
+        # button's place, the button reports that panel in keptClearOf.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
         self.stage.eventually(lambda: self.run_dance()["lensButton"]["visible"], "the lens button did not show in the matrix act")
 
@@ -927,8 +945,8 @@ class PartyDance(unittest.TestCase):
         builds = board()["builds"]
         # A program on the agent's socket declares elements of its own through
         # the controller's endpoint, with a rule that feeds the dance's
-        # confetti, and the stage's overlay adds a family the board has not
-        # seen: MORUS brings the playlist's news in the quiet scene too.
+        # confetti, and the stage's overlay adds a family that is new to the
+        # board: MORUS brings the playlist's news in the quiet scene too.
         endpoint = self.stage.load_endpoint()
 
         def des(verb, **arguments):
@@ -994,10 +1012,10 @@ class PartyDance(unittest.TestCase):
 
     def test_board_names_the_conditions_that_are_off_or_have_just_changed(self):
         # Every condition is a lamp on the board's top line. The conditions
-        # that are off, and those that changed in the last seconds, are named
-        # beside the lamps, the latest change first; the others show as lamps
-        # only. The stage's own conditions and six that a client declares
-        # through the controller's endpoint all find their place.
+        # that are off, and those that changed in the last seconds, are listed
+        # by name beside the lamps, the latest change first; the others show as
+        # lamps only. The stage's own conditions and six conditions declared by
+        # a client through the controller's endpoint all get a place.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
 
         def board():
@@ -1043,11 +1061,11 @@ class PartyDance(unittest.TestCase):
         self.assert_lens_labels_fit(shown)
         model, _ = self.board_model()
         self.assertGreaterEqual(sum(i["admit"] == "condition" for i in model["inputs"]), 12)
-        # The client's conditions start off and are named with the stage's
-        # conditions that are off.
+        # The client's conditions start off and are listed by name with the
+        # stage's conditions that are off.
         self.stage.eventually(lambda: set(board()["conditionsNamed"]) == off(), "the top line did not name the conditions that are off")
         self.assertTrue({key for key, _ in lights} <= set(board()["conditionsNamed"]))
-        # A condition just switched on is named first for a few seconds, and
+        # A condition just switched on is listed first for a few seconds, and
         # then shows as its lit lamp only.
         switched = {"lights.hall", "lights.stage", "fog"}
         for key in switched:
@@ -1057,16 +1075,17 @@ class PartyDance(unittest.TestCase):
         self.assertTrue({"input:lights.hall", "input:lights.stage", "input:fog"} <= set(board()["lit"]))
         self.assertIn("laser", board()["conditionsNamed"])
         self.assertNotIn("input:laser", board()["lit"])
-        # With every one of its conditions on, the client's rule fires; its
-        # flow is shown large, with the names of the conditions its lamps read,
-        # and its reading names each condition.
+        # With every one of its conditions on, the client's rule fires. Its
+        # flow is shown large, with the names of its conditions on their lamps,
+        # and its reading lists each condition.
         for key in ("laser", "strobe", "mirrorball"):
             des("level", key=key, on=True)
         rules = [rule["key"] for rule in self.board_model()[0]["rules"]]
         number = "".join(chr(0x2080 + int(digit)) for digit in str(1 + rules.index("light.show")))
-        # The board shows each firing large in turn, and one that would wait
-        # longer than its lag behind the others only on the map, so the
-        # stage's first delivery and its firings end first.
+        # The board shows each firing large in turn; a firing that would wait
+        # longer than its allowed lag behind the others is shown only on the
+        # map. The test therefore waits until the stage's first delivery and
+        # its firings have ended.
         self.stage.eventually(lambda: not self.stage.run_stage()["deliveries"], "the first delivery did not finish", seconds=40)
         self.stage.eventually(lambda: board()["focus"]["kind"] != "fired" and board()["focus"]["queued"] == 0,
                               "the board did not finish showing the delivery's firings", seconds=40)
@@ -1091,11 +1110,12 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
 
     def test_board_takes_attribute_changes_without_laying_out(self):
-        # An element's attributes have a revision of their own. The board takes
-        # a change of attributes alone into the layout it shows, and the docks
-        # follow; it lays nothing out, starts no worker, fades nothing in and
-        # makes nothing glow. The stage republishes its robots' footprints while
-        # they move, and a client sets an attribute ten times a second.
+        # An element's attributes have a revision of their own. The board
+        # applies a change of attributes alone to the layout on show, and the
+        # docks follow; it does not lay the model out again, start a worker,
+        # fade an element in or make an element glow. The stage republishes
+        # its robots' footprints while they move, and a client sets an
+        # attribute ten times a second.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
 
         def board():
@@ -1121,14 +1141,16 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(after["builds"], before["builds"])
         self.assertEqual(after["structure"], before["structure"])
         self.assertFalse(after["layoutPending"])
-        # "added" counts what the layout on show added, the client's resource,
-        # until another layout is shown; the changes added nothing to it.
+        # The field "added" holds the number of elements added by the layout on
+        # show (the client's resource) until another layout is shown, and the
+        # attribute changes did not add to it.
         self.assertEqual(after["added"], before["added"])
         self.assertGreater(after["attrsRevision"], before["attrsRevision"])
         self.assertLessEqual(after["attrsRevision"], revision["attrs"])
         self.assertGreater(after["repositions"], before["repositions"])
         self.assertEqual(after["overlaps"], [])
-        # The robots' published footprints change nothing that is laid out.
+        # The robots' published footprints do not change the layout, so the
+        # board does not build a new one.
         builds = board()["builds"]
         until = time.monotonic() + 5
         while time.monotonic() < until:
@@ -1140,19 +1162,20 @@ class PartyDance(unittest.TestCase):
 
     def test_board_lays_changes_out_off_the_frame_path(self):
         # A change to the controller's structure is laid out on a worker
-        # thread. The frames go on: the longest frame the board takes while the
+        # thread. The frames go on: the board's longest frame while the
         # structure changes again and again stays within the budget, the GUI
         # thread spends little on each change, the board ends with the newest
-        # structure, every element placed and no overlaps, and a layout that a
-        # newer change overtook is dropped instead of shown.
+        # structure, with every element placed and without overlaps, and a
+        # layout overtaken by a newer change is dropped and not shown.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
 
         def board():
             return self.run_dance()["matrix"]
 
         self.stage.eventually(lambda: board()["placed"] > 0 and not board()["layoutPending"], "the controller's board did not render")
-        # The budget: one frame at the stage's 62.5 frames a second, or twice
-        # the longest frame the board took in a quiet second on a loaded machine.
+        # The budget is one frame at the stage's 62.5 frames a second, or twice
+        # the board's longest frame in a quiet second when that is longer, as
+        # it is on a loaded machine.
         quiet = 0.0
         until = time.monotonic() + 1.5
         while time.monotonic() < until:
@@ -1193,13 +1216,13 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(shown["overlaps"], [])
         self.assertLessEqual(longest, budget, f"a frame took {longest} ms against a budget of {budget} ms")
         self.assertLessEqual(shown["structureMs"], budget)
-        # One layout per structure shown; changes that came faster than a
-        # layout were laid out once, for the newest of them.
+        # The board builds at most one layout per structure shown: changes that
+        # came faster than a layout were laid out once, for the newest of them.
         self.assertGreaterEqual(shown["builds"] - builds, 1)
         self.assertLessEqual(shown["builds"] - builds, changes)
-        # A module that leaves while a layout is under way waits for it and
-        # leaves no pointer into the board; the host, which poisons freed
-        # memory, goes on.
+        # A module that leaves while a layout is under way waits for the
+        # layout and does not leave a pointer into the board behind. The host
+        # poisons freed memory, and it keeps running.
         self.stage.run_stage(rules={"brings.quiet.{R}": "news ⊗ robot.{R} → arrive.{R}"}, sets={"R": ["MORUS"]})
         self.run_dance(restore=True)
         self.assertIsNone(self.stage.process.poll(), "the host exited when the dance left during a layout")
@@ -1208,7 +1231,7 @@ class PartyDance(unittest.TestCase):
         self.stage.release_endpoint(endpoint)
 
     def test_confetti_cover_a_photograph_on_screen(self):
-        # Only the composited screen shows what the front layer adds: Qt blends
+        # Only the composited screen shows the front layer's pieces: Qt blends
         # the layer's texture over the stage's widgets when it presents the
         # window, and a window grab paints the layers itself.
         if not shutil.which("import"):
@@ -1252,8 +1275,8 @@ class PartyDance(unittest.TestCase):
             covered = max(covered, len(confetti))
             # Every confetti colour has a channel brighter than this grey, so a
             # piece composited over it never darkens all three channels. A layer
-            # that handed Qt premultiplied colour would, because Qt multiplies
-            # the layer's colour by its alpha once more.
+            # that handed Qt premultiplied colour would darken all three,
+            # because Qt multiplies the layer's colour by its alpha once more.
             darkened = max(darkened, sum(1 for p in confetti if max(p) < 126))
         self.assertGreater(covered, 200, "the confetti did not fly over the photograph")
         self.assertEqual(darkened, 0, "the confetti darkened the photograph")
@@ -1273,13 +1296,13 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(self.client.request("hello", {})["pid"], self.stage.process.pid, "the host did not survive the release")
 
     def test_every_carrier_holds_or_wears_every_prop_theme(self):
-        # A held prop stands beside its carrier, clear of the head and the body
-        # the carrier drew; a worn prop sits on the carrier's head box, a cup on
-        # each side and the band above. Every prop also keeps clear of what the
-        # act publishes with its marks (its other performers, its scenery and
-        # its text) and of the other props. Every theme the dance lists, on
-        # every act, over several frames. The toasting performers hold a
-        # cocktail whatever the song's theme.
+        # A held prop stays beside its carrier, clear of the carrier's drawn
+        # head and body; a worn prop sits on the carrier's head box, with a cup
+        # on each side and the band above. Every prop also keeps clear of the
+        # regions published by the act with its marks (its other performers,
+        # its scenery and its text) and of the other props. The test checks
+        # every theme listed by the dance, in every act, over several frames.
+        # The toasting performers hold a cocktail whatever the song's theme.
         carriers = {
             "disco": {"dance.fan.0", "dance.fan.1"},
             "streamers": {"dance.fan.0", "dance.fan.1"},
@@ -1287,7 +1310,7 @@ class PartyDance(unittest.TestCase):
             "conga": {"dance.conga.robot.0", "dance.conga.robot.3"},
             "kolo": set(),
             "tram": set(),
-            # The seventh act draws the controller's board, and nobody carries a prop.
+            # The seventh act draws the controller's board, and its performers do not carry props.
             "matrix": set(),
         }
         self.stage.state["nowPlaying"].update(uid="current", uri="spotify:track:props", title="An original fixture tune")
@@ -1310,9 +1333,10 @@ class PartyDance(unittest.TestCase):
                                       and all(prop["theme"] in (theme, "cocktail") for prop in self.run_dance()["props"]),
                                       f"{act} {theme}: the carriers did not report {sorted(expected)}")
                 # A held prop on its way out of something's path, or to its
-                # other hand, moves by the booth's motion rule and may cross
-                # what it leaves (scene::motion), so a prop is judged where it
-                # stands still, and each carrier's prop is seen standing still.
+                # other hand, moves by the booth's motion rule (scene::motion)
+                # and may cross the region it leaves, so a prop is judged only
+                # while it is still, and the test waits until it has seen each
+                # carrier's prop still.
                 still = set()
                 for sample in range(40):
                     if sample >= 3 and still >= expected:
@@ -1323,7 +1347,7 @@ class PartyDance(unittest.TestCase):
                         self.assertEqual(prop["carry"], carry[prop["theme"]], label)
                         box, head, body = prop["box"], prop["head"], prop["body"]
                         if prop["carry"] == "worn":
-                            # Worn on the head, it goes where the head goes, so what
+                            # A worn prop goes where the head goes, so anything that
                             # crosses it crosses the head; it is judged by its fit.
                             self.assertTrue(prop["fits"], label)
                             self.assertLess(box[0], head[0], f"{label}: no cup over the head's left side")
@@ -1353,10 +1377,11 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
 
     def test_fleet_tags_sit_against_their_own_robots_in_every_act(self):
-        # A tag must read as its robot's: it touches what that robot drew this
-        # frame, a flyer's tag sits above (a carried record hangs below), and
-        # no tag covers another. Several frames per act cover moving marks.
-        # Every text the scene draws (tags, the tram's sign) stays in its box.
+        # A tag must read as its robot's: it touches the outline drawn by its
+        # robot in this frame, a flyer's tag sits above (a carried record hangs
+        # below), and tags do not cover each other. Several frames per act
+        # cover moving marks. Every text drawn by the scene (tags, the tram's
+        # sign) stays in its box.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
         for act in ("disco", "streamers", "conga", "stadium", "kolo", "tram"):
             self.run_dance(act=act)
@@ -1390,11 +1415,11 @@ class PartyDance(unittest.TestCase):
 
     def test_props_keep_clear_of_the_stages_panels(self):
         # The stage publishes its panels over the set (the card of the song
-        # playing, the request card, the QR code, the queue preview) and every
+        # playing, the request card, the QR code, the queue preview), and every
         # act's props keep clear of them as they do of the act's own set. A
-        # prop that cannot clear one says so in its collisions, and in the
-        # conga, where a prop held overhead reaches toward the header, no prop
-        # crosses a panel.
+        # prop that fails to clear a panel lists the panel in its collisions.
+        # In the conga a prop held overhead reaches toward the header, and
+        # there a prop in its place must not cross a panel.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
 
         def overlaps(a, b):
@@ -1414,7 +1439,7 @@ class PartyDance(unittest.TestCase):
                         if overlaps(prop["box"], panel["box"]):
                             self.assertIn(panel["name"], prop["collisions"],
                                           f"{act}: {prop['carrier']}'s prop crosses {panel['name']} without saying so")
-                            # A prop on its way to another hand may pass a panel; one in its place does not.
+                            # A prop on its way to another hand may pass a panel; one in its place must not.
                             if not prop["moving"]:
                                 self.assertNotEqual(act, "conga", f"conga: {prop['carrier']}'s prop crosses {panel['name']}")
             self.assertIn("stage.playing", panels_seen, f"{act}: the stage's panels did not reach the dance")
@@ -1423,10 +1448,11 @@ class PartyDance(unittest.TestCase):
     def test_a_held_prop_eases_to_its_other_hand(self):
         # When moving scenery takes a held prop's place, the prop changes
         # hand, height or size. It moves there from where it was drawn by the
-        # motion rule (scene::motion in include/demo/scene.h), which the dance reports:
-        # a change seen between two samples less than 0.3 s apart must find
-        # the prop still on its way, and no prop moves faster than the rule's
-        # top speed or resizes faster than its scale rate.
+        # motion rule (scene::motion in include/demo/scene.h), and the dance
+        # reports the rule's limits: a change seen between two samples less
+        # than 0.3 s apart must find the prop still on its way, and every prop
+        # moves at most at the rule's top speed and resizes at most at its
+        # scale rate.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
         changes = 0
         for act in ("disco", "streamers", "conga", "kolo", "tram", "stadium"):
@@ -1450,13 +1476,14 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True)
 
     def test_performers_keep_clear_of_the_acts_text(self):
-        # An act's text (the tram's sign, the stadium's card) is never covered
-        # by a visiting performer, its record, its name tag or its bubble;
-        # every one of them keeps clear of the text only and passes the props
-        # by depth. A delivery crosses every act while the stage is sampled frame by frame;
-        # in the stadium the act's clock is set so the card shows while the
-        # delivery passes it. Every sample checks every fleet and delivery actor
-        # against the regions the stage used in that frame.
+        # An act's text (the tram's sign, the stadium's card) must not be
+        # covered by a visiting performer, its record, its name tag or its
+        # bubble; each of them keeps clear of the text only and passes the
+        # props by depth. A delivery crosses every act while the stage is
+        # sampled frame by frame; in the stadium the act's clock is set so the
+        # card shows while the delivery passes it. Every sample checks every
+        # fleet and delivery actor against the regions used by the stage in
+        # that frame.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
         self.stage.eventually(lambda: self.stage.run_stage()["marks"]["active"], "the stage did not read the dance's marks")
 
@@ -1492,12 +1519,14 @@ class PartyDance(unittest.TestCase):
                 for speed in moving.values():
                     self.assertLessEqual(speed, status["motion"]["topSpeed"] * 1.001, f"{act}: a performer moves too fast {moving}")
                 # A robot's bubble and name tag move with the robot; a record
-                # moves to its landing and, on the way, out of what it crosses.
+                # moves to its landing, and on the way it moves out of any
+                # region in its path.
                 owner = lambda name: (f"fleet-delivery-{kind}" if name == "bubble"
                                       else name.removesuffix("-tag").removesuffix("-shadow"))
                 # Every performer keeps clear of the text only and passes props
-                # by depth, and its name tag with it; the stage says which kinds
-                # each performer avoids, and each tag in tagAvoids.
+                # by depth, and its name tag with it; the stage reports the
+                # kinds of region avoided by each performer (avoids) and by
+                # each tag (tagAvoids).
                 avoids, tag_avoids = status["keepClear"]["avoids"], status["keepClear"]["tagAvoids"]
                 for name, kinds in list(avoids.items()) + list(tag_avoids.items()):
                     self.assertEqual(kinds, ["text"], f"{act}: {name} keeps clear of more than the act's text")
@@ -1518,10 +1547,10 @@ class PartyDance(unittest.TestCase):
                         if not avoided(name, region):
                             continue
                         self.assertFalse(overlaps(bounds, region["box"]), f"{label} is covered by {name} {bounds}")
-                # Only a region moves a performer off its own path: a flyer
-                # with no text announced drifts back toward its mark, and
-                # follows its path off the stage and back instead of being
-                # held at the edge. The first two seconds let a drift from
+                # Only a region moves a performer off its own path: when the
+                # act has not announced a text, a flyer drifts back toward its
+                # mark and follows its path off the stage and back, and it is
+                # not held at the edge. The first two seconds let a drift from
                 # the previous act's text come to a stop.
                 text_announced = any(r.get("kind", "text") == "text" for r in status["keepClear"]["regions"])
                 for key, (dx, dy) in status["keepClear"]["shifts"].items():
@@ -1538,10 +1567,11 @@ class PartyDance(unittest.TestCase):
                 # delivery crossed its columns, so the delivery passed the text.
                 self.assertTrue(passed, f"{act}: the delivery never passed its text while the stage reported it shown")
         # The text was in the way somewhere, so the check above saw performers
-        # that moved, not only ones that were clear anyway.
+        # that moved, and not only performers that were clear anyway.
         # Each robot on the delivery lane is an actor of its own,
-        # fleet-delivery-<robot>, and its record fleet-delivery-<robot>-record,
-        # which moves to its landing and, in flight, by -record-flight.
+        # fleet-delivery-<robot>, and its record is the actor
+        # fleet-delivery-<robot>-record. The record's landing moves by the
+        # shift -record, and its flight by the shift -record-flight.
         robots = lambda act: {k for k in moved.get(act, set()) if k.startswith("fleet-delivery-") and "-record" not in k}
         records = lambda act: {k for k in moved.get(act, set()) if k.startswith("fleet-delivery-") and "-record" in k}
         self.assertTrue(robots("tram"), moved)
@@ -1552,18 +1582,19 @@ class PartyDance(unittest.TestCase):
     def test_a_performer_changes_sides_of_an_actor_only_beside_it(self):
         # Every visiting performer's depth goes through one rule
         # (scene::OverlapSides, booth/docs/stage.md "Fleet marks"). Where the
-        # performer and an actor it overlaps both stand on the floor (a robot
-        # on its wheels, an actor the dance adds with Frame::stand), it takes
-        # the side their floor points give, in every frame. Where one of them
-        # does not stand (a flyer, a record in the air, hung or set scenery),
-        # the nearer of the two changes only where their boxes do not overlap,
-        # so in two samples in a row in which both overlap, the same one is
-        # nearer. Every act is sampled, and a flying delivery with its record.
-        # The conga starts 15 s into its clock: about 3 s later the drone's
-        # floor point on the line's wavy path asks to swap sides with the
-        # leader while it hovers over the leader's raised prop, which the stage
-        # must refuse and report under overlapSides. The walkers take the floor
-        # points' side of the dancers and fans they pass.
+        # performer and an actor overlapped by it both stand on the floor (a
+        # robot on its wheels, an actor added by the dance with Frame::stand),
+        # the performer takes the side given by their floor points, in every
+        # frame. Where one of them does not stand (a flyer, a record in the
+        # air, hung or set scenery), the nearer of the two changes only where
+        # their boxes do not overlap, so when the two overlap in two samples in
+        # a row, the same one is nearer in both. The test samples every act,
+        # and a flying delivery with its record. The conga starts 15 s into its
+        # clock: about 3 s later, the drone's floor point on the line's wavy
+        # path asks to swap sides with the leader while the drone hovers over
+        # the leader's raised prop, and the stage must refuse that swap and
+        # report it under overlapSides. The walkers take the floor points' side
+        # of each dancer and fan on their way.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
         self.stage.eventually(lambda: self.stage.run_stage()["marks"]["active"], "the stage did not read the dance's marks")
 
@@ -1571,16 +1602,16 @@ class PartyDance(unittest.TestCase):
             return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
         def sample(label, seconds, until=None):
-            """Samples the scene; returns the held pairs compared, the
-            performers seen, the walkers that took a floor order, and the
+            """Sample the scene and return the number of held pairs compared,
+            the performers seen, the walkers that took a floor order, and the
             stage's overlapSides at the end."""
             previous, compared, seen, walked, start = {}, 0, set(), set(), time.monotonic()
             status = self.stage.run_stage()
             while time.monotonic() - start < seconds and not (until and until(status)):
                 status = self.stage.run_stage()
                 sides = status["overlapSides"]
-                # The stage's performers are those it moves out of the text, a
-                # delivery and its record among them.
+                # The stage's performers are the actors moved out of the text
+                # by the stage, a delivery and its record among them.
                 performers = list(status["keepClear"]["avoids"])
                 actors = {a["name"]: a for a in status["sceneDepth"]["actors"] if not a.get("ground") and not a.get("front")}
                 current = {}
@@ -1594,7 +1625,7 @@ class PartyDance(unittest.TestCase):
                         nearer = actors[performer]["depth"] < actor["depth"]
                         stands = sides[name]["stands"] if name in sides else actor.get("stands", False)
                         if report["stands"] and stands:
-                            # Two standing drawings: the floor points' side.
+                            # For two standing drawings, the floor points decide the side.
                             floor = sides[name]["floor"] if name in sides else actor["depth"]
                             if not report["conflicting"] and abs(report["floor"] - floor) > .01:
                                 self.assertEqual(nearer, report["floor"] < floor,
@@ -1638,8 +1669,8 @@ class PartyDance(unittest.TestCase):
                 self.assertIsNotNone(drone, "conga: no flyer was drawn")
                 self.assertGreater(refused(sides, drone), refused(before, drone),
                                    f"conga: {drone}'s floor point never asked to swap sides while over the line: {sides.get(drone)}")
-        # A walker took the floor points' side of a standing actor it passed,
-        # a dancer, a fan or the tram, somewhere in the acts.
+        # Somewhere in the acts, a walker took the floor points' side of a
+        # standing actor on its way: a dancer, a fan or the tram.
         self.assertTrue(walkers, "no walker ever overlapped a standing actor, so the floor order was not seen at work")
         # A flying delivery and its record go through the same rule.
         flying = next(a["name"].removeprefix("fleet-").removesuffix("-shadow") for a in self.stage.run_stage()["sceneDepth"]["actors"]
@@ -1675,7 +1706,7 @@ class PartyDance(unittest.TestCase):
         names = {a["name"] for a in scene["actors"]}
         self.assertIn("fleet-VIV", names)
         # Name tags are separate scene items, so the floor in front of a robot
-        # cannot cover its tag; the flyer's floor shadow marks its depth.
+        # does not cover its tag; the flyer's floor shadow marks its depth.
         self.assertTrue({"fleet-EagleRed-tag", "fleet-VIV-tag", "fleet-Navines-tag", "fleet-EagleRed-shadow"} <= names, names)
         # The busiest act uses 41 items; the fleet adds at most ten (ambience,
         # three bodies, their tags, the flyer's shadow, a delivery and its tag).
@@ -1733,8 +1764,9 @@ class PartyDance(unittest.TestCase):
         self.run_dance(restore=True); self.stage.run_stage(restore=True)
         self.assertIsNone(scene_id(), "last-owner release retained the registry")
 
-        # Reverse acquisition: the dance DSO now creates the registry, the stage
-        # joins, and the creating dance owner can leave first.
+        # In the reverse order of acquisition, the dance DSO creates the
+        # registry, the stage joins, and the dance that created the registry
+        # can leave first.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="conga")
         reverse = scene_id(); self.assertIsNotNone(reverse)
         self.stage.run_stage(stateFile=str(self.stage.state_file), composerDraft=draft)
@@ -1852,10 +1884,10 @@ class PartyDance(unittest.TestCase):
         expect(current["automaticTheme"], "automatic", next_identity)
         self.run_dance(restore=True)
 
-    # Two builds of the party registries in one host, at two identities
-    # (include/agent/shared_object.h). The second is the dance built with
-    # QTRA_SHARED_IDENTITY_VARIANT=shift, from the build target
-    # test_party_dance_layout_shift.
+    # The tests below run two builds of the party registries in one host, at
+    # two identities (include/agent/shared_object.h). The second build is the
+    # dance built with QTRA_SHARED_IDENTITY_VARIANT=shift, from the build
+    # target test_party_dance_layout_shift.
 
     def registry_probe(self, shift):
         """Loads a probe of the party registries into this test's host, at the
@@ -1889,7 +1921,8 @@ class PartyDance(unittest.TestCase):
         return result["result"]
 
     def layouts(self, probe, name):
-        """The identities of the cube's registries named `name`, in child order."""
+        """Return the identities of the cube's registries whose objectName is
+        `name`, in child order."""
         return [layout for registry, layout in probe()["registries"] if registry == name]
 
     def start_second_layout(self):
@@ -1910,8 +1943,8 @@ class PartyDance(unittest.TestCase):
         module = self.client.request("snippet.load", {"path": str(path)})["moduleId"]
         self.assertEqual(self.run_module(module, stateFile=str(self.stage.state_file), agentSocket=self.beats.path,
                                          act="kolo")["act"], "kolo")
-        # The older layout's objects come first among the cube's children, which
-        # is what a module that uses QObject::findChild relies on.
+        # The older layout's objects come first among the cube's children, and
+        # a module that uses QObject::findChild relies on that order.
         self.assertEqual(self.layouts(normal, "sceneDepth"), [layout["scene"], other["scene"]])
         self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"], other["commands"]])
         self.assertEqual(self.layouts(normal, "partyFormations"), [layout["formations"], other["formations"]])
@@ -1983,8 +2016,9 @@ class PartyDance(unittest.TestCase):
     def test_two_registry_layouts_draw_side_by_side_and_part_with_the_stage_released_first(self):
         module, normal, shifted, layout, other = self.start_second_layout()
         self.stage.run_stage(restore=True)
-        # The stage's scene, command and marks registries leave with it, their
-        # last owner: no normal dance runs beside it.
+        # The stage's scene, command and marks registries leave with the stage,
+        # their last owner, because a dance of the normal build does not run
+        # beside it.
         self.assertEqual(self.layouts(normal, "sceneDepth"), [other["scene"]])
         self.assertEqual(self.layouts(normal, "partyCommands"), [other["commands"]])
         self.assertEqual(self.layouts(normal, "partyFormations"), [other["formations"]])
@@ -2049,11 +2083,11 @@ class PartyDance(unittest.TestCase):
         layout = normal()["layout"]
 
         def marks():
-            """The agent's ids of the cube's marks registries."""
+            """Return the agent's ids of the cube's marks registries."""
             return [o["id"] for o in self.client.request("object.list", {}) if o.get("objectName") == "partyFormations"]
 
         # The stage registers commands and owns the marks registry through its
-        # panels; the registry has no provider yet.
+        # panels; the registry does not have a provider yet.
         self.assertEqual(self.layouts(normal, "partyCommands"), [layout["commands"]])
         self.assertEqual(self.layouts(normal, "partyFormations"), [layout["formations"]])
         self.assertFalse(normal()["formations"]["active"])
@@ -2104,20 +2138,20 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(marks(), [])
 
     def test_the_act_clock_and_the_dancers_continue_across_a_reload(self):
-        # The act's clock (clockSeconds) drives the dancers' motion and the
-        # confetti. The dance hands it over with the wall time it was read at,
-        # and a new generation continues it, counting the time between the
-        # handover and its take-over, so the dancers stand where the act has
-        # them at that moment instead of where they stood at the act's start;
-        # a volley of confetti in the air goes on falling. The dancers' places
-        # follow the act's clock: drawn at the same clock, the new generation
-        # puts each dancer where the old one did, within what a dancer moves
-        # between the two frames compared, which is at most one frame apart.
+        # The dancers' motion and the confetti follow the act's clock
+        # (clockSeconds). The dance hands the clock over with the wall time of
+        # the reading, and a new generation continues it, counting the time
+        # between the handover and its take-over. The dancers are then where
+        # the act has them at that moment, and not where they were at the
+        # act's start, and a volley of confetti in the air goes on falling.
+        # Drawn at the same clock, the new generation puts each dancer where
+        # the old one did, within a dancer's movement between the two compared
+        # frames; those frames are at most one frame apart.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="kolo", clockSeconds=400)
 
         def drawn():
-            """The act's clock the dance's last frame was drawn at, and where
-            that frame drew the kolo's dancers."""
+            """Return the act's clock of the dance's last frame and the boxes
+            of the kolo's dancers in that frame."""
             frame = self.run_dance()["drawn"]
             return frame["clockSeconds"], {name: box for name, box in frame["actors"].items() if name.startswith("dance.kolo.dancer.")}
 
@@ -2125,7 +2159,8 @@ class PartyDance(unittest.TestCase):
             return max(max(abs(x - y) for x, y in zip(a[name], b[name])) for name in a)
 
         self.stage.eventually(lambda: len(drawn()[1]) >= 2, "the kolo's dancers were not drawn")
-        # How fast the dancers move, in pixels per second of the act's clock.
+        # Measure how fast the dancers move, in pixels per second of the act's
+        # clock.
         first = drawn()
         second = drawn()
         while second[0] == first[0]:
@@ -2183,8 +2218,9 @@ class PartyDance(unittest.TestCase):
         self.stage.eventually(walkers_on_the_platform, "the replaced dance's marks did not place the walkers")
 
 
-# Reports the cube's party registries, in child order with their identities,
-# and the state of those of the probe's own identity.
+# REGISTRY_PROBE reports the cube's party registries in child order, with
+# their identities, and the state of the registries of the probe's own
+# identity.
 REGISTRY_PROBE = r"""#include "agent/agent_abi.h"
 #include "cube_widget.h"
 #include "commands.h"
