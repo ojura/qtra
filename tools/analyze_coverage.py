@@ -64,7 +64,6 @@ import json
 import pathlib
 import re
 import struct
-import subprocess
 import sys
 
 # When this file runs as a script, it registers itself as the module
@@ -74,21 +73,19 @@ if __name__ == "__main__":
     sys.modules.setdefault("analyze_coverage", sys.modules[__name__])
 
 import elf_file  # noqa: E402
+from read_build_id import BuildIdError, read_build_id  # noqa: E402
 
 # The errors raised when a file is missing or is not a readable ELF file.
 UNREADABLE = (OSError, elf_file.ElfError, struct.error, ValueError, IndexError)
 
 
-def run(command: list[str]) -> str:
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
-    return result.stdout if result.returncode == 0 else ""
-
-
 def build_id(binary: pathlib.Path) -> str | None:
-    for line in run(["readelf", "-n", str(binary)]).splitlines():
-        if "Build ID:" in line:
-            return line.split("Build ID:")[1].strip()
-    return None
+    """Return the binary's GNU build id, or None when the binary has none or
+    cannot be read."""
+    try:
+        return read_build_id(binary)
+    except BuildIdError:
+        return None
 
 
 def function_kind(symbol: elf_file.Symbol, sections: list[elf_file.Section]) -> str | None:

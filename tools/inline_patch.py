@@ -78,6 +78,7 @@ from compile_snippet import (  # noqa: E402
     load_database,
 )
 from cpu_weight import background_command, run_in_background  # noqa: E402
+import elf_file  # noqa: E402
 from inline_set import (  # noqa: E402
     HostImage,
     HostSymbol,
@@ -873,13 +874,11 @@ def got_targets(image: HostImage) -> dict[int, set[str]]:
     by_address: dict[int, set[str]] = {}
     for symbol in image.symbols:
         by_address.setdefault(symbol.address, set()).add(symbol.name)
-    for line in subprocess.run(["readelf", "-rW", str(image.binary)], capture_output=True, text=True,
-                               check=False).stdout.splitlines():
-        parts = line.split()
-        if len(parts) >= 4 and parts[2] == "R_X86_64_RELATIVE":
-            targets[int(parts[0], 16)] = by_address.get(int(parts[3], 16), set())
-        elif len(parts) >= 5 and parts[2] in ("R_X86_64_GLOB_DAT", "R_X86_64_64"):
-            targets[int(parts[0], 16)] = {parts[4].split("@")[0]}
+    for relocation in elf_file.relocations(elf_file.read(image.binary)):
+        if relocation.type_name == "R_X86_64_RELATIVE":
+            targets[relocation.offset] = by_address.get(relocation.addend, set())
+        elif relocation.type_name in ("R_X86_64_GLOB_DAT", "R_X86_64_64") and relocation.symbol_name:
+            targets[relocation.offset] = {relocation.symbol_name}
     _GOT_TARGETS[key] = targets
     return targets
 
@@ -994,7 +993,6 @@ class ObjectFile:
     its code."""
     data: bytes
     sections: list
-    flags: dict[int, str]
     labels: dict[str, tuple[int, int]]
     relocations: dict[int, dict[int, tuple[str, str, int]]]
     # The named objects and functions of each section, by start: (start, size,
@@ -1027,38 +1025,20 @@ def object_file(path: pathlib.Path) -> ObjectFile:
     key = str(path)
     if key in _OBJECTS:
         return _OBJECTS[key]
-    import elf_file  # noqa: PLC0415
     data = elf_file.read(path)
     sections = elf_file.sections(data)
-    flags: dict[int, str] = {}
-    for line in subprocess.run(["readelf", "-SW", str(path)], capture_output=True, text=True,
-                               check=True).stdout.splitlines():
-        found = re.match(r"\s*\[\s*(\d+)\]\s+(\S+)\s+(\S+)\s+[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+\s+[0-9a-f]+"
-                         r"\s+([A-Za-z]*)\s+\d+", line)
-        if found:
-            flags[int(found.group(1))] = found.group(4)
     labels = {section.name: (section.index, 0) for section in sections if section.name}
     named: dict[int, list[tuple[int, int, str]]] = {}
     for symbol in elf_file.symbols(data):
         labels.setdefault(symbol.name, (symbol.section, symbol.value))
         if symbol.name:
             named.setdefault(symbol.section, []).append((symbol.value, symbol.size, symbol.name))
-    by_name = {section.name: section.index for section in sections}
     relocations: dict[int, dict[int, tuple[str, str, int]]] = {}
-    current = None
-    for line in subprocess.run(["readelf", "-rW", str(path)], capture_output=True, text=True,
-                               check=True).stdout.splitlines():
-        header = re.match(r"Relocation section '\.rela(\S+)'", line)
-        if header:
-            current = by_name.get(header.group(1))
-            continue
-        parts = line.split()
-        if current is None or len(parts) < 5 or not re.fullmatch(r"[0-9a-f]+", parts[0]):
-            continue
-        sign = -1 if "-" in parts[-2:] else 1
-        addend = sign * int(parts[-1], 16) if parts[-2] in ("+", "-") else 0
-        relocations.setdefault(current, {})[int(parts[0], 16)] = (parts[2], parts[4], addend)
-    _OBJECTS[key] = ObjectFile(data, sections, flags, labels, relocations, named)
+    for relocation in elf_file.relocations(data):
+        if relocation.symbol_name:
+            relocations.setdefault(relocation.applies_to, {})[relocation.offset] = (
+                relocation.type_name, relocation.symbol_name, relocation.addend)
+    _OBJECTS[key] = ObjectFile(data, sections, labels, relocations, named)
     return _OBJECTS[key]
 
 
@@ -1093,13 +1073,12 @@ def object_constant(obj: ObjectFile, label: str, offset: int) -> tuple[str, Any]
         return ("bytes", b"")
     start = section.offset + at
     end = section.offset + section.size
-    flags = obj.flags.get(index, "")
-    if "S" in flags:
+    if section.flags & elf_file.SHF_STRINGS:
         # The string runs up to and with its terminator, a zero character of
         # the section's character width (2 for the UTF-16 text of a
         # QStringLiteral).
         return ("string", _terminated(obj.data[start:end], max(section.entry_size, 1)))
-    if "M" in flags and section.entry_size:
+    if section.flags & elf_file.SHF_MERGE and section.entry_size:
         # The bytes run from the referenced position to the end of its entry:
         # an access into the second half of a 16-byte constant reads only that
         # half, and the linker may merge entries differently around it.
@@ -1127,13 +1106,11 @@ def host_relocations(image: HostImage) -> dict[int, tuple[str, Any]]:
     key = "relocations:" + str(image.binary)
     if key not in _GOT_TARGETS:
         found: dict[int, tuple[str, Any]] = {}
-        for line in subprocess.run(["readelf", "-rW", str(image.binary)], capture_output=True, text=True,
-                                   check=False).stdout.splitlines():
-            parts = line.split()
-            if len(parts) >= 4 and parts[2] in ("R_X86_64_RELATIVE", "R_X86_64_RELATIVE64"):
-                found[int(parts[0], 16)] = ("address", int(parts[3], 16))
-            elif len(parts) >= 5 and parts[2] in ("R_X86_64_GLOB_DAT", "R_X86_64_64"):
-                found[int(parts[0], 16)] = ("symbol", parts[4].split("@")[0])
+        for relocation in elf_file.relocations(elf_file.read(image.binary)):
+            if relocation.type_name in ("R_X86_64_RELATIVE", "R_X86_64_RELATIVE64"):
+                found[relocation.offset] = ("address", relocation.addend)
+            elif relocation.type_name in ("R_X86_64_GLOB_DAT", "R_X86_64_64") and relocation.symbol_name:
+                found[relocation.offset] = ("symbol", relocation.symbol_name)
         _GOT_TARGETS[key] = found     # type: ignore[assignment]
     return _GOT_TARGETS[key]          # type: ignore[return-value]
 
@@ -1184,7 +1161,6 @@ def _string_width(obj: ObjectFile, label: tuple[str, int]) -> int:
 def host_bytes(image: HostImage, address: int, length: int) -> bytes | None:
     """Return `length` bytes of the executable's file at a link-time address,
     or None when the address is outside every section with file contents."""
-    import elf_file  # noqa: PLC0415
     key = str(image.binary)
     if key not in _HOST_FILES:
         _HOST_FILES[key] = elf_file.read(image.binary)
@@ -1662,15 +1638,10 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
 
 
 def check_module_layout(module: pathlib.Path, base: int, host_base: int) -> None:
-    low = high = None
-    for line in subprocess.run(["readelf", "-lW", str(module)], capture_output=True,
-                               text=True, check=True).stdout.splitlines():
-        parts = line.split()
-        if parts and parts[0] == "LOAD":
-            start = int(parts[2], 16)
-            end = start + int(parts[5], 16)
-            low = start if low is None else min(low, start)
-            high = end if high is None else max(high, end)
+    loads = [header for header in elf_file.program_headers(elf_file.read(module))
+             if header.type == elf_file.PT_LOAD]
+    low = min((header.address for header in loads), default=None)
+    high = max((header.address + header.memory_size for header in loads), default=None)
     if low != base or high is None or high > host_base or high - base > MODULE_RESERVE:
         raise PatchRefused([{"name": str(module), "reason": f"linked at {low:#x}..{high:#x}, "
                              f"which is not inside the range kept for it below {host_base:#x}",

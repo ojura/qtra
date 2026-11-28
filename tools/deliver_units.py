@@ -547,9 +547,8 @@ def read_only(path: pathlib.Path, defined: Defined) -> bool:
     section that is not writable, or in relocated read-only data
     (.data.rel.ro), written by the loader alone."""
     obj = object_file(path)
-    index = next((s.index for s in obj.sections if s.name == defined.section), None)
-    flags = obj.flags.get(index, "") if index is not None else ""
-    return "W" not in flags or defined.section.startswith(".data.rel.ro")
+    section = next((s for s in obj.sections if s.name == defined.section), None)
+    return section is None or not section.flags & elf_file.SHF_WRITE or defined.section.startswith(".data.rel.ro")
 
 
 _LOADABLE: dict[str, set[str]] = {}

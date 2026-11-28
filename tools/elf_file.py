@@ -25,11 +25,18 @@ if __name__ == "__main__":
     sys.modules.setdefault("elf_file", sys.modules[__name__])
 
 SHT_SYMTAB = 2
+SHT_RELA = 4
 SHT_NOBITS = 8
 SHT_DYNSYM = 11
 SHT_RELR = 19
+SHF_WRITE = 0x1  # the program writes the section
 SHF_ALLOC = 0x2  # the loader maps the section
 SHF_EXECINSTR = 0x4  # the section holds instructions
+SHF_MERGE = 0x10  # the linker may merge equal entries of entry_size bytes
+SHF_STRINGS = 0x20  # the entries are zero-terminated strings
+PT_LOAD = 1
+PT_NOTE = 4
+R_X86_64_RELATIVE = 8
 SHN_UNDEF = 0  # the section index of an undefined symbol
 SHN_ABS = 0xFFF1  # the section index of an absolute symbol, such as a FILE symbol
 # The names that readelf prints for a symbol's type and binding. The tools
@@ -37,6 +44,16 @@ SHN_ABS = 0xFFF1  # the section index of an absolute symbol, such as a FILE symb
 SYMBOL_TYPES = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION", 4: "FILE", 5: "COMMON", 6: "TLS",
                 10: "IFUNC"}
 SYMBOL_BINDINGS = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK", 10: "UNIQUE"}
+# The x86-64 relocation types, by number, with the names readelf prints.
+RELOCATION_TYPES = {
+    0: "NONE", 1: "64", 2: "PC32", 3: "GOT32", 4: "PLT32", 5: "COPY", 6: "GLOB_DAT", 7: "JUMP_SLOT",
+    8: "RELATIVE", 9: "GOTPCREL", 10: "32", 11: "32S", 12: "16", 13: "PC16", 14: "8", 15: "PC8",
+    16: "DTPMOD64", 17: "DTPOFF64", 18: "TPOFF64", 19: "TLSGD", 20: "TLSLD", 21: "DTPOFF32", 22: "GOTTPOFF",
+    23: "TPOFF32", 24: "PC64", 25: "GOTOFF64", 26: "GOTPC32", 27: "GOT64", 28: "GOTPCREL64", 29: "GOTPC64",
+    30: "GOTPLT64", 31: "PLTOFF64", 32: "SIZE32", 33: "SIZE64", 34: "GOTPC32_TLSDESC", 35: "TLSDESC_CALL",
+    36: "TLSDESC", 37: "IRELATIVE", 38: "RELATIVE64", 41: "GOTPCRELX", 42: "REX_GOTPCRELX",
+    43: "CODE_4_GOTPCRELX", 44: "CODE_4_GOTTPOFF", 45: "CODE_4_GOTPC32_TLSDESC",
+}
 
 
 class ElfError(RuntimeError):
@@ -140,10 +157,42 @@ class Symbol:
         return SYMBOL_BINDINGS.get(self.info >> 4, f"binding {self.info >> 4}")
 
 
-def sections(data: bytes) -> list[Section]:
-    """Return the section headers, with their names."""
+@dataclass(frozen=True)
+class Relocation:
+    table: str  # the relocation section, such as ".rela.dyn", ".rela.plt", ".rela.text" or ".relr.dyn"
+    applies_to: int  # the index of the section relocated by the table (sh_info), 0 for a linked file's tables
+    offset: int  # r_offset: the relocated word's address in a linked file, its offset in its section in an object
+    type: int
+    symbol: Symbol | None  # None when the relocation does not refer to a symbol
+    symbol_name: str  # as readelf prints it: a section symbol's section name, "" without a symbol
+    addend: int  # for a packed relative relocation, the address held by the word in the file
+
+    @property
+    def type_name(self) -> str:
+        """The type as readelf prints it, such as R_X86_64_GLOB_DAT."""
+        return "R_X86_64_" + RELOCATION_TYPES.get(self.type, str(self.type))
+
+
+@dataclass(frozen=True)
+class ProgramHeader:
+    type: int
+    flags: int
+    offset: int
+    address: int  # p_vaddr
+    physical_address: int
+    file_size: int
+    memory_size: int
+    alignment: int
+
+
+def _check_header(data: bytes) -> None:
     if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
         raise ElfError("not a 64-bit little-endian ELF file")
+
+
+def sections(data: bytes) -> list[Section]:
+    """Return the section headers, with their names."""
+    _check_header(data)
     header_offset, = struct.unpack_from("<Q", data, 0x28)
     entry_size, count, names_index = struct.unpack_from("<HHH", data, 0x3A)
     raw = [struct.unpack_from("<IIQQQQIIQQ", data, header_offset + i * entry_size) for i in range(count)]
@@ -200,6 +249,75 @@ def file_offset(data: bytes, symbol: Symbol) -> int:
         raise ElfError(f"{symbol.name} is in {section.name or 'a section'} that has no bytes in the file: "
                        "its value is made at load time")
     return section.offset + symbol.value - section.address
+
+
+def program_headers(data: bytes) -> list[ProgramHeader]:
+    """Return the program headers in table order. An object file has none."""
+    _check_header(data)
+    table_offset, = struct.unpack_from("<Q", data, 0x20)
+    entry_size, count = struct.unpack_from("<HH", data, 0x36)
+    return [ProgramHeader(*struct.unpack_from("<IIQQQQQQ", data, table_offset + i * entry_size))
+            for i in range(count)]
+
+
+def _relr_addresses(raw: bytes) -> Iterator[int]:
+    """Yield the addresses relocated by a packed relative relocation table. An
+    even entry is an address, and it sets the base to the word after it. Bit n
+    of an odd entry, for n from 1 to 63, relocates the word n - 1 words after
+    the base, and the entry then moves the base 63 words on."""
+    where = 0
+    for entry, in struct.iter_unpack("<Q", raw):
+        if not entry & 1:
+            yield entry
+            where = entry + 8
+        else:
+            bits = entry >> 1
+            for word in range(63):
+                if bits >> word & 1:
+                    yield where + word * 8
+            where += 63 * 8
+
+
+def _word_at(data: bytes, table: list[Section], address: int) -> int:
+    """Return the eight-byte word stored in the file at a linked address."""
+    for section in table:
+        if (section.flags & SHF_ALLOC and section.type != SHT_NOBITS
+                and section.address <= address < section.address + section.size):
+            return struct.unpack_from("<Q", data, section.offset + address - section.address)[0]
+    raise ElfError(f"no section of the file holds the address {address:#x}")
+
+
+def relocations(data: bytes) -> list[Relocation]:
+    """Return the relocations of every SHT_RELA and SHT_RELR table, table by
+    table in file order. A packed relative relocation (SHT_RELR) is returned as
+    an R_X86_64_RELATIVE relocation whose addend is the address held by the
+    word in the file, since the table keeps its addends there."""
+    table = sections(data)
+    symbol_tables: dict[int, list[Symbol | None]] = {}
+    found = []
+    for section in table:
+        if section.type == SHT_RELA and section.entry_size:
+            entries = symbol_tables.get(section.link)
+            if entries is None:
+                linked = table[section.link] if 0 < section.link < len(table) else None
+                entries = ([None, *_entries(data, table, linked)]
+                           if linked is not None and linked.type in (SHT_SYMTAB, SHT_DYNSYM) and linked.entry_size
+                           else [None])
+                symbol_tables[section.link] = entries
+            for at in range(section.offset, section.offset + section.size, section.entry_size):
+                offset, info, addend = struct.unpack_from("<QQq", data, at)
+                index = info >> 32
+                symbol = entries[index] if 0 < index < len(entries) else None
+                name = ""
+                if symbol is not None:
+                    name = (table[symbol.section].name if symbol.kind == "SECTION" and symbol.section < len(table)
+                            else symbol.name)
+                found.append(Relocation(section.name, section.info, offset, info & 0xFFFFFFFF, symbol, name, addend))
+        elif section.type == SHT_RELR:
+            for address in _relr_addresses(section_contents(data, section)):
+                found.append(Relocation(section.name, 0, address, R_X86_64_RELATIVE, None, "",
+                                        _word_at(data, table, address)))
+    return found
 
 
 def section_contents(data: bytes, section: Section) -> bytes:

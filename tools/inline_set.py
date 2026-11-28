@@ -72,7 +72,7 @@ TOOLS = pathlib.Path(__file__).resolve().parent
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from analyze_coverage import build_id as read_build_id, graph_path  # noqa: E402
+from analyze_coverage import build_id, graph_path  # noqa: E402
 import elf_file  # noqa: E402
 
 CLONE_SUFFIX = re.compile(r"\.(part|isra|constprop|cold|lto_priv)\.?\d*")
@@ -126,7 +126,7 @@ class HostImage:
 
     def __init__(self, binary: pathlib.Path) -> None:
         self.binary = binary
-        self.build_id = read_build_id(binary)
+        self.build_id = build_id(binary)
         self.symbols: list[HostSymbol] = []
         self.by_name: dict[str, list[HostSymbol]] = defaultdict(list)
         self.functions_at: dict[int, HostSymbol] = {}
@@ -230,21 +230,17 @@ class HostImage:
                 address = int(comment.group(1), 16)
                 if address in self.functions_at and not mnemonic.startswith(("call", "jmp")):
                     uses[address].append(Use(owner, site, "address", ".text"))
-        for line in run(["readelf", "-rW", str(self.binary)]).splitlines():
-            parts = line.split()
-            if len(parts) >= 4 and parts[2] == "R_X86_64_RELATIVE":
-                address = int(parts[3], 16)
-                if address in self.functions_at:
-                    offset = int(parts[0], 16)
-                    section = self._section_of(offset)
+        for relocation in elf_file.relocations(elf_file.read(self.binary)):
+            if relocation.type_name == "R_X86_64_RELATIVE":
+                if relocation.addend in self.functions_at:
+                    section = self._section_of(relocation.offset)
                     if section != "__patchable_function_entries":
-                        uses[address].append(Use(None, offset, "address", section))
-            elif len(parts) >= 6 and parts[2] in ("R_X86_64_64", "R_X86_64_GLOB_DAT"):
-                for symbol in self.lookup(parts[4].split("@")[0]):
+                        uses[relocation.addend].append(Use(None, relocation.offset, "address", section))
+            elif relocation.type_name in ("R_X86_64_64", "R_X86_64_GLOB_DAT") and relocation.symbol_name:
+                for symbol in self.lookup(relocation.symbol_name):
                     if symbol.kind == "FUNC" and not symbol.local:
                         uses[symbol.address].append(
-                            Use(None, int(parts[0], 16), "address",
-                                self._section_of(int(parts[0], 16))))
+                            Use(None, relocation.offset, "address", self._section_of(relocation.offset)))
         self._uses = uses
 
     def uses_of(self, symbol: HostSymbol) -> list[Use]:

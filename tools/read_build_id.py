@@ -8,7 +8,8 @@ change the binary. tools/module_interface.py reports the build id of a host
 executable beside its interface record, and the running host reports its own
 build id in its answer to hello.
 
-This module parses the build id note itself, so the tools do not depend on
+This module parses the build id note itself, from the note segments listed in
+the program headers read by tools/elf_file.py, so the tools do not depend on
 readelf or objcopy being installed.
 """
 
@@ -19,13 +20,15 @@ import struct
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import elf_file  # noqa: E402
+
 # When this file runs as a script, it registers itself as the module
 # read_build_id, so a module that imports read_build_id gets this module and
 # its classes, not a second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("read_build_id", sys.modules[__name__])
 
-PT_NOTE = 4
 NT_GNU_BUILD_ID = 3
 
 
@@ -40,40 +43,18 @@ def read_build_id(path: Path) -> str:
     except OSError as exc:
         raise BuildIdError(f"cannot read {path}: {exc}") from exc
 
-    if len(data) < 64 or data[:4] != b"\x7fELF":
-        raise BuildIdError(f"{path} is not an ELF file")
+    try:
+        headers = elf_file.program_headers(data)
+    except (elf_file.ElfError, struct.error) as exc:
+        raise BuildIdError(f"{path} is not a 64-bit little-endian ELF file") from exc
 
-    elf_class = data[4]
-    endian = "<" if data[5] == 1 else ">"
-    if elf_class == 2:
-        phoff, = struct.unpack_from(endian + "Q", data, 0x20)
-        phentsize, phnum = struct.unpack_from(endian + "HH", data, 0x36)
-        note_header = endian + "IIQQQQQQ"
-        type_offset, offset_offset, filesz_offset = 0, 8, 32
-    elif elf_class == 1:
-        phoff, = struct.unpack_from(endian + "I", data, 0x1C)
-        phentsize, phnum = struct.unpack_from(endian + "HH", data, 0x2A)
-        note_header = endian + "IIIIIIII"
-        type_offset, offset_offset, filesz_offset = 0, 4, 16
-    else:
-        raise BuildIdError(f"{path} has an unknown ELF class {elf_class}")
-
-    for index in range(phnum):
-        base = phoff + index * phentsize
-        if base + phentsize > len(data):
-            break
-        fields = struct.unpack_from(note_header, data, base)
-        if elf_class == 2:
-            p_type, p_offset, p_filesz = fields[0], fields[2], fields[5]
-        else:
-            p_type, p_offset, p_filesz = fields[0], fields[1], fields[4]
-        if p_type != PT_NOTE:
+    for header in headers:
+        if header.type != elf_file.PT_NOTE:
             continue
-
-        cursor = p_offset
-        end = p_offset + p_filesz
+        cursor = header.offset
+        end = header.offset + header.file_size
         while cursor + 12 <= end:
-            namesz, descsz, ntype = struct.unpack_from(endian + "III", data, cursor)
+            namesz, descsz, ntype = struct.unpack_from("<III", data, cursor)
             cursor += 12
             name = data[cursor:cursor + namesz]
             cursor += (namesz + 3) & ~3

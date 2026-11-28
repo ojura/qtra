@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-import elf_file
 from inline_patch import host_relocations
 from inline_set import HostImage, HostSymbol
 
@@ -71,8 +70,6 @@ def evidence(image: HostImage, symbol: HostSymbol, listing: str) -> tuple[list[s
     aliases = {s.name for s in image.symbols if s.kind == "OBJECT" and start <= s.address < end}
     if any(s.dynamic for name in aliases for s in image.lookup(name) if start <= s.address < end):
         uncertain.append("the object is exported and may be read by another linked image")
-    if any(s.type == elf_file.SHT_RELR and s.size for s in elf_file.sections(elf_file.read(image.binary))):
-        uncertain.append("the host uses packed relative relocations, which this reader check does not inspect")
     for offset, (kind, value) in host_relocations(image).items():
         if ((kind == "address" and start <= value < end) or (kind == "symbol" and value in aliases)):
             uncertain.append(f"data relocation at {offset:#x} takes the object's address")
