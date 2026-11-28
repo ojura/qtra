@@ -967,7 +967,7 @@ that needs GL also requires the cube's own context to be current.
 When anything comes onto the party screen or leaves it gradually, it
 follows one rule, `scene::Fade` in `include/demo/scene.h`. A fade takes 0.8
 seconds from hidden to shown and back, eased at both ends, and a fade that
-reverses halfway continues from the level it has reached, so the element
+reverses halfway continues from the level reached so far, so the element
 does not jump. Interface elements that respond to the user's own typing,
 such as the Magic box's panel, fade at the rule's shorter `responseSeconds`
 (0.17 s), and that panel unfolds from 60% of its height as it comes in
@@ -1199,7 +1199,7 @@ scenery publishes it in the same way.
 
 Every visiting performer's depth goes through one rule, `scene::OverlapSides`
 in `include/demo/scene.h`: the depth of each robot on its mark, of a delivery
-robot and of the record it delivers. A performer's depth comes from its floor
+robot and of the delivery's record. A performer's depth comes from its floor
 point. Where the performer overlaps an actor and both stand on the floor, each
 drawn above its own floor point (a robot on its wheels, a dancer, a fan, the
 tram on its rails; the dance adds these actors with `Frame::stand`), their
@@ -1222,19 +1222,21 @@ performer cannot keep every side, as when EagleRed overlaps two kolo dancers
 that circle past each other, it keeps as many sides as it can: first the floor
 orders, then the sides of the act's actors, then those of other visiting
 performers, and among the choices that keep equally many it takes the one that
-leaves it nearest to its depth in the frame before. It passes the actors whose
-side it gave up, and from then on it holds the side it is drawn on.
+leaves it nearest to its depth in the frame before. It then passes each actor
+whose side was given up, and from then on it holds its current side of each of
+them.
 
-The stage reports the rule's outcome under `overlapSides`. For each
-performer it gives whether the performer stands on the floor, its floor
-point's depth, the actors whose side it keeps (with the side, `front` or
-`behind`, whether the floor points give the side, and whether the floor
-point asks for the other side now), how many changes of side it refused, in
-how many frames its sides conflicted, whether they conflict now, and the
-actors whose side it gave up in the last conflict. The scene reports whether
-each actor stands under `sceneDepth.actors`. For each performer, the stage
-lists the kinds of region to keep clear of in `keepClear.avoids`, and for
-each name tag in `keepClear.tagAvoids`.
+The stage reports the rule's outcome under `overlapSides`. For each performer
+it gives whether the performer stands on the floor (`stands`), its floor
+point's depth (`floor`), its kept sides (`holds`: each actor, the side,
+`front` or `behind`, whether the floor points give the side, and whether the
+floor point asks for the other side now), the number of refused changes of
+side (`refused`), the number of frames with conflicting sides (`conflicts`),
+whether the sides conflict now (`conflicting`), and the sides given up in the
+last conflict (`lastConflict`). The scene reports whether each actor stands
+under `sceneDepth.actors`. For each performer, the stage lists the kinds of
+region to keep clear of in `keepClear.avoids`, and for each name tag in
+`keepClear.tagAvoids`.
 
 An act can also be drawn in front of the stage's own panels.
 `Formation::covers` lists the regions covered by the act, and there the stage
@@ -1275,7 +1277,7 @@ and its hold, an entry lasts at least 5.2 seconds: the lens closing and
 opening, the hold of 1.1 seconds, and 2.3 seconds for the dots. An entry
 waits at most two entries' time (10.4 seconds) behind the firings before it,
 so the rules that fire in one step after another firing, such as a
-countdown's end and the volley it feeds, are each shown in turn; a firing
+countdown's end and the volley that follows it, are each shown in turn; a firing
 that would wait longer is shown on the map only. When the rule in
 focus started a job that ended before the board shows the job's dot
 arriving, such as the 2-second volley, the job glows from then on for as
@@ -1478,7 +1480,7 @@ compiled runtime, as they do for a change confined to the stage's draw routine
 the audio capture and the animations keep running, and it selects all the new
 draw routines together (`mode: coordinated`). Otherwise `reload` hands each
 outgoing generation over and releases it, in reverse order, and then runs each
-new generation in order under the executor it declares
+new generation in order under its declared executor
 (`mode: release-first`). The stage and the audio module take part in the
 coordinated replacement, so a set that includes either of them and changes
 anything besides their draw routines needs `--release-first`. Without that
@@ -1539,19 +1541,19 @@ modules of its own.
 ### Registry identities
 
 The scene, the marks and the commands registries are header-only classes, so
-every module compiles in the code of the headers it was built from, and an
-object has the layout and the code of the module that created it. Each class
-is a shared object (`include/agent/shared_object.h`): it states
+every module compiles in the code of the headers as they were at its build,
+and an object has the layout and the code of the module that created it. Each
+class is a shared object (`include/agent/shared_object.h`): it states
 `QTRA_SHARED_OBJECT` with its object's name, and its `acquire` goes through
 `qtra::join` with an object of the joining module that lives as long as the
-join. For each shared class, the build step that writes the module's
-interface record also writes into the module the identity of the class's
-code as the module compiled it: a digest of the class's header and of the
-project headers it includes, as the module's compilation saw them after the
-preprocessor applied the compilation's defines, together with the compiler
-options that decide type layout. The interface record lists the same
-identities under `shares`, and each registry object holds its identity in the
-property `qtraSharedIdentity`.
+join. For each shared class, the build step that writes the module's interface
+record also writes into the module the identity of the class's code as the
+module compiled it: a digest of the class's header and of the project headers
+it includes, as the module's compilation saw them after the preprocessor
+applied the compilation's defines, together with the compiler options that
+decide type layout. The interface record lists the same identities under
+`shares`, and each registry object holds its identity in the property
+`qtraSharedIdentity`.
 
 A change to a registry's header, or to a project header included by it,
 changes the identity of every module that joins that registry, and so does a
@@ -1674,7 +1676,7 @@ and from its choices otherwise. Each offer can have its own help, and its row
 then shows that help in place of the command's. `/pomoć` completes every
 command word, each with the help of its command. `/postavi` completes the
 setting keys followed by `=`, each with its setting's help and current value,
-and after a key it offers the key's values, the current one marked as already
+and after a key, it offers the key's values, the current one marked as already
 set. The desk's `commands.details` status gives the help of each listed row.
 
 The registry also holds the modules' settings, with the same owners. A setting
@@ -1814,7 +1816,7 @@ command with its names, group and owner in `magicCommands`; the desk reports
 ### Console
 
 The desk's transcript is also the commands' console: one timeline of guest and
-DJ messages, command runs and notes, in the order they happened. The registry
+DJ messages, command runs and notes, in chronological order. The registry
 tells one console about every run, whoever starts it: the Magic box, the
 countdown, a declared command's steps or the DJ agent through the stage's run
 request. A run shows its line (a click on the line puts it back in the Magic
@@ -1979,7 +1981,7 @@ For authored Spotify cues, the service sets `clockValidUntil` to the time of
 the observation plus 10,000ms; the stage's interpolation stops exactly at
 that deadline, and the status becomes `held`. `clockState` must be
 `running`, and `nowPlaying.clockValid:false`, a pause or buffering also hold
-the clock. A stale sample stays at the position it reached at the deadline:
+the clock. A stale sample stays at the position reached at the deadline:
 it neither advances further nor goes back to its anchor. Manual cues advance
 by their own clock, without the deadline of a Spotify observation. The stage
 adds the elapsed time to the signed `positionMs` anchor first and clamps the
