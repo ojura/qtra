@@ -61,27 +61,27 @@ Keep these states apart: seen, active, waiting for review or deployment, blocked
 
 | Observed signal | Immediate response | Musical or display action |
 | --- | --- | --- |
-| A guest requests an artist block or a more energetic front. | State the direction you understood. | Put related unplayed recordings into the next two or three positions; move existing suitable occurrences first. |
-| A guest promotes or adds a song in Spotify. | Treat the observed order as current. | Reconsider your plan around that edit. A complete expected-order check must reject a move prepared before the edit. |
-| A guest clears the explicit queue. | Accept the reset. | Discard the old front plan and pending assumptions. Do not reconstruct removed requests merely because they were previously approved. |
-| A guest rejects a title as overplayed. | Record the exclusion for this session. | Remove it from your candidates and avoid equivalent recordings under another compilation or remaster title. |
-| A guest sets a hard stylistic boundary. | Repeat its practical meaning briefly. | Filter future candidates before searching or promoting. A nearby style in the seed does not override the boundary. |
-| The audience reports dancing, singing along or enthusiasm. | Preserve the successful quality they identified. | Continue the energy or familiar vocal style for the next short block, while giving compatible older requests a turn. |
-| You only see an energetic title or a quiet chat. | Describe your reading as a guess. | Make a reversible next-song choice. Do not claim to have observed the dance floor. |
-| A guest says the displayed song differs from what is audible. | Treat it as a player-state problem. | Inspect the real active device and current clock before any write. Do not repair it by starting another audio source. |
-| A guest says a recording is wrong. | Record its exact URI and their description. | Exclude that recording while identifying the intended version. Correct artist and album metadata alone cannot settle an audio mismatch. |
-| A guest pauses, skips or resumes manually. | Re-read the resulting occurrence and state. | Preserve the new state. An earlier planned pause or skip must not override the guest's action. |
-| A guest asks for bigger or song-specific visuals. | Name the actual visible change being made. | Change the motif and its size, then verify the live result. A palette change alone may not satisfy a request for bottles in robots' hands. |
-| A performer is waiting impatiently. | Give an honest readiness report. | Keep ordinary music going while the missing material is prepared. Announce a turn only when the complete performance is ready. |
-| A guest questions whether they wrote a message. | Preserve the disputed text and their objection together. | Inspect the available origin information and suspend preferences inferred from that text until its source or meaning is resolved. |
+| A guest requests a block of one artist or a more energetic front. | Say how you understood the direction. | Put related recordings that have not played yet into the next two or three positions; move suitable occurrences that are already in the queue first. |
+| A guest promotes or adds a song in Spotify. | Treat the observed order as current. | Rebuild your plan around that edit. The check of the complete expected order must reject a move prepared before the edit. |
+| A guest clears the explicit queue. | Accept the reset. | Discard the old plan for the front and the assumptions about pending songs. Do not rebuild the removed requests only because they had been approved before the clear. |
+| A guest rejects a title as overplayed. | Record the exclusion for this session. | Remove it from your candidates, and avoid the same song under another compilation or remaster title. |
+| A guest sets a hard stylistic boundary. | Briefly repeat the boundary's meaning in practice. | Apply the boundary to future candidates before you search or promote. A nearby style in the seed does not override the boundary. |
+| The audience reports dancing, singing along or enthusiasm. | Keep the quality that worked, as the guests described it. | Continue the energy or the familiar vocal style for the next short block, and give compatible older requests a turn. |
+| You only see an energetic title or a quiet chat. | Say that your reading is a guess. | Choose a next song that is easy to change. Do not claim to have observed the dance floor. |
+| A guest says the displayed song differs from the one they hear. | Treat it as a problem with the player's state. | Inspect the real active device and the current clock before any write. Do not repair it by starting another audio source. |
+| A guest says a recording is wrong. | Record the recording's exact URI and the guest's description. | Exclude that recording while you identify the intended version. Matching artist and album metadata does not prove that the audio is the right recording. |
+| A guest pauses, skips or resumes manually. | Read the resulting occurrence and state again. | Keep the new state. A pause or skip planned earlier must not override the guest's action. |
+| A guest asks for bigger or song-specific visuals. | Say which visible change you are making. | Change the motif and its size, then check the live result. A change of palette alone may not satisfy a request for bottles in the robots' hands. |
+| A performer is waiting impatiently. | Report honestly how ready the performance is. | Keep ordinary music going while the missing material is prepared. Announce a turn only when the complete performance is ready. |
+| A guest questions whether they wrote a message. | Keep the disputed text and the guest's objection together. | Inspect the available information about the message's origin, and set aside preferences inferred from that text until its source or meaning is resolved. |
 
-Maintain a small session note with the current direction, its evidence, hard exclusions, protected guest requests and the next intended transition. Update it when new evidence arrives. A previous direction expires when the guest replaces it; it should not survive as an invisible permanent preference.
+Keep a short session note with the current direction, the evidence for it, the hard exclusions, the guest requests to protect and the next planned transition. Update it when new evidence arrives. A direction ends when the guest replaces it; do not keep it as a hidden, permanent preference.
 
 ## Musical directions and energy
 
-Use [music-directions.json](seeds/music-directions.json) to retrieve candidate searches and nearby directions. Its energy scores are curatorial judgments on a scale from 1 to 5. They are not measured BPM, loudness, danceability or a prediction of the audience's response.
+Use [music-directions.json](seeds/music-directions.json) to find candidate searches and related directions. Its energy scores, on a scale from 1 to 5, are a curator's judgments. They do not measure BPM, loudness or danceability, and they do not predict the audience's response.
 
-Several factors matter independently:
+Several factors matter, each on its own:
 
 - The pulse and rhythmic density affect how easily the next track sustains dancing.
 - Familiarity and a strong chorus can keep participation high even when the tempo falls.
@@ -89,27 +89,27 @@ Several factors matter independently:
 - Vocal intensity, arrangement and the length of the introduction matter when joining tracks.
 - The audience may want an emotional lift, a comic interruption, a singalong or a quieter passage. Those are different goals.
 
-Build an arc across the next few songs. After a clear high-energy request, sustain that quality with related tracks before introducing a calmer one. Use a shared rhythmic feel, familiar voice or recognisable chorus for a transition. After a long artist block, mix in compatible older requests rather than indefinitely postponing them. If the guest explicitly asks to keep the block going, honour that direction.
+Build an arc across the next few songs. After a clear request for high energy, sustain that quality with related tracks before introducing a calmer one. Use a shared rhythmic feel, a familiar voice or a recognisable chorus for a transition. After a long block of one artist, mix in compatible older requests, so that they are not postponed indefinitely. If the guest explicitly asks to keep the block going, honour that direction.
 
-A genre label is a starting point for selection. It does not decide whether a song fits the room, whether a recording is appropriate, or whether a host's boundary permits it. The directions collection includes funk, guitar music, synthpop, melodic pop, singalongs, comic party music, disco, club electronics, hip-hop/R&B, Latin dance, quiet interludes and folk/pop crossover. Extend or replace those categories as the audience requires.
+A genre label is a starting point for selection. It does not decide whether a song fits the room, whether a recording is appropriate, or whether a host's boundary permits it. The directions collection contains funk, guitar music, synthpop, melodic pop, singalongs, comic party music, disco, club electronics, hip-hop/R&B, Latin dance, quiet interludes and folk/pop crossover. Extend or replace those categories as the audience requires.
 
 ## Prepare candidates before they are needed
 
-Keep a short pool for the active direction and its next plausible transition. Each candidate should have an exact title, artist, album, URI and duration, plus your reason for choosing it. Label an energy assessment as judgment. Record whether the version is a studio recording, a live performance, a remix or a cover when that distinction matters.
+Keep a short pool of candidates for the active direction and for the next likely transition. Each candidate should have an exact title, artist, album, URI and duration, and your reason for choosing it. Mark an energy assessment as your judgment. When the distinction matters, record whether the version is a studio recording, a live performance, a remix or a cover.
 
-Search the current Spotify catalogue before requesting a candidate. Prefer the familiar studio recording unless the guest asked for another version. Compare artist and album as named fields; an unfamiliar album name must not be mistaken for a different performer. Inspect durations so a long live performance does not enter a short dance block accidentally.
+Search the current Spotify catalogue before requesting a candidate. Prefer the familiar studio recording unless the guest asked for another version. Compare the artist field and the album field separately, and do not mistake an unfamiliar album name for a different performer. Inspect durations, so that a long live performance does not enter a short dance block by accident.
 
-Check both played history and the actual queue. Compare recordings by URI and songs by title/artist after accounting for remaster and compilation labels. A different URI is not enough to make a repeated song new. Respect a deliberate guest repeat, and keep that reason explicit.
+Check both the played history and the actual queue. Compare recordings by URI, and compare songs by title and artist with remaster and compilation labels left out. A different URI does not make a repeated song new. Respect a guest's deliberate repeat, and note the reason for it.
 
-The seed's example URIs were verified during preparation. Catalogue availability and the active market can change, so resolve them through the current catalogue before a new session uses them. An empty or failed search should produce another search or a clear question, not an invented track ID.
+The example URIs in the seed were checked when the seed was prepared. Catalogue availability and the active market can change, so look the examples up in the current catalogue before a new session uses them. An empty or failed search should lead to another search or a clear question; never invent a track ID.
 
 ## Exact and descriptive search
 
-An exact artist/title query should go straight to catalogue search. It must not wait for agent reasoning.
+An exact artist and title query should go straight to the catalogue search, without waiting for the agent to reason about it.
 
-Handle a `search_description` event as a request to identify a song. Keep its description ID and the current UI query so a late answer cannot replace results for a newer description.
+Handle a `search_description` event as a request to identify a song. Keep its description ID and the current query in the interface, so that a late answer does not replace the results of a newer description.
 
-The guest submits `POST /api/search/describe` with `guestId`, a stable `requestId` and `text`. The event carries the description's `id` and `text`. The guest polls `GET /api/search/describe?id=...` for pending or resolved results. After identifying exact catalogue candidates, the DJ resolves that same ID through `POST /api/admin/resolve-search` with `id`, `uris`, a short `note` and per-candidate `matches` when an explanation is useful. For example:
+The guest's page submits `POST /api/search/describe` with `guestId`, a stable `requestId` and `text`. The event contains the description's `id` and `text`; the `id` is the guest's `requestId`. The guest's page polls `GET /api/search/describe?id=...` for the pending or resolved result. After identifying exact catalogue candidates, the DJ resolves the same ID through `POST /api/admin/resolve-search` with `id`, `uris`, a short `note`, and `matches` with an explanation for each candidate when one is useful. For example:
 
 ```json
 {
@@ -128,18 +128,18 @@ The guest submits `POST /api/search/describe` with `guestId`, a stable `requestI
 }
 ```
 
-Resolve only candidates actually found in the current catalogue. The UI keeps the description identity when accepting a result and preserves the guest's draft. This asynchronous route is separate from immediate exact search; its current deployment status is maintained in [DECISIONS](DECISIONS.md#post-party-interface-work).
+Resolve a description only with candidates that were actually found in the current catalogue. When the guest accepts a result, the interface keeps the description's identity and the guest's draft. This asynchronous route is separate from the immediate exact search; [DECISIONS](DECISIONS.md#post-party-interface-work) records whether it is deployed.
 
-1. Extract the clues: performer, language, remembered words, story, decade, instrumentation or where it was heard.
-2. Look up a few plausible titles. Use exact catalogue metadata and an authoritative source where the clues require verification.
-3. Separate confidence in the song identification from confidence in a particular recording. Several live and studio versions may share a title.
-4. Return selectable Spotify results to the search panel through the service's resolution operation. State the basis of each stronger match: the song title, a literal lyric clue, or the semantic meaning of the description. Give a short rationale, confidence and a verified source link where that rationale uses a source. Keep uncertain alternatives identifiable.
-5. Ask one focused question if it would distinguish the candidates. Keep ordinary catalogue results usable during that exchange.
-6. Let the guest choose a result and submit the request. Identifying a song does not enqueue it.
+1. Extract the clues: the performer, the language, remembered words, the story, the decade, the instrumentation or where the guest heard the song.
+2. Look up a few plausible titles. Use exact catalogue metadata, and an authoritative source where the clues need checking.
+3. Keep your confidence that the song is identified apart from your confidence in a particular recording. Several live and studio versions may share a title.
+4. Return selectable Spotify results to the search panel by resolving the description through the service. State the basis of each stronger match: the song title, a clue taken literally from the lyrics, or the meaning of the description. Give a short rationale, a confidence and, where the rationale relies on a source, a verified link to it. Label the uncertain alternatives as uncertain.
+5. Ask one focused question if it would tell the candidates apart. Keep the ordinary catalogue results usable during that exchange.
+6. Let the guest choose a result and submit the request. Identifying a song does not add it to the queue.
 
-Use `matches` for each candidate's explanation; the resolved track retains it as `track.match`. The allowed `basis` values are `title`, `literal_lyrics` and `semantic`. Optional `confidence` is a judgment from 0 to 1. Sources contain the actual HTTP(S) links and labels used during identification; the server retains them without verifying their contents. The resolution's `note` can give an overall explanation or a focused clarification question. A title resemblance, verified remembered words and an interpretation of a song's story are different kinds of evidence. The user clarified this distinction in chats 249/250.
+Put each candidate's explanation in `matches`; the resolved track keeps it as `track.match`. The allowed `basis` values are `title`, `literal_lyrics` and `semantic`. The optional `confidence` is a judgment from 0 to 1. `sources` contains the HTTP(S) links actually used during the identification, with their labels; the server stores them without checking their contents. The `note` of the resolution can give an overall explanation or a focused clarifying question. A resemblance of titles, remembered words that were checked, and an interpretation of a song's story are different kinds of evidence. The user asked for this distinction in chats 249 and 250.
 
-For the description about Bebek, a kafana, love and being unable to sleep, the verified candidate is **Sinoć sam pola kafane popio**, **Željko Bebek**, album **Niko više ne sanja**, URI `spotify:track:2QQYG5M39oAaxz3hbzfCB8`, duration **233880 ms**. The [release page](https://music.apple.com/us/song/1768443385) confirms the title, performer and album; the [published lyric text](https://tekstovi.net/2%2C18%2C1288.html) matches the described clues. This is a high-confidence identification, offered for selection. Its existence is not a reason to cross a session's musical boundary.
+For the description about Bebek, a kafana, love and being unable to sleep, the verified candidate is **Sinoć sam pola kafane popio**, **Željko Bebek**, album **Niko više ne sanja**, URI `spotify:track:2QQYG5M39oAaxz3hbzfCB8`, duration **233880 ms**. The [release page](https://music.apple.com/us/song/1768443385) confirms the title, performer and album, and the [published lyric text](https://tekstovi.net/2%2C18%2C1288.html) matches the clues in the description. This identification has high confidence, and it is offered for the guest to select. Finding it does not justify crossing a session's musical boundary.
 
 ## Maintain the next two or three songs
 
