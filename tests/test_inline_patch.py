@@ -431,8 +431,6 @@ class FixturePatch(unittest.TestCase):
         self.assertEqual(other.lines(), [])
 
 
-@unittest.skipUnless(CUBE_HOST.exists() and CALLER.exists() and UNDECLARED.exists(), "this build has no cube host")
-@unittest.skipUnless(can_draw(), "no display can be had on this machine")
 class RetiredDelivery(unittest.TestCase):
     def test_default_delivery_checks_the_retired_file_image_before_binding(self) -> None:
         import shutil
@@ -759,6 +757,8 @@ testWord:
         self.assertTrue(inline_patch.status(client, module)["words"][0]["holdsTheFunction"])
 
 
+@unittest.skipUnless(CUBE_HOST.exists() and CALLER.exists() and UNDECLARED.exists(), "this build has no cube host")
+@unittest.skipUnless(can_draw(), "no display can be had on this machine")
 class RunningHostPatch(unittest.TestCase):
     """Put a printf on every path into
     QArrayDataPointer<QString>::detachAndGrow, a Qt function inlined by the
