@@ -1,28 +1,30 @@
 #pragma once
 
-// Captures the system output mix and turns it into the numbers a visualization
-// can draw: a log-spaced band spectrum, four summary energies, and discrete
-// onset events.
+// Captures the system's output mix and turns it into numbers for a
+// visualization: a log-spaced band spectrum, four summary energies, and
+// discrete onset events.
 //
-// Nothing here knows about this demo. It needs PulseAudio and the standard
-// library, not Qt, not the agent ABI, and not the cube, so it compiles and runs
-// on its own against any program that wants the same numbers. It sits in
-// snippets/ next to cube_mesh.h and scene_toggle.h, which are both deliberately
-// specific to this application, and the neighbours are the only thing about it
-// that suggests otherwise.
+// The code here does not depend on this demo. It needs only PulseAudio and the
+// standard library, and it does not use Qt, the agent ABI or the cube, so it
+// compiles and runs on its own in any program that needs the same numbers. It
+// is in snippets/ beside cube_mesh.h and scene_toggle.h, and those two headers
+// are specific to this application on purpose; only its place beside them
+// suggests that this header is specific as well.
 //
 // The capture runs on its own thread because pa_simple_read() blocks, and the
-// analysis runs there too so the GUI thread only ever copies a small result
-// struct. Everything the render side reads goes through snapshot(), which is
-// the one place the mutex is taken.
+// analysis runs there too, so the GUI thread only copies a small result
+// struct. The render side reads the analysis only through snapshot().
+// snapshot() takes the mutex, and so do lastError() and the capture thread
+// when it writes a frame or an error.
 //
-// Stopping never joins. pa_simple_read() blocks until its fragment is full, and
-// a sink that suspends mid-read can leave that call parked for as long as it
-// stays suspended; joining there would freeze the GUI thread. Instead the
-// analyzer is owned by shared_ptr, the thread holds a copy, and requestStop()
-// just sets a flag. The thread notices after its next read and drops its
-// reference, so the state outlives the module's handle to it and nothing is
-// destroyed underneath a blocked call.
+// Stopping does not join the thread. pa_simple_read() blocks until its
+// fragment is full, and a sink that suspends in the middle of a read can keep
+// that call blocked for as long as the sink stays suspended; joining there
+// would freeze the GUI thread. Instead a shared_ptr owns the analyzer, the
+// thread holds a copy, and requestStop() only sets a flag. The thread notices
+// the flag after its next read and drops its reference, so the analyzer
+// outlives the module's reference to it and is not destroyed while a call
+// blocks inside it.
 
 #include <pulse/error.h>
 #include <pulse/simple.h>
@@ -50,14 +52,15 @@ constexpr int bandCount = 64;
 
 constexpr float pi = 3.14159265358979323846F;
 
-// The spectrum is carved between these two, log-spaced. Below 30 Hz is mostly
-// DC offset and room rumble, and above 16 kHz most material is empty.
+// The spectrum is split into log-spaced bands between these two frequencies.
+// Below 30 Hz the signal is mostly DC offset and room rumble, and above 16 kHz
+// most material is empty.
 constexpr float bandLowHz = 30.0F;
 constexpr float bandHighHz = 16000.0F;
 
-// Everything the render side sees. Copied whole under the mutex, so a frame is
-// always internally consistent, never half of one analysis and half of the
-// next.
+// Frame holds everything seen by the render side. It is copied whole under
+// the mutex, so a frame is always internally consistent and never half of one
+// analysis and half of the next.
 struct Frame {
     std::array<float, bandCount> bands{};
 
@@ -72,16 +75,17 @@ struct Frame {
     float flux = 0.0F;
     float fluxThreshold = 0.0F;
 
-    // Spectral centroid, 0 at 80 Hz and 1 at 6 kHz on a log scale. The latched
-    // one is the value at the instant of the last onset, which is what tells a
-    // kick from a hat: the continuous value has already moved on by the time
-    // anything draws.
+    // The spectral centroid, 0 at 80 Hz and 1 at 6 kHz on a log scale. The
+    // latched centroid is the value at the instant of the last onset, and it
+    // tells a kick from a hi-hat: the continuous value has already moved on by
+    // the time anything draws.
     float centroid = 0.0F;
     float beatCentroid = 0.0F;
 
-    // Counters, not flags. The render thread runs at its own rate and
-    // compares against the count it last saw, so a beat between two frames is
-    // still noticed and two beats in one frame are not collapsed into one.
+    // These are counters and not flags. The render thread runs at its own
+    // rate and compares each count with its previous reading, so it notices a
+    // beat between two frames, and two beats in one frame are not collapsed
+    // into one.
     std::uint64_t beatCount = 0;
     float beatStrength = 0.0F;
     std::uint64_t kickCount = 0;
@@ -92,9 +96,9 @@ struct Frame {
     bool silent = true;
 };
 
-// Iterative radix-2, with the bit reversal and twiddles built once. 2048 points
-// every 512 samples is about 94 transforms a second, which is nothing next to
-// the capture itself.
+// An iterative radix-2 FFT, with the bit reversal and the twiddle factors
+// built once. 2048 points every 512 samples is about 94 transforms a second,
+// a small cost next to the capture itself.
 class Fft {
 public:
     Fft()
@@ -150,13 +154,13 @@ private:
 class Analyzer {
 public:
     struct Options {
-        // Empty means the monitor of whatever the default sink currently is.
+        // An empty device selects the monitor of the current default sink.
         std::string device;
         float sensitivity = 1.45F;
-        // Decibels of range mapped onto the 0..1 a bar height uses.
+        // The range, in decibels, mapped onto the 0..1 range of a bar's height.
         float dynamicRangeDb = 58.0F;
-        // Per-octave lift, so cymbals are visible next to a kick drum without
-        // the bass having to be turned down.
+        // A lift per octave, so cymbals are visible next to a kick drum without
+        // turning the bass down.
         float tiltDbPerOctave = 3.0F;
     };
 
@@ -168,8 +172,9 @@ public:
         }
     }
 
-    // Opens the stream on the calling thread so a bad device name is an error
-    // the caller can report, and not a thread that starts and dies quietly.
+    // Opens the stream on the calling thread, so the caller can report a bad
+    // device name as an error, and the failure does not happen in a thread
+    // that starts and ends without reporting it.
     bool open(const Options& options, std::string& error)
     {
         m_options = options;
@@ -185,8 +190,8 @@ public:
         attr.tlength = static_cast<std::uint32_t>(-1);
         attr.prebuf = static_cast<std::uint32_t>(-1);
         attr.minreq = static_cast<std::uint32_t>(-1);
-        // One hop per read keeps capture latency near 11 ms and gives the stop
-        // flag a chance to be seen that often.
+        // One hop per read keeps the capture latency near 11 ms, and the thread
+        // checks the stop flag that often.
         attr.fragsize = static_cast<std::uint32_t>(hopSize * 2 * sizeof(float));
 
         int paError = 0;
@@ -206,8 +211,8 @@ public:
         return true;
     }
 
-    // Takes a shared_ptr to itself so the thread keeps the object alive; see the
-    // note at the top about why nothing joins.
+    // Takes a shared_ptr to the analyzer, so the thread keeps the object alive.
+    // The note at the top explains why the thread is not joined.
     static void spawn(const std::shared_ptr<Analyzer>& analyzer)
     {
         std::thread([analyzer] { analyzer->captureLoop(); }).detach();
@@ -264,8 +269,8 @@ private:
     {
         m_window.resize(fftSize);
         for (int i = 0; i < fftSize; ++i) {
-            // Hann, in its periodic form and not its symmetric one, which is
-            // the right choice for overlapping analysis.
+            // A Hann window in its periodic form; the periodic form suits
+            // overlapping analysis better than the symmetric one.
             m_window[i] = 0.5F
                 - 0.5F * std::cos(2.0F * pi * static_cast<float>(i) / static_cast<float>(fftSize));
         }
@@ -284,8 +289,9 @@ private:
                                              / static_cast<float>(sampleRate));
             m_bandEdge[band] = std::clamp(bin, 0, spectrumBins - 1);
         }
-        // A log scale puts several of the lowest bands inside one bin, which
-        // would leave them permanently identical. Push each edge past the last.
+        // A log scale puts several of the lowest bands inside one bin, and
+        // those bands would then always be identical. Each edge is therefore
+        // pushed past the previous one.
         for (int band = 1; band <= bandCount; ++band) {
             m_bandEdge[band] = std::max(m_bandEdge[band], m_bandEdge[band - 1] + 1);
             m_bandEdge[band] = std::min(m_bandEdge[band], spectrumBins - 1);
@@ -328,9 +334,9 @@ private:
             m_magnitude[bin] = std::abs(m_scratch[bin]) * normalize;
         }
 
-        // Below about -84 dBFS there is nothing to look at, and letting the
-        // adaptive ceiling chase that noise would turn silence into a full
-        // display of it.
+        // Below about -84 dBFS the signal is only noise, and letting the
+        // adaptive ceiling follow it down would show silence as a full display
+        // of noise.
         const bool silent = rms < 6.0e-5F;
 
         Frame frame;
@@ -371,8 +377,8 @@ private:
         }
 
         // The ceiling rises immediately and falls slowly, so a track that gets
-        // quieter keeps its shape for a moment instead of the whole display
-        // jumping to compensate. Silence lets it sink to the floor.
+        // quieter keeps its shape for a moment, and the whole display does not
+        // jump to compensate. In silence the ceiling sinks to the floor.
         if (silent) {
             m_ceilingDb += (-70.0F - m_ceilingDb) * 0.05F;
         } else if (loudest > m_ceilingDb) {
@@ -387,8 +393,8 @@ private:
                 ? 0.0F
                 : (raw[band] - floorDb) / std::max(m_options.dynamicRangeDb, 1.0F);
             level = std::clamp(level, 0.0F, 1.0F);
-            // Fast up, slow down. A bar that fell as fast as it rose would read
-            // as flicker and not as a hit.
+            // Bars rise fast and fall slowly. A bar that fell as fast as it rose
+            // would look like flicker and not like a hit.
             const float rate = level > m_smoothed[band] ? 0.55F : 0.12F;
             m_smoothed[band] += (level - m_smoothed[band]) * rate;
             frame.bands[band] = m_smoothed[band];
@@ -401,8 +407,8 @@ private:
             }
             return total / static_cast<float>(std::max(to - from, 1));
         };
-        // Roughly 30-140 Hz, 140-700 Hz, 700 Hz-4 kHz, 4-16 kHz on a 64-band
-        // log carve.
+        // The four energies cover roughly 30-140 Hz, 140-700 Hz, 700 Hz-4 kHz
+        // and 4-16 kHz of the 64 log-spaced bands.
         frame.bass = average(0, 10);
         frame.lowMid = average(10, 25);
         frame.mid = average(25, 45);
@@ -414,9 +420,9 @@ private:
 
     void computeOnsets(const bool silent, const float rms, Frame& frame)
     {
-        // Where the energy sits, as one number. Weighting by magnitude over a
-        // log frequency axis keeps a kick near 0 and a hi-hat near 1 without
-        // either having to be loud.
+        // The centroid gives the position of the energy in the spectrum as one
+        // number. Weighting by magnitude over a log frequency axis keeps a kick
+        // near 0 and a hi-hat near 1, and neither has to be loud for that.
         const int centroidLimit = binForHz(10000.0F);
         float weighted = 0.0F;
         float total = 0.0F;
@@ -431,8 +437,8 @@ private:
             m_centroid = std::log2(hz / 80.0F) / std::log2(6000.0F / 80.0F);
         }
 
-        // Spectral flux: only the bins that grew count, which is what separates
-        // a note starting from a note continuing.
+        // Spectral flux: only the bins that grew count, and that separates a
+        // note that starts from a note that continues.
         const int fluxLimit = binForHz(8000.0F);
         float flux = 0.0F;
         for (int bin = 1; bin < fluxLimit; ++bin) {
@@ -446,10 +452,10 @@ private:
 
         frame.flux = flux;
 
-        // About 1.5 s of history. The window has to be long enough that one
-        // strong beat does not noticeably lift the mean it is measured against,
-        // because a lifted mean suppresses the onsets just after it and drops
-        // real off-beats.
+        // The history covers about 1.5 s. The window has to be long enough
+        // that one strong beat does not noticeably lift the reference mean,
+        // because a lifted mean suppresses the onsets just after the beat and
+        // drops real off-beats.
         m_fluxHistory.push_back(flux);
         if (m_fluxHistory.size() > 144) {
             m_fluxHistory.pop_front();
@@ -497,8 +503,8 @@ private:
         m_beatStrength = std::clamp(flux / std::max(threshold, 1.0e-6F) - 1.0F, 0.0F, 3.0F);
         m_beatCentroid = m_centroid;
 
-        // Tempo from the median inter-beat interval, which shrugs off the
-        // occasional missed or doubled beat in a way a mean does not.
+        // The tempo comes from the median interval between beats. The median
+        // ignores an occasional missed or doubled beat, and a mean would not.
         if (interval > 0.18 && interval < 2.0) {
             m_intervals.push_back(interval);
             if (m_intervals.size() > 16) {
@@ -508,7 +514,8 @@ private:
                 std::vector<double> sorted(m_intervals.begin(), m_intervals.end());
                 std::sort(sorted.begin(), sorted.end());
                 double median = sorted[sorted.size() / 2];
-                // Fold into a range a listener would actually tap.
+                // Fold the interval into 0.32 to 0.75 s (80 to 187 beats a
+                // minute), the range where listeners tap along.
                 while (median > 0.75) {
                     median *= 0.5;
                 }

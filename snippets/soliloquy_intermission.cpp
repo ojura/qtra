@@ -1,48 +1,47 @@
-// Soliloquies and intermissions, performed in captions over the cube.
-//
-// A stage for the main window: cards of text that fade in and out over the
-// cube's view, the window's title, the cube's speed eased up or down, and a
-// curtain that closes across the view. It came out of a demo of this tooling
-// for a guest, where it carried an intermission while another module was being
-// built, an apology after a crash, and an epilogue.
+// This snippet performs soliloquies and intermissions in captions over the
+// cube. It turns the main window into a stage: cards of text fade in and out
+// over the cube's view, the window's title changes, the cube's speed eases up
+// or down, and a curtain closes across the view.
 //
 // Three scripts are built in, and any other can be sent as cards:
 //
 //   soliloquy      an apology in verse for the crash fixed in ebf88cf: the
-//                  About box opened over the socket, its client gave up, and
-//                  the reply after the dialog closed went through a freed
-//                  socket. The cube slows while it is spoken.
-//   intermission   warm-ups about four dimensions and a quiz, looping. Each act
-//                  can switch on one of the scene snippets for its length,
-//                  through that snippet's own entry in the Cube menu, so it
-//                  uses whichever of them are loaded and leaves the rest out.
+//                  About box was opened through the socket, its client gave
+//                  up waiting, and the reply sent after the dialog closed went
+//                  through a freed socket. The cube slows while the verse is
+//                  spoken.
+//   intermission   warm-ups about four dimensions and a quiz, in a loop. Each
+//                  act can switch on one of the scene snippets for its length
+//                  through that snippet's own entry in the Cube menu, so the
+//                  intermission uses the scene snippets that are loaded and
+//                  skips the others.
 //   epilogue       a closing speech that brings the cube to rest and ends with
 //                  the curtain closed.
 //
-// The guest and the host are named in the scripts; {"guest": ..., "host": ...}
-// sets them.
+// The scripts address the guest and the host by name, and
+// {"guest": ..., "host": ...} sets the names.
 //
 // Requests, any combination:
 //   {"play": "soliloquy"}                    one of the scripts above
 //   {"cards": [{"text": "...", "ms": 6000, "effect": "actionMobiusRing"}],
 //    "loop": false, "curtainAtEnd": false}   a script of your own; effect is
 //                                            the objectName of a menu entry to
-//                                            switch on while the card shows;
-//                                            curtainAtEnd ends it as the
-//                                            epilogue ends, with the cube
-//                                            brought to rest and the curtain
-//                                            closed
+//                                            switch on while the card is
+//                                            shown, and curtainAtEnd ends the
+//                                            script the way the epilogue ends,
+//                                            with the cube brought to rest and
+//                                            the curtain closed
 //   {"title": "..."}, {"restoreTitle": true}
 //   {"ramp": {"to": 0, "seconds": 4, "easing": "out"}}
 //                                            ease the cube's speed; easing is
 //                                            in, out or inout
 //   {"curtain": "close"}, {"curtain": "open"}
-//   {"stop": true}                           end the current script and put
-//                                            back the title and the speed
+//   {"stop": true}                           end the current script and
+//                                            restore the title and the speed
 //
 // An Intermission entry in the Cube menu (Ctrl+Shift+I) starts and stops the
 // intermission. Releasing the module ends whatever is playing, opens the
-// curtain and puts the title and the speed back.
+// curtain and restores the title and the speed.
 
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
@@ -75,8 +74,8 @@ namespace {
 struct Card {
     QString text;
     int ms = 6000;
-    // The objectName of a menu entry to keep switched on while this card
-    // shows: a scene snippet's toggle, such as actionMobiusRing.
+    // The objectName of a menu entry to keep switched on while this card is
+    // shown: a scene snippet's toggle, such as actionMobiusRing.
     QString effect;
 };
 
@@ -85,7 +84,8 @@ struct Script {
     QList<Card> cards;
     bool loop = false;
     QString title;
-    // The cube's speed while the script plays; negative leaves it alone.
+    // The cube's speed while the script plays; a negative value leaves the
+    // speed unchanged.
     float speed = -1.0F;
     // Close the curtain after the last card, and leave it closed.
     bool curtainAtEnd = false;
@@ -290,10 +290,10 @@ void restoreSpeed(const float seconds)
     }
 }
 
-// Switches a scene snippet's menu entry on or off. Its own handler does the
-// work, deferred to a frame where its context is current, so this only says
-// what is wanted. An entry that is not there, because that snippet was never
-// loaded, is skipped.
+// Switches a scene snippet's menu entry on or off. The entry's own handler
+// does the work, deferred to the next frame with the cube's context current,
+// so this function only sets the wanted state. An entry that does not exist,
+// because its snippet was not loaded, is skipped.
 void setEffect(const QString& name, const bool on)
 {
     QMainWindow* window = windowOf(stage->cube);
@@ -329,8 +329,8 @@ void fadeTo(const qreal to, const int ms)
     animation->start(QAbstractAnimation::DeleteWhenStopped);
 }
 
-// The narrowest width at which the caption is no taller than at `widest`, so
-// its lines come out as even as the wrap allows.
+// Returns the narrowest width that does not make the caption taller than at
+// `widest`, so its lines come out as even as the wrap allows.
 int balancedWidth(QLabel* label, const int widest)
 {
     const int height = label->heightForWidth(widest);
@@ -349,11 +349,11 @@ int balancedWidth(QLabel* label, const int widest)
 
 // Shows the text in the caption and lays it out across the bottom of the view.
 //
-// A card marks its line breaks with <br>. Those are kept when every line they
-// make fits the width the caption may use. When one does not, the wrap would
-// break that line short and leave its last word or two alone on a line before
-// the forced break, so the breaks become spaces and the whole text is wrapped
-// at the width that evens its lines out.
+// A card marks its line breaks with <br>. The breaks are kept when every line
+// between them fits the caption's widest allowed width. When a line does not
+// fit, the wrap would break it and leave its last word or two alone on a line
+// before the forced break, so the breaks become spaces, and the whole text is
+// wrapped at the width that evens out its lines.
 void place(const QString& text)
 {
     CubeWidget* cube = stage->cube;
@@ -363,13 +363,14 @@ void place(const QString& text)
     }
     const int widest = static_cast<int>(cube->width() * 0.86);
     label->ensurePolished();
-    // heightForWidth() measures no narrower than the label's minimum width,
-    // and the last card's fixed width is still set as that minimum.
+    // heightForWidth() does not measure below the label's minimum width, and
+    // the previous card's fixed width is still set as that minimum.
     label->setMinimumWidth(0);
     label->setMaximumWidth(QWIDGETSIZE_MAX);
     label->setText(text);
-    // At a width nothing has to wrap in, each line the card marks is one line,
-    // so the same height at `widest` means every one of them fits.
+    // At an unlimited width every line fits without wrapping, and each line
+    // marked by the card is one line, so the same height at `widest` means
+    // that every marked line fits.
     constexpr int unlimited = 1 << 20;
     if (label->heightForWidth(widest) > label->heightForWidth(unlimited)) {
         static const QRegularExpression lineBreak(QStringLiteral("\\s*<br\\s*/?>\\s*"),
@@ -383,7 +384,8 @@ void place(const QString& text)
     label->raise();
 }
 
-// Numbers read off the running cube at the moment the card is shown.
+// Fills in numbers read from the running cube at the moment the card is
+// shown.
 QString fillIn(QString text)
 {
     CubeWidget* cube = stage->cube;
@@ -463,8 +465,8 @@ void ensureStage(CubeWidget* cube)
     label->show();
     stage->label = label;
     stage->fade = fade;
-    // Precise, because a coarse timer may fire up to 5% late, and over a long
-    // script those delays add up and cut later cards short.
+    // The timer is precise, because a coarse timer may fire up to 5% late, and
+    // over a long script those delays add up and cut later cards short.
     stage->advance = new QTimer(label);
     stage->advance->setTimerType(Qt::PreciseTimer);
     stage->advance->setSingleShot(true);
@@ -622,7 +624,8 @@ void ensureToggleAction(CubeWidget* cube)
     toggleAction = scene_toggle::install(
         cube, QStringLiteral("actionIntermission"), QStringLiteral("&Intermission"),
         QStringLiteral("Ctrl+Shift+I"), [cube](const bool on) {
-            // Widgets only, so this runs where the click arrives.
+            // The handler only changes widgets, so it runs where the click
+            // arrives.
             ensureStage(cube);
             if (on) {
                 play(intermission(guestName));
@@ -642,8 +645,8 @@ void tearDown()
     if (stage == nullptr) {
         return;
     }
-    // Read before stopping: stop() starts easing the speed back and clears
-    // the record of what it was, and the ramp is cut short below.
+    // Read these before stopping: stop() starts easing the speed back and
+    // clears the saved speed, and the ramp is cut short below.
     const bool restore = stage->speedSaved;
     const float speed = stage->originalSpeed;
     if (stage->label != nullptr) {

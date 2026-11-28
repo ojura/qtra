@@ -1,28 +1,31 @@
 #pragma once
 
-// The tesseract and the ways of seeing it from three dimensions.
+// This header holds the tesseract's geometry and three ways of viewing it from
+// three dimensions.
 //
 // A tesseract is the four-dimensional cube: the points whose four coordinates
 // all lie in [-1, 1]. It has 16 vertices, 32 edges, 24 square faces and 8
-// cubic cells, each cell the set where one coordinate is pinned at +1 or -1.
-// Nothing four-dimensional can be drawn directly, so it is shown three ways:
+// cubic cells, and each cell is the set where one coordinate is fixed at +1 or
+// -1. Drawing a four-dimensional object takes a mapping into three dimensions
+// first, and the tesseract is shown through three of them:
 //
-//   a perspective projection, which divides by distance along w the way a
-//   photograph divides by distance along depth: the cell nearer the eye in w
-//   comes out as a big cube, the far one as a small cube inside it, and the
+//   a perspective projection, dividing by the distance along w the way a
+//   photograph divides by the distance along depth: the cell nearer the eye in
+//   w comes out as a big cube, the far one as a small cube inside it, and the
 //   other six as the frustums joining them;
 //
 //   a stereographic projection: the vertices are pushed out onto the
-//   three-sphere and projected from one of its poles, which keeps angles and
-//   turns the edges into circular arcs;
+//   three-sphere and projected from one of its poles; the projection keeps
+//   angles and turns the edges into circular arcs;
 //
-//   a slice: the three-dimensional cross-section cut by a hyperplane, which is
-//   what a three-dimensional being would see of a tesseract passing through
-//   its space. Cut square to an axis it is a cube; cut corner first it grows
-//   from a point to a tetrahedron, is trimmed into a truncated tetrahedron, and
-//   is an octahedron at the middle.
+//   a slice: the three-dimensional cross-section cut by a hyperplane. A
+//   three-dimensional being would see this cross-section of a tesseract that
+//   passes through its space. Cut square to an axis, the slice is a cube; cut
+//   corner first, it grows from a point to a tetrahedron, is trimmed into a
+//   truncated tetrahedron, and is an octahedron at the middle.
 //
-// Standard library only, so the selftest checks it without Qt or a display.
+// The header uses only the standard library, so the selftest checks it
+// without Qt or a display.
 
 #include <algorithm>
 #include <array>
@@ -118,7 +121,7 @@ inline const std::array<Edge, edgeCount>& edges()
     return all;
 }
 
-// Cell c pins coordinate c / 2 at +1 when c is even and at -1 when it is odd:
+// Cell c fixes coordinate c / 2 at +1 when c is even and at -1 when it is odd:
 // 0 is x = +1, 1 is x = -1, and so on to 7, w = -1.
 inline int cellAxis(const int cell) { return cell / 2; }
 inline double cellSign(const int cell) { return (cell % 2 == 0) ? 1.0 : -1.0; }
@@ -127,8 +130,8 @@ inline bool vertexInCell(const int vertexIndex, const int cell)
     return vertex(vertexIndex)[cellAxis(cell)] == cellSign(cell);
 }
 
-// A square face pins two coordinates and lets the other two vary; it is where
-// two cells meet. Its corners are listed in order round the square.
+// A square face fixes two coordinates and lets the other two vary, and two
+// cells meet at it. Its corners are listed in order round the square.
 struct Square {
     std::array<int, 4> corners{};
     int cellA = 0;
@@ -142,7 +145,7 @@ inline const std::array<Square, squareCount>& squares()
         int n = 0;
         for (int p = 0; p < 4; ++p) {
             for (int q = p + 1; q < 4; ++q) {
-                // p and q are pinned; the free axes are the other two.
+                // p and q are fixed; the free axes are the other two.
                 int free0 = -1;
                 int free1 = -1;
                 for (int k = 0; k < 4; ++k) {
@@ -234,10 +237,10 @@ inline M4 planeRotation(const Plane plane, const double angle)
     return r;
 }
 
-// The six plane rotations applied in a fixed order. Equal turns in two planes
-// that share no axis, such as xw and yz, make a Clifford double rotation:
-// every point moves round a great circle at the same rate, and nothing in the
-// tesseract is still.
+// Returns the six plane rotations applied in a fixed order. Equal turns in two
+// planes that do not share an axis, such as xw and yz, make a Clifford double
+// rotation: every point of the tesseract moves round a great circle at the
+// same rate.
 inline M4 rotation(const std::array<double, planeCount>& angles)
 {
     M4 r = M4::identity();
@@ -253,9 +256,10 @@ inline M4 rotation(const std::array<double, planeCount>& angles)
 // Projections into three dimensions
 // ---------------------------------------------------------------------------
 
-// From an eye on the w axis at w = eye, looking toward w = -infinity: the
-// point is scaled by how far it is from the eye, relative to the w = 0
-// hyperplane, which keeps its size.
+// Returns the scale of a point seen from an eye on the w axis at w = eye,
+// looking toward w = -infinity. The point is scaled by its distance from the
+// eye relative to the distance of the w = 0 hyperplane, so points in that
+// hyperplane keep their size.
 inline double perspectiveScale(const V4& p, const double eye) { return eye / std::max(eye - p.w, 1e-3); }
 inline V3 perspective(const V4& p, const double eye)
 {
@@ -263,10 +267,11 @@ inline V3 perspective(const V4& p, const double eye)
     return {p.x * s, p.y * s, p.z * s};
 }
 
-// Onto the unit three-sphere, then from its pole at w = +1 to the w = 0
-// hyperplane. Angles are kept, so circles stay circles and the arcs of great
-// circles that edges become are drawn as circular arcs. Points within `limit`
-// of the pole are held at that distance rather than sent to infinity.
+// Projects p onto the unit three-sphere, then from the sphere's pole at
+// w = +1 to the w = 0 hyperplane. The projection keeps angles, so circles stay
+// circles, and an edge becomes an arc of a great circle on the sphere and is
+// drawn as a circular arc. Points within `limit` of the pole are held at that
+// distance and are not sent to infinity.
 inline V3 stereographic(const V4& p, const double limit = 0.04)
 {
     const V4 u = normalize(p);
@@ -274,8 +279,8 @@ inline V3 stereographic(const V4& p, const double limit = 0.04)
     return {u.x * s, u.y * s, u.z * s};
 }
 
-// The point a fraction t of the way along the great circle from a to b, both
-// on the unit three-sphere.
+// Returns the point a fraction t of the way along the great circle from a to
+// b. Both points lie on the unit three-sphere.
 inline V4 slerp(const V4& a, const V4& b, const double t)
 {
     const double c = std::clamp(dot(a, b), -1.0, 1.0);
@@ -291,9 +296,10 @@ inline V4 slerp(const V4& a, const V4& b, const double t)
 // Slices
 // ---------------------------------------------------------------------------
 
-// An orthonormal basis for the hyperplane perpendicular to the unit normal n,
-// built from the coordinate axes by Gram-Schmidt, leaving out the axis n leans
-// on most, so the basis is the same every time for the same normal.
+// Returns an orthonormal basis for the hyperplane perpendicular to the unit
+// normal n. Gram-Schmidt builds it from the coordinate axes and leaves out the
+// axis of n's largest component, so the same normal always gets the same
+// basis.
 inline std::array<V4, 3> hyperplaneBasis(const V4& n)
 {
     int skip = 0;
@@ -319,10 +325,11 @@ inline std::array<V4, 3> hyperplaneBasis(const V4& n)
     return basis;
 }
 
-// A face of a slice: the polygon one cell leaves in the cutting hyperplane,
-// its corners in order counter-clockwise seen from outside the solid. Where the
-// hyperplane contains a whole square of the tesseract, the face lies in both
-// cells that square joins and is listed for the first.
+// SliceFace is a face of a slice: the polygon left by one cell in the cutting
+// hyperplane, with its corners in counter-clockwise order as seen from outside
+// the solid. Where the hyperplane contains a whole square of the tesseract,
+// the face lies in both cells joined by that square and is listed for the
+// first of them.
 struct SliceFace {
     int cell = 0;
     std::vector<int> corners;
@@ -337,25 +344,25 @@ struct Slice {
     [[nodiscard]] bool solid() const { return faces.size() >= 4; }
 };
 
-// The furthest any vertex lies along n, so a cut at offsets within plus or
-// minus this meets the tesseract.
+// Returns the furthest distance of any vertex along n, so a cut at an offset
+// within plus or minus this value meets the tesseract.
 inline double reach(const V4& n)
 {
     return std::fabs(n.x) + std::fabs(n.y) + std::fabs(n.z) + std::fabs(n.w);
 }
 
-// The cross-section by the hyperplane n . p = offset, with n a unit vector in
-// the tesseract's own frame and basis an orthonormal basis of the hyperplane
-// for the three-dimensional coordinates.
+// Returns the cross-section by the hyperplane n . p = offset, with n a unit
+// vector in the tesseract's own frame and basis an orthonormal basis of the
+// hyperplane for the three-dimensional coordinates.
 //
 // The cross-section of a convex polytope by a hyperplane is convex, and each
 // of its faces is the cut through one cell: a cell is a cube, and its cut is
-// the polygon where the hyperplane crosses that cube's edges. So the faces are
-// found cell by cell, from the points where the hyperplane crosses the edges,
-// and that set of faces is the convex hull of those points. A vertex lying on
-// the hyperplane is one point shared by every edge through it, which is what
-// keeps a cut through corners, such as the octahedron at the middle of a
-// corner-first sweep, from counting each corner several times.
+// the polygon where the hyperplane crosses that cube's edges. The faces are
+// therefore found cell by cell, from the points where the hyperplane crosses
+// the edges, and together they bound the convex hull of those points. A
+// vertex on the hyperplane is one point shared by every edge through it, so a
+// cut through corners, such as the octahedron at the middle of a corner-first
+// sweep, counts each corner once.
 inline Slice slice(const V4& n, const double offset, const std::array<V4, 3>& basis)
 {
     Slice result;
@@ -396,9 +403,10 @@ inline Slice slice(const V4& n, const double offset, const std::array<V4, 3>& ba
     for (int cell = 0; cell < cellCount; ++cell) {
         const int axis = cellAxis(cell);
         const double sign = cellSign(cell);
-        // The cell's outward normal, as it lies in the hyperplane. A cell
-        // parallel to the hyperplane has none there: the cut either misses it
-        // or is the whole cell, which the other cells' faces then enclose.
+        // The cell's outward normal, projected into the hyperplane. For a cell
+        // parallel to the hyperplane the projection is zero: the cut either
+        // misses the cell or is the whole cell, and the other cells' faces
+        // then enclose it.
         V4 outward{};
         outward[axis] = sign;
         const V4 inPlane = outward - n * dot(outward, n);
@@ -425,7 +433,8 @@ inline Slice slice(const V4& n, const double offset, const std::array<V4, 3>& ba
             centre = centre + result.points[id];
         }
         centre = centre * (1.0 / static_cast<double>(ids.size()));
-        // Round the centre, counter-clockwise about the outward normal.
+        // Sort the points round the centre, counter-clockwise about the
+        // outward normal.
         const V3 u = normalize(result.points[ids[0]] - centre);
         const V3 v = cross(normal3, u);
         std::sort(ids.begin(), ids.end(), [&](const int a, const int b) {
@@ -433,7 +442,8 @@ inline Slice slice(const V4& n, const double offset, const std::array<V4, 3>& ba
             const V3 pb = result.points[b] - centre;
             return std::atan2(dot(pa, v), dot(pa, u)) < std::atan2(dot(pb, v), dot(pb, u));
         });
-        // A cell met only along an edge leaves a polygon with no area.
+        // When the hyperplane meets a cell only along an edge, the cell's
+        // polygon has zero area.
         double area = 0.0;
         for (std::size_t k = 1; k + 1 < ids.size(); ++k) {
             area += length(cross(result.points[ids[k]] - result.points[ids[0]],
@@ -442,9 +452,10 @@ inline Slice slice(const V4& n, const double offset, const std::array<V4, 3>& ba
         if (area < 1e-9) {
             continue;
         }
-        // A hyperplane that contains a whole square of the tesseract gets
-        // that square from both cells it joins, facing the same way. It is
-        // one face of the solid, kept once, for the first of the two cells.
+        // A hyperplane that contains a whole square of the tesseract gets that
+        // square from both cells joined by it, facing the same way. The square
+        // is one face of the solid and is kept once, for the first of the two
+        // cells.
         std::vector<int> key = ids;
         std::sort(key.begin(), key.end());
         bool seen = false;
@@ -466,8 +477,8 @@ inline Slice slice(const V4& n, const double offset, const std::array<V4, 3>& ba
     return result;
 }
 
-// The points a slice's faces use, which is fewer than it found when the plane
-// grazed a corner of a cell it does not otherwise cut.
+// Returns the number of points used by a slice's faces. It is smaller than the
+// number of points found when the hyperplane only grazed a corner of a cell.
 inline int usedPoints(const Slice& s)
 {
     std::vector<bool> used(s.points.size(), false);
@@ -479,8 +490,8 @@ inline int usedPoints(const Slice& s)
     return static_cast<int>(std::count(used.begin(), used.end(), true));
 }
 
-// What the solid is, by its faces and, where the faces alone do not settle it,
-// by its edge lengths.
+// Returns the name of the solid, found from its faces and, where the faces
+// alone do not settle it, from its edge lengths.
 inline std::string nameOf(const Slice& s)
 {
     if (!s.solid()) {
