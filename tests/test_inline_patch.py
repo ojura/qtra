@@ -57,11 +57,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient, ProtocolError  # noqa: E402
-from compile_snippet import derive_unit_command, load_database, preset_tree  # noqa: E402
+from compile_snippet import configure_tree, derive_unit_command, load_database, preset_tree  # noqa: E402
 from private_display import OwnDisplay, can_draw, child_environment, host_for_tests  # noqa: E402
 import inline_patch  # noqa: E402
 from inline_patch import Change, PatchRefused  # noqa: E402
 from inline_set import compute_set, host_evidence  # noqa: E402
+from test_delivery_checkout import delivery_checkout  # noqa: E402
 
 BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 FIXTURE_HOST = BUILD / "inline_fixture_host"
@@ -432,131 +433,89 @@ class FixturePatch(unittest.TestCase):
 
 
 class RetiredDelivery(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="qtra-delivery-fixture-")))
+        self.tree = self.enterContext(delivery_checkout(ROOT, self.directory / "tree"))
+        self.fixture = self.tree / "tests" / "inline_fixture.cpp"
+        self.original = self.fixture.read_text()
+        self.build = preset_tree(self.tree)
+        self.build.mkdir(parents=True)
+        configure_tree(self.build, self.tree)
+
+    def deliver(self, host, workdir, *functions, dry_run=False):
+        cmd = [sys.executable, str(self.tree / "tools" / "agentctl.py"), "--socket", str(host.socket),
+               "--wait", "60", "patch", "--deliver", str(self.fixture.relative_to(self.tree)),
+               "--dry-run" if dry_run else "--build-only", "--build-dir", str(self.build), "--workdir", str(workdir)]
+        for name in functions:
+            cmd.extend(["--function", name])
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+
     def test_default_delivery_checks_the_retired_file_image_before_binding(self) -> None:
-        import shutil
         from unittest import mock
-        from compile_snippet import configure_tree
-        from module_interface import trees
 
-        source = dict(trees(BUILD))["source"]
-        with tempfile.TemporaryDirectory(prefix="qtra-retired-delivery-") as scratch:
-            folder = Path(scratch)
-            later = folder / "tree"
-            subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--quiet", "--detach", str(later), "HEAD"],
-                           check=True)
-            try:
-                # Copy the tools and the module sources compiled by the
-                # delivery from the checkout into the worktree, so the delivery
-                # runs the code under test even when the checkout has
-                # uncommitted edits, in deliver_units.py or in a tool it
-                # imports. The delivery reads the base version of the unit, the
-                # source of the host's build, from the blob listed in the
-                # host's interface record, so the worktree needs only the
-                # tree's version of the unit.
-                tools = subprocess.run(["git", "-C", str(ROOT), "ls-files", "tools"], capture_output=True,
-                                       text=True, check=True).stdout.split()
-                for relative in (*tools, "src/agent/inline_patch_module.cpp",
-                                 "src/agent/elf_object.cpp", "src/agent/elf_object.h"):
-                    shutil.copyfile(ROOT / relative, later / relative)
-                relative = "tests/inline_fixture.cpp"
-                original = (source / relative).read_text()
-                first = original.index("#include <cstdlib>")
-                last = original.index("namespace inline_fixture {")
-                (later / relative).write_text(original[:first] +
-                    'extern "C" __attribute__((noipa)) int qtraRetiredRead() { return 17; }\n' + original[last:])
-                build = preset_tree(later)
-                build.mkdir(parents=True)
-                configure_tree(build, later)
-                for condition in ("original", "changed", "unverified"):
-                    with self.subTest(condition=condition):
-                        case = folder / condition
-                        case.mkdir()
-                        with mock.patch.dict(os.environ):
-                            os.environ.pop("QTRA_TEST_CHANGE_RETIRED_BYTE", None)
-                            if condition == "changed":
-                                os.environ["QTRA_TEST_CHANGE_RETIRED_BYTE"] = "1"
-                            host = Host(FIXTURE_HOST, "inline-fixture-host", case)
-                        try:
-                            self.check_delivery(later, build, case, host, relative, condition)
-                        finally:
-                            host.close()
-            finally:
-                subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(later)], check=True)
-
-    def test_planner_delivers_an_entry_and_a_word_only_function(self):
-        from compile_snippet import configure_tree
-        from module_interface import trees
-
-        source = dict(trees(BUILD))["source"]
-        with tempfile.TemporaryDirectory(prefix="qtra-planned-word-") as scratch:
-            case = Path(scratch)
-            later = case / "tree"
-            subprocess.run(["git", "-C", str(ROOT), "worktree", "add", "--quiet", "--detach", str(later), "HEAD"],
-                           check=True)
-            try:
-                relative = "tests/inline_fixture.cpp"
-                original = (source / relative).read_text()
-                (later / relative).write_text(original.replace("result = x + 17", "result = x + 71")
-                                                    .replace("return scaled(x) + calls * 1000;", "return 91;"))
-                build = preset_tree(later)
-                build.mkdir(parents=True)
-                configure_tree(build, later)
-                host = Host(FIXTURE_HOST, "inline-fixture-host", case)
+        first = self.original.index("#include <cstdlib>")
+        last = self.original.index("namespace inline_fixture {")
+        self.fixture.write_text(self.original[:first] +
+            'extern "C" __attribute__((noipa)) int qtraRetiredRead() { return 17; }\n' + self.original[last:])
+        for condition in ("original", "changed", "unverified"):
+            with self.subTest(condition=condition):
+                case = self.directory / condition
+                case.mkdir()
+                with mock.patch.dict(os.environ):
+                    os.environ.pop("QTRA_TEST_CHANGE_RETIRED_BYTE", None)
+                    if condition == "changed":
+                        os.environ["QTRA_TEST_CHANGE_RETIRED_BYTE"] = "1"
+                    host = Host(FIXTURE_HOST, "inline-fixture-host", case)
                 try:
-                    target = "qtraWordOnly"
-                    cmd = [sys.executable, str(later / "tools" / "agentctl.py"), "--socket", str(host.socket),
-                           "--wait", "60", "patch", "--deliver", relative, "--function", target, "--function", ALPHA,
-                           "--build-only", "--build-dir", str(build), "--workdir", str(case / "delivery")]
-                    done = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
-                    self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-                    plan = json.loads(done.stdout)
-                    roles = {m["name"]: m["role"] for m in plan["members"]}
-                    self.assertEqual(roles[target], "word", plan)
-                    self.assertEqual(roles[ALPHA], "entry", plan)
-                    operand, = plan["words"]
-                    self.assertEqual(operand["member"], target)
-                    self.assertEqual(operand["functionSymbol"], target)
-                    self.assertNotEqual(operand["functionOffset"], operand["offset"])
-                    client = host.client
-                    loaded = client.request("snippet.load", {"path": plan["module"],
-                                                             "acceptHeaders": plan["acceptHeaders"]})
-                    module = str(loaded["moduleId"])
-                    original_status = inline_patch.status(client, module)
-                    self.assertEqual(original_status["words"][0]["word"], f"&{target}@{operand['offset']}")
-                    self.assertEqual(client.request("fixture.call", {"x": 2})["wordOnly"], 19)
-                    bound = inline_patch.run_module(client, module, {"action": "bind"})
-                    self.assertTrue(bound["bound"], bound)
-                    self.assertTrue(bound["words"][0]["holdsTheReplacement"], bound)
-                    called = client.request("fixture.call", {"x": 2})
-                    self.assertEqual((called["alpha"], called["wordOnly"]), (91, 73))
-                    restored = inline_patch.unbind(client, module)
-                    self.assertFalse(restored["bound"], restored)
-                    self.assertEqual(restored["words"], original_status["words"])
-                    self.assertEqual(client.request("fixture.call", {"x": 2})["wordOnly"], 19)
-
-                    (later / relative).write_text(original.replace("return doubled(x) + 1;",
-                                                                    "return doubled(x) + 9;"))
-                    # viaPointer is reached only through its address, like
-                    # qtraWordOnly, but it is a local function. With its
-                    # default options, compute_set refuses a local function
-                    # whose address is taken, and the delivery computes its
-                    # set in step 3, before it plans address words in step 4.
-                    local = [sys.executable, str(later / "tools" / "agentctl.py"), "--socket", str(host.socket),
-                             "--wait", "60", "patch", "--deliver", relative, "--function", VIA_POINTER,
-                             "--dry-run", "--build-dir", str(build), "--workdir", str(case / "local")]
-                    refused = subprocess.run(local, capture_output=True, text=True, timeout=150)
-                    self.assertNotEqual(refused.returncode, 0, refused.stdout)
-                    self.assertIn("its address is taken", refused.stdout + refused.stderr)
+                    self.check_delivery(case, host, condition)
                 finally:
                     host.close()
-            finally:
-                subprocess.run(["git", "-C", str(ROOT), "worktree", "remove", "--force", str(later)], check=True)
 
-    def check_delivery(self, later, build, case, host, unit, condition):
-        cmd = [sys.executable, str(later / "tools" / "agentctl.py"), "--socket", str(host.socket), "--wait", "60",
-               "patch", "--deliver", unit, "--function", "qtraRetiredRead", "--build-only", "--build-dir", str(build),
-               "--workdir", str(case / "delivery")]
-        done = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+    def test_planner_delivers_an_entry_and_a_word_only_function(self):
+        self.fixture.write_text(self.original.replace("result = x + 17", "result = x + 71")
+                                .replace("return scaled(x) + calls * 1000;", "return 91;"))
+        host = Host(FIXTURE_HOST, "inline-fixture-host", self.directory)
+        self.addCleanup(host.close)
+        target = "qtraWordOnly"
+        done = self.deliver(host, self.directory / "delivery", target, ALPHA)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        plan = json.loads(done.stdout)
+        roles = {m["name"]: m["role"] for m in plan["members"]}
+        self.assertEqual(roles[target], "word", plan)
+        self.assertEqual(roles[ALPHA], "entry", plan)
+        operand, = plan["words"]
+        self.assertEqual(operand["member"], target)
+        self.assertEqual(operand["functionSymbol"], target)
+        self.assertNotEqual(operand["functionOffset"], operand["offset"])
+        client = host.client
+        loaded = client.request("snippet.load", {"path": plan["module"],
+                                                 "acceptHeaders": plan["acceptHeaders"]})
+        module = str(loaded["moduleId"])
+        original_status = inline_patch.status(client, module)
+        self.assertEqual(original_status["words"][0]["word"], f"&{target}@{operand['offset']}")
+        self.assertEqual(client.request("fixture.call", {"x": 2})["wordOnly"], 19)
+        bound = inline_patch.run_module(client, module, {"action": "bind"})
+        self.assertTrue(bound["bound"], bound)
+        self.assertTrue(bound["words"][0]["holdsTheReplacement"], bound)
+        called = client.request("fixture.call", {"x": 2})
+        self.assertEqual((called["alpha"], called["wordOnly"]), (91, 73))
+        restored = inline_patch.unbind(client, module)
+        self.assertFalse(restored["bound"], restored)
+        self.assertEqual(restored["words"], original_status["words"])
+        self.assertEqual(client.request("fixture.call", {"x": 2})["wordOnly"], 19)
+
+        self.fixture.write_text(self.original.replace("return doubled(x) + 1;", "return doubled(x) + 9;"))
+        # viaPointer is reached only through its address, like
+        # qtraWordOnly, but it is a local function. With its
+        # default options, compute_set refuses a local function
+        # whose address is taken, and the delivery computes its
+        # set in step 3, before it plans address words in step 4.
+        refused = self.deliver(host, self.directory / "local", VIA_POINTER, dry_run=True)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout)
+        self.assertIn("its address is taken", refused.stdout + refused.stderr)
+
+    def check_delivery(self, case, host, condition):
+        done = self.deliver(host, case / "delivery", "qtraRetiredRead")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         plan = json.loads(done.stdout)
         self.assertEqual([(item["name"], item["fileBytes"]) for item in plan["retired"]],
