@@ -1,15 +1,16 @@
 #pragma once
 
-// An address or an offset as the protocol's answers write it: 0x and
-// lowercase hexadecimal digits, without padding, which is the form
-// parseFunctionRequest (elf_object.h) reads back, so an address or offset an
-// answer gives can be sent in a request as it was received. A module's handle
-// in module.list, an object's address in object.list, and a function's entry
-// and its offset in the patch service's answers take this form.
+// The text form of an address or an offset in the protocol's answers: 0x
+// followed by lowercase hexadecimal digits, without padding.
+// parseFunctionRequest (elf_object.h) reads the same form, so a client can
+// send an address or an offset from an answer back in a request unchanged.
+// module.list writes a module's handle in this form, object.list an object's
+// address, and the patch service's answers a function's entry and its offset.
 //
-// Qt Core only and inline. The plain C++ messages of elf_object.cpp and
-// patch_site.cpp write addresses in their own text and are not answers a
-// request reads back.
+// The functions are inline and use only Qt Core. elf_object.cpp and
+// patch_site.cpp are plain C++ and format the addresses in their messages
+// themselves; a client is not expected to send those messages back in a
+// request.
 
 #include <QString>
 #include <QtGlobal>

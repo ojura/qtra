@@ -1,10 +1,11 @@
 #pragma once
 
-// The GNU build-id note in a run of ELF note records, as a loaded image's
-// PT_NOTE segment or a file's SHT_NOTE section holds them. The one parser of
-// that note: build_id.cpp reads the running executable's with it, and
-// elf_object.cpp a loaded object's and its file's. It reads a byte range and
-// needs nothing else.
+// Finds the GNU build-id note in a run of ELF note records, as they are held
+// in a loaded image's PT_NOTE segment or in a file's SHT_NOTE section. This is
+// the only parser of that note: build_id.cpp reads the running executable's
+// build id with it, and elf_object.cpp reads the build id of a loaded object
+// and the one in that object's file. It reads only the byte range it is
+// given.
 
 #include <cstddef>
 #include <cstring>
@@ -13,8 +14,8 @@
 
 namespace runtime_agent {
 
-// True with the note's descriptor, the id's bytes, when [cursor, end) holds a
-// GNU build-id note.
+// Returns true when [cursor, end) contains a GNU build-id note, and then sets
+// id and size to the note's descriptor: the bytes of the build id.
 inline bool findGnuBuildId(const char* cursor, const char* const end, const unsigned char*& id,
                            std::size_t& size)
 {

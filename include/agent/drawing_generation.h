@@ -4,16 +4,21 @@
 #include "agent/painting.h"
 #include <QThread>
 
-// Put QTRA_DRAWING_UNIT in the translation unit containing the incoming draw
-// routine. The build records the identity of the other objects in the module.
-// Keep the routine stateless: it receives the frame from the resident runtime.
+// Put QTRA_DRAWING_UNIT in the translation unit that contains the incoming
+// draw routine. The build computes the module's runtime identity from the
+// module's other object files and leaves this unit out, so a generation that
+// changes only the draw routine has the same identity as the runtime it takes
+// over. Keep the routine stateless: it receives the frame from the resident
+// runtime.
 #define QTRA_DRAWING_UNIT \
     [[gnu::used, gnu::section(".qtra_drawing")]] static const char qtraDrawingUnit = 1
 
 namespace qtra::drawing {
 using Draw = void (*)(void* frame);
 
-// Local to each module generation. write_record fills these bytes after link.
+// Each module generation has its own copy. write_record
+// (tools/module_interface.py) writes the runtime identity into these bytes
+// after the module is linked.
 [[gnu::used, gnu::section(".qtra_retained")]] inline char identity[65] = {};
 
 struct Runtime {
@@ -24,9 +29,11 @@ struct Runtime {
     void (*selected)(const RuntimeAgentHost* host) noexcept;
 };
 
-// Each module supplies exactly one local Runtime and one drawing routine.
-// Cached Qt callbacks continue to call Local.draw, including callbacks the
-// original generation connected before a successor adopted the runtime.
+// Each module supplies exactly one local Runtime and one drawing routine. Qt
+// callbacks keep calling the routine through the Runtime's draw pointer,
+// including callbacks connected by the original generation before a successor
+// adopted the runtime, and select sets that pointer to the successor's
+// routine.
 template<Runtime& Local, Draw Paint>
 struct Generation {
     static inline Runtime* runtime = &Local;
@@ -69,8 +76,9 @@ struct Generation {
             return;
         }
         runtime->release(host);
-        // Ownership is checked against the installed mark as well. A failed
-        // release can leave resources in place and can be retried by exact ID.
+        // Ownership is also checked against the installed mark
+        // (module_handover.h). A failed release can leave resources in place,
+        // and the release can then be retried with the module's exact ID.
     }
 };
 } // namespace qtra::drawing

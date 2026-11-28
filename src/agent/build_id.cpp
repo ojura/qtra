@@ -29,10 +29,11 @@ QString toHex(const unsigned char* bytes, const std::size_t size)
 int visitObject(dl_phdr_info* info, std::size_t, void* data)
 {
     auto* search = static_cast<NoteSearch*>(data);
-    // dl_iterate_phdr reports the main program first, and that is the build this
-    // process is. Everything after it is a shared library it loaded, which
-    // includes the snippet modules being checked. Returning non-zero stops the
-    // walk, and every path here does, so only the main program is ever seen.
+    // dl_iterate_phdr reports the main program first, and the main program's
+    // build id is the build id of this process. The objects after it are the
+    // shared libraries and modules that the process loaded. Every path through
+    // this callback returns non-zero, and a non-zero return stops the walk, so
+    // only the main program is visited.
 
     for (int index = 0; index < info->dlpi_phnum; ++index) {
         const ElfW(Phdr)& header = info->dlpi_phdr[index];
@@ -54,7 +55,8 @@ int visitObject(dl_phdr_info* info, std::size_t, void* data)
 
 QString runtime_agent::hostBuildId()
 {
-    // Read once. The value cannot change while the process runs.
+    // Read once, because the running executable's build id does not change
+    // while the process runs.
     static const QString cached = [] {
         NoteSearch search;
         ::dl_iterate_phdr(&visitObject, &search);

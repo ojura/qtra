@@ -1,15 +1,15 @@
 #pragma once
 
-// A function as a request's JSON names it, read by the one rule of
-// parseFunctionRequest (elf_object.h): symbol and object are text, and offset
-// is text or a whole number. Every reader of a request's {symbol, object,
-// offset} reads it here: PatchService (patch.check, patch.release,
-// symbol.resolve and find_symbol in the host) and modules such as the test
-// tracer.
+// Turns the JSON fields {symbol, object, offset} that identify a function in
+// a request into a FunctionRequest with parseFunctionRequest (elf_object.h),
+// so that every reader of those fields follows one rule: symbol and object
+// are text, and offset is text or a whole number. PatchService reads the
+// fields here (for patch.check, patch.release, symbol.resolve and the host's
+// find_symbol), and so do modules such as the test tracer.
 //
-// Qt Core only and inline, so a module includes it.
-// elf_object.h and elf_object.cpp stay plain C++ and libc, for the selftests
-// that build them without Qt.
+// The functions are inline and use only Qt Core, so a module can include this
+// header. elf_object.h and elf_object.cpp stay plain C++ with libc, because
+// the selftests build them without Qt.
 
 #include "agent/elf_object.h"
 
@@ -23,8 +23,9 @@
 
 namespace runtime_agent {
 
-// The request a request's three JSON values make. False with error set when
-// a value has another JSON type, an offset number is not whole, or
+// Builds the FunctionRequest from a request's symbol, object and offset
+// values. Returns false with error set when a value has a JSON type other
+// than the ones above, an offset given as a number is not a whole number, or
 // parseFunctionRequest refuses the text.
 [[nodiscard]] inline bool functionRequestFrom(const QJsonValue& symbol, const QJsonValue& object,
                                               const QJsonValue& offset, FunctionRequest& request,
@@ -59,8 +60,8 @@ namespace runtime_agent {
                                 request, error);
 }
 
-// A value that names a function on its own: the symbol as text, or an object
-// {symbol, object, offset}.
+// Builds the FunctionRequest from one value that identifies a function by
+// itself: the symbol as text, or an object {symbol, object, offset}.
 [[nodiscard]] inline bool functionRequestFrom(const QJsonValue& named, FunctionRequest& request,
                                               std::string& error)
 {

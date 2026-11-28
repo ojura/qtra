@@ -18,8 +18,9 @@
 
 namespace qtra {
 
-// One Qt window's producer of presentation receipts. Use the display Qt
-// already reads, with an event queue for callbacks owned by this reporter.
+// Produces presentation receipts for one Qt window. It uses Qt's Wayland
+// display connection and dispatches the callbacks of its feedback objects on
+// a separate event queue.
 class WaylandPresentation final {
 public:
     using Receipt = std::function<void(std::uint64_t, bool)>;
