@@ -179,7 +179,7 @@ Outcome: the controller is live. The stage and the dance route these actions thr
 
 ## Actual reply latency
 
-Request 222 remains open. The original measured baseline was 108.829 seconds. Subsequent guest creation to first acknowledgement times are preserved together:
+Request 222 stays open. The original baseline measurement was 108.829 seconds. The later times from a guest message's creation to its first acknowledgement are kept together in this table:
 
 | Guest message | First acknowledgement | Seconds |
 | --- | --- | ---: |
@@ -212,47 +212,45 @@ Request 222 remains open. The original measured baseline was 108.829 seconds. Su
 | 338 | 339 | 81.687 |
 | 341 | 342 | 79.962 |
 
-The 272 measurement uses the active repost; the withdrawn 271 is not substituted for it. For instrumented deliveries, tool receipt to reply was 11.121 seconds for 276, 5.065 for 278, 265.872 for 285 and 5.635 for 287. The 285 interval included observed command/chat delivery delays and an MCP timeout; the stable reply request ID eventually produced message 286 once. The listener was also delayed by ancillary engineering bookkeeping, which root has now taken over. The later 290/291 samples include the listener's context-restoration delay; 291 took 19.502 seconds from actual tool receipt to reply. Requests 296/297 received one acknowledgement in 298, 16.337 seconds after the listener's actual tool receipt. For 301 and 302, actual receipt-to-reply times were 4.710 and 30.453 seconds respectively. Requests 307 and 309 took 11.893 and 25.289 seconds from actual receipt to their first replies. For 313, 316 and 317, actual receipt-to-reply was 32.747, 7.127 and 7.668 seconds; for 322, 324 and 328 it was 23.675, 25.614 and 4.877 seconds. The canonical 328 creation/reply timestamps give 59.621 seconds, correcting an initial reported 61.621. The later 335/336 samples include the vanished watcher session and its recovery. For 338, first listener receipt was 1794934304884 and reply followed 42.462 seconds later; for 341, receipt was 1794934481631 and reply followed 12.726 seconds later. The full 28-sample record remains the evidence while subsequent real input is observed.
+The measurement for 272 uses the active repost and does not use the withdrawn 271 in its place. For the deliveries that were instrumented, the time from the tool's receipt to the reply was 11.121 seconds for 276, 5.065 for 278, 265.872 for 285 and 5.635 for 287. The interval for 285 included observed delays in delivering commands and chat messages and an MCP timeout; with the reply's stable request ID, message 286 was eventually produced exactly once. The listener was also delayed by engineering bookkeeping on the side, and root took that work over. The later samples for 290 and 291 include the delay while the listener restored its context; 291 took 19.502 seconds from the tool's receipt to the reply. Requests 296 and 297 received a single acknowledgement, 298, 16.337 seconds after the listener's tool received them. For 301 and 302, the times from receipt to reply were 4.710 and 30.453 seconds. Requests 307 and 309 took 11.893 and 25.289 seconds from receipt to their first replies. For 313, 316 and 317, the times from receipt to reply were 32.747, 7.127 and 7.668 seconds; for 322, 324 and 328 they were 23.675, 25.614 and 4.877 seconds. The creation and reply timestamps of 328 in the `chat` table give 59.621 seconds and correct the 61.621 seconds reported first. The later samples for 335 and 336 include the time when the watcher's session had disappeared and the time spent recovering it. For 338, the listener first received it at 1794934304884 and replied 42.462 seconds later; for 341, it received it at 1794934481631 and replied 12.726 seconds later. The full record of 28 samples remains the evidence while later real input is observed.
 
-The Madness description following recalled chat 299 was resolved with two selectable exact recordings. The first description took 187.530 seconds from creation to resolution and 107.568 seconds from actual listener receipt. The guest had meanwhile resubmitted the description; that current request was resolved in 75.284 seconds from creation and 15.443 seconds from receipt. These are descriptive-search resolution times, separate from acknowledgement timing. The listener retained the same watcher and began draining all already-retained event pages before acting; it continues to measure actual response delay.
+The description of a Madness song that followed the recalled chat 299 was resolved to two exact recordings to choose from. The first description took 187.530 seconds from creation to resolution and 107.568 seconds from the listener's receipt. Meanwhile the guest had submitted the description again; that newer request was resolved 75.284 seconds after its creation and 15.443 seconds after its receipt. These are times for resolving a descriptive search, separate from the acknowledgement times. The listener kept the same watcher and started by draining all event pages retained so far before acting; it goes on measuring the real response delay.
 
-The explicit Mance selection took 2988.539 seconds from saved request to the confirmed native Add action. Request 328 took 2954.372 seconds to its Let 3 Add action and 3007.699 seconds to the pair confirmation. Controller diagnosis and the tunnel outage delayed fulfillment; the actual standalone UI fallback should be assessed earlier when that native queue remains inspectable. These fulfillment intervals remain separate from first acknowledgements.
+From the saved request to the confirmed native Add, the explicit selection of Mance took 2988.539 seconds. Request 328 took 2954.372 seconds to the Add of the Let 3 song and 3007.699 seconds until the pair was confirmed. Two things delayed the fulfillment: the diagnosis of the controller, and the tunnel outage. When the native queue can still be inspected, the fallback through the standalone player's UI should be assessed earlier. These fulfillment intervals are kept separate from the first acknowledgements.
 
-After this release, Desktop Executor command, retained-output and read calls suffered intermittent MCP timeouts, followed by an explicit tunnel_client_not_connected failure. A direct wait=0 event read and later retained-stream recovery caught up without missed guest text; the same watcher and stable reply IDs were preserved. Failed completion writes were read back before reconciliation. Native collaboration remained available throughout.
+After the shortcut release (8c692a1 and 28a3565), the Desktop Executor's command, retained-output and read calls had intermittent MCP timeouts, followed by an explicit tunnel_client_not_connected failure. A direct event read with wait=0, and later the recovery of the retained stream, caught up, and every guest message was received; the same watcher and the stable reply IDs were kept. Completion writes that had failed were read back before the reconciliation. Native collaboration stayed available the whole time.
 
-A later outage after the 12:50 checkpoint caused explicit MCP -32603 timeouts on file edits, reads, private chat, status/presence and the retained listener, followed by tunnel_client_not_connected / HTTP 404. The cloud CUA interface was removed, and the local shell/edit fallback reported no usable execution environment. Native collaboration remained available and supplied standby. Book preserved event cursor 990 and byte offset 1091385 on the same session 63126; no uncertain addition was replayed. A 13:00:10 host-side retained read was recorded as successful but its result missed the tunnel response deadline. Root then recovered private continuity and a fresh laptop file read; the timed-out decision-document patch was confirmed absent before retry. Actual queue reconciliation and lyrics deployment resumed from their held state.
+A later outage, after the 12:50 checkpoint, caused explicit MCP -32603 timeouts on file edits, reads, private chat, status and presence, and the retained listener, followed by tunnel_client_not_connected with HTTP 404. The cloud CUA interface was removed, and the fallback to the local shell and editor reported that it did not have a usable execution environment. Native collaboration stayed available and kept the standby going. Book kept event cursor 990 and byte offset 1091385 on the same session 63126 and did not send an uncertain addition again. A retained read on the host side at 13:00:10 was recorded as successful, but its result missed the tunnel's response deadline. Root then recovered its private context and made a fresh read of a file on the laptop; before the retry, root confirmed that the timed-out patch to the decision document had not been applied. The reconciliation of the real queue and the lyrics deployment continued from where they had been held.
 
-The native player later remained at Pressure Drop's end with a pause icon and a corked stream, while the controller first repeated q165 and then rejected synthetic local state. It subsequently reobserved q166. Audit event 905 recorded a guarded next through source native / operator qtra-native; event 906 reported dispatched uncertainty. No DJ agent issued that command. Later observations confirmed A gdje si ti advancing, the native title aligned, and the original stream uncorked on the same Bluetooth sink. Suada followed naturally at event 912. The proposed DJ recovery command was cancelled. The distinct clock-validity and false catalogue-loading defects were subsequently fixed in 74a6f89 and fe53793.
+Later the native player stayed at the end of Pressure Drop, showing a pause icon with its stream corked, while the controller first repeated q165 and then rejected the synthetic local state. The controller then observed q166 again. Audit event 905 recorded a guarded next from source native, operator qtra-native, and event 906 reported it as dispatched but uncertain. The DJ agents did not issue that command. Later observations confirmed that A gdje si ti was advancing, that the native title matched, and that the original stream was uncorked on the same Bluetooth sink. Suada followed on its own at event 912. The proposed DJ recovery command was cancelled. The separate defects in clock validity and the false catalogue loading were fixed later, in 74a6f89 and fe53793.
 
-Request 307's source reader and native Ctrl+L integration are completed, including the actual-current Musixmatch response recorded above. Request 309 immediately changed the scene to a brighter city and lasers. Event 919 and a read-only dance16 status confirmed the streamers act, automatic rotation, connected audio and 688728 rendered frames. App 312 reported that observed change. The listener continues to vary form as well as colour.
+Request 307's source reader and the native Ctrl+L integration are completed, including the Musixmatch response for the track that was really playing, recorded above. Request 309 changed the scene at once to a brighter city with lasers. Event 919 and a read-only status of dance generation 16 confirmed the streamers act, the automatic rotation, the connected audio and 688728 rendered frames. App message 312 reported the observed change. The listener keeps varying the form as well as the colour.
 
 ### Withdrawn and disputed input
 
-Chats 192/193 were explicitly withdrawn by 194. They remain in the inventory with that outcome. Chats 199 and 212 raise an authorship/source question about unexpected text. Narrow searches found the199 phrase only in its own user message, with no earlier DJ reply/caption or maintained-source match. The live native composer was empty; the native owner checked isolated test displays and found no live input route. The source is still unresolved. The legacy live schema inspected during the incident stored id, request_id, role, name, text, created_at and read_at; it had no guest_id, IP or input-source field. New attribution and explicit test labels are deployed; they do not identify the sender of those legacy records. Native QUuid and web crypto.randomUUID both generate UUID request IDs, so that format cannot distinguish the sender. The display name changes from Laptop to Gost at 209.
+Chat 194 explicitly withdrew chats 192 and 193. They remain in the inventory with that outcome. Chats 199 and 212 contain unexpected text and raise the question of who wrote it and where it came from. Narrow searches found the phrase from 199 only in that user message; it did not appear in an earlier DJ reply or caption, or anywhere in the maintained source. The live native composer was empty; the worker responsible for the native code checked isolated test displays and did not find a way for input to reach the live composer. Where the text came from is still unresolved. The legacy live schema inspected during the incident stored id, request_id, role, name, text, created_at and read_at; it did not have a guest_id, IP or input-source field. The new attribution and the explicit test labels are deployed, but they do not identify the sender of those legacy records. The native QUuid and the web crypto.randomUUID both generate UUID request IDs, so the format of an ID does not tell the senders apart. The display name changes from Laptop to Gost at chat 209.
 
-The source of the odd text and the meaning of each request are separate questions. The ambiguous wording in201/203/204 remains unresolved. Chat 229 resolves 217's intended meaning: F11 should work in Spotify as well as qtra; that feature is deployed. Preserve the unexplained original wording alongside that clarification. The proposed three-consecutive-items interpretation from201 has not been accepted as a rule.
+The source of the odd text and the meaning of each request are separate questions. The ambiguous wording in 201, 203 and 204 is still unresolved. Chat 229 settles what 217 meant: F11 should work in Spotify as well as in qtra, and that feature is deployed. Keep the unexplained original wording next to that clarification. The reading of 201 as asking for three consecutive items was proposed, and it has not been accepted as a rule.
 
 ### Unexpected post-party playback
 
-Chat 209 reports that Bajaga started after the end-of-party pause. The guest-listener/documentation worker issued no post-party transport, enqueue or scene commands; its calls were reads, replies and processing markers. The service briefly reconnected, then returned to a synthetic-local disconnection. That observation does not yet identify who resumed the actual player. The cause remains blocked/unknown. The intended pause has been restored and preserved; the available evidence has not identified the caller.
+Chat 209 reports that Bajaga started after the pause that ended the party. The worker that listened to guests and kept the documentation did not issue a transport, enqueue or scene command after the party; its calls were reads, replies and processing markers. The service reconnected briefly, then rejected synthetic local state and disconnected again. That observation does not show who resumed the player. The cause is unknown, and the question is blocked. The intended pause was restored and has been kept; the available evidence does not identify the caller.
 
-During the incident inspection, before the later user-declared selection test, the read-only database contained no playback, queued, request or move command event after the end-of-party instruction. The last queued request, q141/Muzika na struju, was created at 05:45:07.244 before shutdown. No pending/sending request remained. Its presence cannot itself explain resumption. The relevant observations were:
+When the incident was inspected, before the selection test declared later by the user, the database, opened read-only, did not contain a playback, queued, request or move command event after the instruction that ended the party. The last queued request, q141, Muzika na struju, was created at 05:45:07.244, before the shutdown. The database did not hold a request in the pending or sending state. That queued request alone does not explain why playback resumed. These were the relevant observations:
 
-| Local time,17 November 2026 | Evidence |
+| Local time, 17 November 2026 | Evidence |
 | --- | --- |
 |05:59:16.590|Event 452 rejected synthetic local state and disconnected.|
 |06:25:20.011|Event 487 reported a controller connection.|
-|06:27:58.387|Guest209 reported unexpected Bajaga playback.|
+|06:27:58.387|Guest chat 209 reported that Bajaga was playing unexpectedly.|
 |06:30:59.357|Event 496 again rejected synthetic local state.|
-|06:36:59.552|Event 509 observed Ako ima Boga playing at 58953/314626 ms on a context occurrence.|
-|06:38:02.840|The transport worker read the actual native juraj-legion device: playing, paused=false, loading=false,122243/314626 ms.|
-|06:38:33.072|Event 513 marked the old q141 request removed after the reconnected queue omitted it. This is bookkeeping, not a playback command.|
+|06:36:59.552|Event 509 observed Ako ima Boga playing at 58953/314626 ms on an occurrence from the context.|
+|06:38:02.840|The transport worker read the native juraj-legion device directly: playing, paused=false, loading=false, 122243/314626 ms.|
+|06:38:33.072|Event 513 marked the old q141 request as removed after the queue read on reconnection left it out. This entry is bookkeeping and does not command playback.|
 
-The live bridge was still v8; post-party bridge changes were not deployed. The caller is not yet identified. Reply 223 gave the observed player state and asked whether to restore the shutdown pause. The native pause was subsequently confirmed. The reviewed software release has since been deployed while preserving pause; the historical cause remains unknown. No transport command was issued by the listener.
+The live bridge was still v8; the bridge changes made after the party had not been deployed. The caller is still unknown. Reply 223 reported the observed player state and asked whether to restore the pause from the shutdown. The native pause was confirmed later. The reviewed software release was deployed after that and kept playback paused; the cause of the resume is still unknown. The listener did not issue a transport command.
 
-
-
-A separate later UX test was declared by chat 256. Its guest request 619f5de0-09b0-46d1-b298-d0e675b29e1b selected Djurdjevdan by Bijelo Dugme, album Ima Neka Tajna Veza, URI `spotify:track:2VKl1PY7zxKlLMzCwwtnNW`. Event 560 confirmed queue occurrence q142; event 562 then observed it playing. The later listener observation held q142 paused at 65719ms. The listener issued no transport action. This declared selection test is recorded separately from the earlier unexplained resume and does not resolve its cause.
+Later, chat 256 declared a separate UX test. Its guest request 619f5de0-09b0-46d1-b298-d0e675b29e1b selected Djurdjevdan by Bijelo Dugme, album Ima Neka Tajna Veza, URI `spotify:track:2VKl1PY7zxKlLMzCwwtnNW`. Event 560 confirmed queue occurrence q142, and event 562 then observed it playing. A later observation by the listener found q142 paused at 65719 ms. The listener did not issue a transport action. This declared selection test is recorded separately from the earlier unexplained resume and does not explain what caused that resume.
 
 ## Initial main requests
 
@@ -268,23 +266,23 @@ A separate later UX test was declared by chat 256. Its guest request 619f5de0-09
 >
 > add a simple to use interface to ask for music and songs (show search results to assist). you should keep messing with the music visualizer throught the night, keep up random shit and jokes on the screen if anyone passes by the laptop.
 
-Outcome: the Spomenar book and prior viewer/qtra work were ingested, the native guest interface and visual modules were deployed, and queue controls were built. The party's audience failures are preserved above rather than describing the whole DJ outcome as successful. [BOOK.md](BOOK.md) retains source references and reusable book assets.
+Outcome: The Spomenar book and the earlier work on the viewer and on qtra were ingested, the native guest interface and the visual modules were deployed, and the queue controls were built. The decisions above record where the party failed its audience, and this outcome does not claim that the DJ work as a whole succeeded. [BOOK.md](BOOK.md) keeps the source references and the reusable book assets.
 
 ### Main2: remain present
 
 > ie after you deploy it, remain around to dj and react to the mood
 
-Outcome: ongoing guest listening and DJ work continued. After170, standby continues for engineering directions while routine party actions stop.
+Outcome: Listening to the guests and the DJ work continued. After chat 170, routine party actions stopped, and the DJ stays on standby for engineering directions.
 
 ### Main3: actual player
 
 > no, standalone player is running
 
-Outcome: standalone Spotify is the player. Browser/controller state must follow the active device and must not be mistaken for the audible source.
+Outcome: The standalone Spotify application is the player. The state reported by the browser or the controller must follow the active device and must not be mistaken for the audible source.
 
 ### Main4: operating instructions
 
-The user-supplied AGENTS.md rules require factual blockquote audits, timely updates, complete testing/review/commits/deployment/push/cleanup, git coordination, private CoS reporting, Commentary and supported standby until the user ends it, accurate tool-loss/recovery reports, and plain prose without defensive boilerplate. The full instruction source remains the shared user-provided AGENTS.md block; it is not duplicated here.
+The rules in the AGENTS.md supplied by the user require factual audits of blockquotes; timely updates; complete testing, review, commits, deployment, push and cleanup; coordination through git; private reports to CoS; Commentary and supported standby until the user ends it; accurate reports of lost tools and their recovery; and plain prose without defensive boilerplate. The full instructions are in the AGENTS.md block shared by the user, and this file does not copy them.
 
 ## Original private requests
 
@@ -294,7 +292,7 @@ Source: `input:cee4a5ed-4884-4984-8b45-e1686b43539f`; 2026-11-17 02:48:02.946 +0
 
 > neeee, crashao se gnome session. diži ponovno qtru!
 
-Outcome: The crashed GNOME/qtra session was recovered. The native host was restored with saved scene and real audio metrics, without changing the microphone route.
+Outcome: The crashed GNOME and qtra session was recovered. The native host was restored with its saved scene and real audio metrics, and the microphone route was not changed.
 
 ### Private sequence 1481
 
@@ -302,7 +300,7 @@ Source: `input:af72e722-5849-4829-88b4-f2a5dd3d9ecc`; 2026-11-17 03:40:49.110 +0
 
 > kakvo je bilo ovo zaustavljanje glazbe da uzimaš screenshotove? ne ponoviti ni kod koji slučaj. diži ponovno qtru i skoncentriraj se
 
-Outcome: The user prohibited stopping music to take screenshots, ordered qtra restored and required attention to the actual task. Qtra was restored; future display inspection must preserve playback.
+Outcome: The user prohibited stopping the music to take screenshots, ordered qtra to be restored and asked for attention to the actual task. Qtra was restored, and any later inspection of the display must keep the music playing.
 
 ## Complete guest request inventory
 
