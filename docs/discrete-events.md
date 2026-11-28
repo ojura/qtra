@@ -1,83 +1,98 @@
 # Discrete-event controller
 
 This controller runs inside the qtra host for an application. Its engine decides
-which jobs start and which shared resources are released; the application's
-modules perform the jobs and report what happened as events. The rules it
-evaluates are data, which the agent can read and change while the host runs. The
-engine itself can be replaced in the running host by a newer one that takes over
-its whole state, and a program on the agent's socket can do through the
-controller's endpoint everything a module can.
+which jobs start and which shared resources are released, and the application's
+modules perform the jobs and report what happened as events. The engine
+evaluates rules that are stored as data, and the agent can read and change them
+while the host runs. A newer engine can replace the engine in the running host
+and adopt its whole state. Through the controller's endpoint, a program on the
+agent's socket can use the same verbs as a module, with the exceptions listed in
+[The agent's endpoint](#the-agents-endpoint).
 
 This document is written for any application. The party's stage and dance
-(`booth/`) are the first application that uses the controller;
-`booth/docs/stage.md` describes what they show, `booth/docs/controller.md` how
-they use the controller, and [Example: the
-captions](#example-the-captions) works one of the party's subsystems through two
-steps of the equations below.
+(`booth/`) are the first application that uses the controller:
+`booth/docs/stage.md` describes the party display, and
+`booth/docs/controller.md` describes how the stage and the dance use the
+controller. [Example: the captions](#example-the-captions) computes two steps
+of the equations below for one of the party's subsystems.
 
-## Where the code lives
+## Where the code is
 
-| What | Where it is today |
+| Part | File |
 | --- | --- |
 | The engine `DesMachine`, its interface `DesEngine` and `DesHooks`, the port `Des`, the rule notation (`desParse`, `desExpand`, `desRules`), the field tables (`desJobFields()` and the others) and the read model `DesMirror` | `include/agent/discrete_events.h`, namespace `qtra` |
 | The agent's endpoint, built as the module `agent_snippet_des` | `src/agent/modules/des_endpoint.cpp` |
-| The selftest, which ctest runs as `discrete-events` | `tests/discrete_events_selftest.cpp` |
+| The selftest, run by ctest as `discrete-events` | `tests/discrete_events_selftest.cpp` |
 
-The rest of this document names classes, verbs and objects, not files.
+The rest of this document refers to the controller's code by its classes, verbs
+and objects; this table gives their files.
 
 ## Modules, elements and rules
 
-The modules are the plant. A module declares what it can do (jobs), what it
-shares with other modules (resources), what it senses (inputs) and where parts
-leave (outputs), and it registers rules that say what follows what. When a rule
-fires, the engine calls the module back to start a job or to produce an output.
-When the job is over, the module reports its completion, and the engine decides
-what follows.
+The modules are the plant, the control-theory term for the system under control.
+A module declares four kinds of element: jobs, the work performed by the
+module; resources, shared with other modules; inputs, the events and conditions
+sensed by the module; and outputs, the places where parts leave the model. It
+also registers rules. Each rule lists its conditions, and the jobs to start, the
+resources to release, the outputs to produce and the inputs to feed when it
+fires. When a rule fires, the engine calls the module back to start a job or to
+produce an output. When the job is over, the module reports its completion, and
+the engine decides which rules fire next.
 
 | Element | Declared with | In the model |
 | --- | --- | --- |
-| job | key, label, group, a `start` callback, an optional `finish` callback, `givesWay`, attributes | a place whose parts are in progress and then complete |
-| resource | key, label, group, capacity, attributes | a place with idle units, which rules take and release; its module can take it out of service |
-| input | key, label, group, kind, attributes | a place where events wait, or a condition that its module sets |
-| output | key, label, group, a `produce` callback, attributes | where a part leaves the model |
-| rule | key, what it needs, what it marks, priority | a row of `F` and a column of `S` |
+| job | key, label, group, a `start` callback, an optional `finish` callback, `givesWay`, `finishOnDrain`, `completionInputs`, attributes | a place whose parts are in progress and then complete |
+| resource | key, label, group, capacity, attributes | a place with idle units; rules take units and release them, and the resource's module can take the resource out of service |
+| input | key, label, group, kind, attributes | a place where events wait, or a condition set by its module |
+| output | key, label, group, a `produce` callback, attributes | the place where a part leaves the model |
+| rule | key, `needs` (its conditions), `marks` (its consequences), priority | a row of `F` and a column of `S` |
 
-A key names one element. A registration that would give a key to a second
-element of another kind or to a different owner is refused. An owner conflict
-identifies the current owner, and `problems` in the model and status lists
-the refusal. The same owner object can register a key of the same kind again,
-so a reloaded module takes its places over: a job's parts leave and what they
-held returns to idle, because the new module did not start them; an input's
-waiting events leave; a resource keeps its counters and the units that other
-modules' parts hold; an output keeps its count.
+A key identifies one element. A registration that would give a key to a second
+element of another kind, or to a different owner, is refused. The refusal of an
+owner conflict identifies the current owner, and the `problems` of the model and
+of the status list the refusal. The same owner object can register a key of the
+same kind again, so a reloaded module can register its places again under the
+same keys. A job's parts then leave, and the resources they held return to idle,
+because the new module did not start them. An input's waiting events leave. A
+resource keeps its counters and the units held by other modules' parts, and an
+output keeps its count.
 
-The label is the element's name in the application's language, for views and for
-the answers that say what an event lacks. The group is a name the owner gives a
-set of its elements. The attributes are a JSON object in which the owner states
-what a view needs to know about an element and the model does not say, such as
-its colour; the engine keeps them and returns them with the model. An owner
-replaces them with the `attrs` verb, which changes their own revision only
-([Reading the controller every frame](#reading-the-controller-every-frame)).
+The label is the element's name in the application's language. Views show it,
+and the answer to a post lists the labels of the elements still missing for the
+event. The group is a name given by the owner to a set of its elements. The
+attributes are a JSON object, set by the owner, with facts about the element
+that are needed by a view and absent from the rest of the model, such as its
+colour. The engine keeps the attributes without interpreting them and returns
+them with the model. An owner replaces them with the `attrs` verb, and that verb
+raises only the `attrs` revision ([Reading the controller every
+frame](#reading-the-controller-every-frame)).
 
-### One description of each kind's fields
+### The field tables
 
 Each kind of element, and a part, has one table of its fields
 (`desJobFields()`, `desResourceFields()`, `desInputFields()`,
 `desOutputFields()`, `desRuleFields()`, `desPartFields()`). An entry gives the
-field's JSON key, the member it is, and where it travels: *declared* (what the
-registration said: the model and the export, taken over, read by the mirror's
-model), *computed* (what the engine derives from the rule base: the model only,
-read by the mirror's model) or *marked* (the state: the marking and the export,
-taken over, read by the mirror's marking). `model()`, `marking()`, `exported()`,
-the takeover and `DesMirror` all write and read an element through its table,
-so a field added there travels to each of them; a struct without one of the
-members, such as the mirror's part, leaves that field out. A rule's own fields
-(its key, needs, marks, priority and change stamp) are `DesRule::json()`.
+field's JSON key, the struct member that holds the field, and the answers that
+contain it:
+
+- *declared* fields hold the values given at registration. They appear in the
+  model and in the export, a takeover copies them, and the mirror reads them
+  from the model.
+- *computed* fields hold the values derived by the engine from the rule base.
+  They appear only in the model, and the mirror reads them from there.
+- *marked* fields hold the state. They appear in the marking and in the export,
+  a takeover copies them, and the mirror reads them from the marking.
+
+`model()`, `marking()`, `exported()`, the takeover and `DesMirror` all write and
+read an element through its table, so a field added to a table appears in each
+of them. A struct that lacks one of the members, such as the mirror's part,
+omits that field. `DesRule::json()` writes a rule's own fields: its key,
+label, group, needs, marks, priority, family, binding and change stamp.
 
 ## Formulation
 
 The controller follows the matrix model of Lewis, Bogdan, Gürel and Pastravanu
-(see [Sources](#sources)) and evaluates, in the or/and algebra:
+(see [Sources](#sources)) and evaluates these equations in the or/and algebra:
 
 ```text
 x̄   = F_v ⊗ v̄_c  ⊕  F_r ⊗ r̄_c  ⊕  F_u ⊗ ū  ⊕  F_D ⊗ ū_D      rule base
@@ -89,24 +104,24 @@ m(k+1) = m(k) + (Sᵀ − F)ᵀ x                                 marking
 
 `⊗` is AND, `⊕` is OR, and an overbar is logical negation. For a logical matrix
 `A` and vector `b`, `(A ⊗ b)_i = OR_j (a_ij AND b_j)`. Row `i` of the rule base
-therefore sets `x_i` when every job the rule needs is complete, every resource
-it needs is idle, every input it needs is present and, if it competes with
-another rule, the dispatcher has granted it.
+therefore sets `x_i` when every job among the rule's conditions is complete,
+every resource among them is idle, every input among them is present and, if the
+rule competes with another rule, the dispatcher has granted it.
 
-The controller adds one product of its own, `S_u ⊗ x`: the events its rules feed
-to inputs ([Events a rule feeds](#events-a-rule-feeds)).
+The controller adds one product of its own, `S_u ⊗ x`, for the events fed to
+inputs by firing rules ([Events fed by a rule](#events-fed-by-a-rule)).
 
 | Symbol | Size | Meaning in this controller |
 | --- | --- | --- |
 | `x` | rules | 1 for a rule that fires in this step |
-| `v_c` | jobs | 1 for a job with a complete part that a rule has not taken yet |
+| `v_c` | jobs | 1 for a job with a complete part not yet taken by a rule |
 | `r_c` | resources | 1 for a resource that is in service and has an idle unit |
 | `u` | inputs | 1 for an event input with an event waiting, or a condition input that holds |
-| `u_D` | rules in conflict | 1 for a rule in a conflict that the dispatcher grants in this step |
-| `v_s` | jobs | 1 for a job a firing rule starts |
-| `r_s` | resources | 1 for a resource a firing rule releases |
-| `y` | outputs | 1 for an output a firing rule produces |
-| `S_u ⊗ x` | inputs | 1 for an input a firing rule feeds an event to |
+| `u_D` | rules in conflict | 1 for a rule in a conflict, if the dispatcher grants that rule in this step |
+| `v_s` | jobs | 1 for a job started by a firing rule |
+| `r_s` | resources | 1 for a resource released by a firing rule |
+| `y` | outputs | 1 for an output produced by a firing rule |
+| `S_u ⊗ x` | inputs | 1 for an input that receives an event from a firing rule |
 | `F_v` | rules × jobs | `F_v(i,j) = 1`: rule `i` needs job `j` complete |
 | `F_r` | rules × resources | `F_r(i,j) = 1`: rule `i` needs resource `j` idle, and takes a unit of it |
 | `F_u` | rules × inputs | `F_u(i,j) = 1`: rule `i` needs input `j` |
@@ -115,152 +130,162 @@ to inputs ([Events a rule feeds](#events-a-rule-feeds)).
 | `S_r` | resources × rules | `S_r(j,i) = 1`: rule `i` releases resource `j` |
 | `S_y` | outputs × rules | `S_y(j,i) = 1`: rule `i` produces output `j` |
 | `S_u` | inputs × rules | `S_u(j,i) = 1`: rule `i` feeds an event to input `j` |
-| `m` | jobs and resources | parts in each job place, idle units of each resource |
+| `m` | jobs and resources | the number of parts in each job place and of idle units of each resource |
 
 In the marking equation `F = [F_v F_r]` and `S = [S_v; S_r]`, so `Sᵀ − F` is the
 Petri net incidence matrix with a row per rule and a column per job or resource
-place. The input places are outside `m`: an event enters its place when a module
-posts it or a rule feeds it, and leaves when a rule takes it; a condition stays
-as its module set it.
+place. The input places are outside `m`. An event enters its place when a module
+posts it or a rule feeds it, and leaves when a rule takes it; a condition keeps
+the value set by its module.
 
-A step is one firing of `x`. `x` is a logical vector, so a rule fires at most
-once per step; several rules fire in the same step when the dispatcher can grant
-each of them its own tokens. A rule outside every conflict is not given a column
-of `F_D`, and the dispatcher grants it whenever it is ready, since its places
-are read by that rule alone. After a step the controller evaluates again, and
-goes on while a rule fires or a job is asked to finish, for at most 512 rounds
-per evaluation. The modules hear of the jobs started and the outputs produced
-once the whole step is in the marking.
+A step is one firing of `x`. Because `x` is a logical vector, a rule fires at
+most once per step, and several rules fire in the same step when the dispatcher
+can grant each of them its own tokens. A rule outside every conflict is not
+given a column of `F_D`, and the dispatcher grants it whenever it is ready,
+because only that rule reads its places. After a step the controller evaluates
+again, and it continues while a rule fires or a job is asked to finish, for at
+most 512 rounds per evaluation. The engine calls the modules' `start` and
+`produce` callbacks for the jobs started and the outputs produced after the
+whole step is in the marking.
 
 ## Sources
 
 The equations and terms come from two texts by Lewis, Bogdan and their
-colleagues. The book by Bogdan, Lewis, Kovačić and Mireles was not available to
-read; the statements below rest on the paper and the patent alone.
+colleagues. The book by Bogdan, Lewis, Kovačić and Mireles was not available, so
+the statements below are based on the paper and the patent alone.
 
 - F. L. Lewis, S. Bogdan, A. Gürel, O. Pastravanu, "Analysis of Deadlocks and
   Circular Waits Using a Matrix Model for Discrete Event Systems", Proc. 36th
-  IEEE Conference on Decision and Control, San Diego, December 1997. Cited below
-  as CDC 1997, with its equation and theorem numbers.
+  IEEE Conference on Decision and Control, San Diego, December 1997. This
+  document cites it as CDC 1997, with its equation and theorem numbers.
 - F. L. Lewis, D. A. Tacconi, O. C. Pastravanu, A. Gürel, "Method and apparatus
   for testing and controlling a flexible manufacturing system", US patent
-  6,185,469 B1, filed 11 May 1998, granted 6 February 2001, read as Google
-  Patents publishes its text. Cited below as the patent.
+  6,185,469 B1, filed 11 May 1998, granted 6 February 2001, in the text
+  published by Google Patents. This document cites it as the patent.
 - S. Bogdan, F. L. Lewis, Z. Kovačić, J. Mireles, *Manufacturing Systems Control
-  Design: A Matrix-Based Approach*, Springer, 2006. Not read.
+  Design: A Matrix-Based Approach*, Springer, 2006. It was not read.
 
-What the controller takes from them:
+The controller takes these statements from them:
 
 | Statement | Source and wording |
 | --- | --- |
 | The rule base `x̄ = F_v v̄_c + F_r r̄_c + F_u ū + F_D ū_D`, with job start `v_s = S_v x`, resource release `r_s = S_r x` and output `y = S_y x` | CDC 1997, equations 13 to 16; the patent, equations 1 to 4 (the patent's text renders 2 and 3 as `V_s = S_v x_1` and `R_S = S_r x_1`) |
 | The overbar is logical negation; products are AND and sums are OR | CDC 1997: "The overbar in (13) denotes logical negation (e.g. so that jobs complete are denoted by 0). Finally, all matrix operations are defined to be in the or/and algebra." The patent: "the overbar means logical negation", "The bilinear products in equations (1)-(4) are logical AND operations and all additions either explicit or implied by component sums are logical OR operations." |
 | A 1 in `v_c` is a complete job, a 1 in `r_c` an idle resource, and `x_i = 1` means every condition of rule `i` holds | CDC 1997: "Entries of 1 in vc, rc respectively indicate jobs complete and resources idle. A computed entry of xi = 1 in x indicates that all conditions required to fire rule i have been met." |
-| `F_v(i,j) = 1` when job `j` is an immediate precursor of job `i`; `F_r(i,j) = 1` when resource `j` is required for job `i`; `S_v(i,j) = 1` when job `i` starts once `x_j` is set; `S_r(i,j) = 1` when resource `i` is released once `x_j` is set | CDC 1997, section 4, which numbers each rule after the job place it feeds. The patent indexes the rows by transition: "An entry of logic 1 in the (i,j) position of the Fv matrix indicates that job event-state j is a prerequisite for transition i of the PN." The controller indexes them by rule, as the patent does |
+| `F_v(i,j) = 1` when job `j` is an immediate precursor of job `i`; `F_r(i,j) = 1` when resource `j` is required for job `i`; `S_v(i,j) = 1` when job `i` starts once `x_j` is set; `S_r(i,j) = 1` when resource `i` is released once `x_j` is set | CDC 1997, section 4, where each rule has the number of the job place fed by the rule. The patent indexes the rows by transition: "An entry of logic 1 in the (i,j) position of the Fv matrix indicates that job event-state j is a prerequisite for transition i of the PN." The controller indexes them by rule, as the patent does |
 | `u_D` is a conflict-resolution input that selects which jobs start when several request the same shared resource | CDC 1997: "Input uD is a conflict resolution input that selects which jobs to initiate when there are simultaneous requests involving shared resources." |
-| The marking equation `m(k+1) = m(k) + Wᵀ x(k+1)`, with the incidence matrix `W = O − I`; `F = [F_v F_r]`, `S = [S_v; S_r]` and `(A, X, F, Sᵀ)` is a Petri net | CDC 1997, equations 1, 2 and 19, Theorem 5. The patent writes the same equation as `m_k+1(s) = m_k(s) + [S − Fᵀ] x_k` (equation 5). The controller writes `(Sᵀ − F)ᵀ x`, which equals both |
+| The marking equation `m(k+1) = m(k) + Wᵀ x(k+1)`, with the incidence matrix `W = O − I`; `F = [F_v F_r]`, `S = [S_v; S_r]` and `(A, X, F, Sᵀ)` is a Petri net | CDC 1997, equations 1, 2 and 19, Theorem 5. The patent writes the same equation as `m_k+1(s) = m_k(s) + [S − Fᵀ] x_k` (equation 5). The controller writes `(Sᵀ − F)ᵀ x`, and this expression equals both |
 | A conflict is a step whose trial marking would go negative; it is resolved by assigning parts to dispatched states `u_D` through a matrix `F_D` chosen by priority rules for the plant | The patent: "A conflict occurs when the trial mk+1(s) contains negative components." "The dispatching step assigns work pieces affected by the conflict to dispatched event-states uD." "Variations exist for the priority rules that fix FD in real FMS's." |
-| A job place is split into an in-state, occupied when the job starts, and an out-state, entered when the job is complete. This is the source of the controller's two states of a job's parts, in progress and complete | The patent: "the program 75 splits the j-th event-state into the two event-states called in- and out-event-states." "The in-state is occupied immediately when a job starts. A transition to the out-state is made in the program after the completion time for the job." |
+| A job place is split into an in-state, occupied when the job starts, and an out-state, entered when the job is complete. The controller's two states of a job's parts, in progress and complete, come from this split | The patent: "the program 75 splits the j-th event-state into the two event-states called in- and out-event-states." "The in-state is occupied immediately when a job starts. A transition to the out-state is made in the program after the completion time for the job." |
 | Resource `r_i` waits for `r_j` when its release is immediately preceded by the availability of `r_j`; the wait relation graph is `G_W = S_r F_r` in the or/and algebra; a circular wait is an elementary circuit of `G_W` | CDC 1997, section 2 and Theorem 7 (equation 22). Theorem 7 is stated for the class RFL1 |
 | A circular blocking is a circular wait whose resources all stay unavailable for ever; critical siphons, critical subsystems and the MAXWIP limit `m(S_C̄) < m_0(C)` on the parts in the critical subsystem `S_C̄` of each circular wait `C` avoid circular blockings | CDC 1997, Definition 4, Theorems 1 to 4, equations 9 to 12. All are stated for reentrant flow lines of class RFL1 (Definition 1) under the assumptions of no preemption, mutual exclusion and hold while waiting |
 
-Both texts write the rule base with `+` and juxtaposition and say that the
+Both texts write the rule base with `+` and juxtaposition and state that the
 algebra is or/and; the code, its views and this document write `⊗` for AND and
-`⊕` for OR. Tacconi and Lewis's 1997 simulation paper was not read; the patent,
-which names Tacconi as an inventor, describes the in-state and out-state split
-quoted above. The remaining conventions below are this controller's own.
+`⊕` for OR. Tacconi and Lewis's 1997 simulation paper was not read. The patent
+lists Tacconi as an inventor and describes the split into an in-state and an
+out-state quoted above. The remaining conventions below are this controller's
+own.
 
 ## Conventions of this controller
 
 **Job places.** A job place holds parts in the patent's two states: in progress
-(the module is performing the job) and complete (the module has reported it, and
-it waits for a rule to take it). `v_c` is 1 for a job with a complete part.
-Where the patent's program moves a part to the out-state after a fixed
-completion time, here the module reports the completion as an event, and may add
-an outcome to the part's data with it.
+(the module is performing the job) and complete (the module has reported the
+completion, and the part waits for a rule to take it). `v_c` is 1 for a job with
+a complete part. The patent's program moves a part to the out-state after a
+fixed completion time; in this controller the module reports the completion as
+an event and may add an outcome to the part's data.
 
 **Resources.** A resource has a capacity, an idle count and an in-service flag.
-`r_c` is 1 while the resource is in service and has an idle unit. A resource out
-of service reads 0 even while every unit is idle. Its module sets the flag and
-gives a reason, which the controller passes on to whoever asks what an event
-lacks.
+`r_c` is 1 while the resource is in service and has an idle unit, so a resource
+out of service reads 0 even while every unit is idle. Its module sets the flag
+and gives a reason, and the controller includes that reason in its answers
+about missing elements ([Inputs and events](#inputs-and-events)).
 
 **Inputs.** An input is an event place of one of three kinds, or a condition;
-[Inputs and events](#inputs-and-events) describes them. In Petri net terms a
-condition is a place joined to each rule that reads it by a read arc, which the
-paper's class RFL1 excludes (Definition 1, item 1, rules out a place that is
-both input and output of one transition).
+[Inputs and events](#inputs-and-events) describes them. In Petri net terms, a
+condition is a place connected by a read arc to each rule that reads it. A read
+arc acts as a self-loop, and the paper's class RFL1 excludes self-loops:
+Definition 1, item 1, rules out a place that is both an input and an output of
+one transition.
 
-**Parts.** A token is a part with a number and data. It keeps them from the
-input that created it to the output it leaves by, together with the resources
-taken on its way and not yet released, and the conditions its rules read on its
-way. When a rule takes several tokens, the part keeps the number of the first
-token it took: the rule takes from the job places it needs before the event
-inputs, each in the order the rule names them. The data of the other tokens is
-added, and where two tokens have the same key, the later one's value stays. When
-a rule starts several jobs, the first job it names gets the part with its held
-resources, and the others get copies of it with an empty list of held resources.
+**Parts.** A token is a part with a number and data. The part keeps both from
+the input that created it until it leaves by an output. It also records the
+resources taken by the rules that moved it and not yet released, and the
+conditions read by those rules. When a rule takes several tokens, the resulting
+part keeps the number of the first token taken: the rule takes from the job
+places among its conditions before the event inputs, and from each group in the
+order of the rule's conditions. The data of the other tokens is added to the
+part's data, and where two tokens have the same key, the value from the token
+taken later is kept. When a rule starts several jobs, the first job on its
+right side receives the part with its held resources, and each other job
+receives a copy of the part with an empty list of held resources.
 
-**Events a rule feeds.** A name on a rule's right side that is an event input
-feeds that input: when the rule fires, a new event enters the input with the
-data `{"cause": <the rule's key>, "part": <the number of the part it fired
-for>}`. The event starts a part of its own, which does not inherit the other
-part's data, resources or conditions. A condition cannot be fed; the model lists
-a condition named on a rule's right side in the rule's `missing`.
+**Events fed by a rule.** When an event input is on a rule's right side, the
+rule feeds that input: when the rule fires, a new event enters the input with
+the data `{"cause": <the rule's key>, "part": <the number of the part moved by
+the rule>}`. The event starts a new part, and that part does not inherit
+the other part's data, resources or conditions. The engine does not feed a
+condition from a rule's right side; the model lists such a condition in the
+rule's `missing`.
 
-**Releases belong to parts.** A rule releases a resource only if the part it
-fires for holds that resource. A release in `S_r` of a resource the part does
-not hold leaves the idle count as it is and is counted as a stray release
+**Releases belong to parts.** A rule releases a resource only if the part moved
+by its firing holds that resource. A release in `S_r` of a resource not held by
+the part leaves the idle count unchanged and is counted as a stray release
 (`strayReleases`).
 
 **Returns outside `r_s`.** A resource returns to idle without a rule's release
-in three places, and each return is logged as a `returned` event and counted in
+in three cases, and each return is logged as a `returned` event and counted in
 `returnedResources`:
 
-1. A module leaves while parts are in its jobs. The resources those parts hold
-   return, because the rules that would have released them left with the module.
-   The same happens when a newer engine takes over and a job's owner has gone in
-   the meantime.
-2. A job is registered again under its key. Its parts leave, since the module
-   that registers it did not start them, and what they held returns.
-3. A rule that does not start a job ends the part's path, and whatever the part
-   still holds returns.
+1. A module leaves while parts are in its jobs. The resources held by those
+   parts return, because the rules that would have released them were removed
+   with the module. The same happens when a newer engine takes over and a
+   job's owner has gone in the meantime.
+2. A job is registered again under its key. Its parts leave, because the module
+   that registers it did not start them, and the resources held by them return.
+3. A rule that does not start a job ends the part's path, and every resource
+   still held by the part returns.
 
-When a resource's own module leaves, the parts of other modules that held it
-drop it from what they hold; a module that registers it again starts it with
-every unit idle.
+When the module that owns a resource leaves, the parts of other modules that
+held the resource remove it from their lists of held resources. A module that
+registers the resource again starts it with every unit idle.
 
 **Conflicts.** Rules that read the same job place, resource or event input are
-in conflict, and each of them has a component of `u_D`. The dispatcher grants
-them before the step fires, so the trial marking never goes negative. [Conflicts
-and dispatching](#conflicts-and-dispatching) describes it.
+in conflict, and each of them has a component of `u_D`. The dispatcher chooses
+among them before the step fires, so the trial marking never goes negative.
+[Conflicts and dispatching](#conflicts-and-dispatching) describes the
+dispatcher.
 
 **No preemption.** The controller does not take a resource away from a job. A
-job can declare that it can end early, with a `finish` callback; it is then
-asked to finish when a condition its part read on its way stops holding, and, if
-it also declares that it gives way, when a rule lacks only a resource its part
-holds. The job ends, reports its completion, and its own rule releases the
-resource through `r_s`. [Giving way](#giving-way) has the details.
+job that can end early declares a `finish` callback. The engine asks such a job
+to finish when a condition read by the rules that moved its part stops holding,
+and, if the job also declares that it gives way, when a rule lacks only a
+resource held by its part. The job ends and reports its completion, and the rule
+that takes the completed part releases the resource through `r_s`. [Giving
+way](#giving-way) describes this in detail.
 
-**Deadlock.** Prevention by structure: a rule that would close a circular wait
-among the resources is left out of the rule base. See [Deadlock](#deadlock).
+**Deadlock.** The controller prevents deadlock through the structure of the rule
+base: it leaves out a rule that would close a circular wait among the
+resources. [Deadlock](#deadlock) describes the check.
 
-**Module lifetime.** Each element, rule, dispatching rule and listener belongs
-to the QObject that registered it, and leaves with it when the object is
-destroyed or when its module calls `removeOwner` (the `forget` verb). Events
-waiting in a departing module's inputs leave with them. The overlays' rules
-stay, and wait for the elements they name.
+**Module lifetime.** Each element, rule, dispatching rule, listener and guard
+belongs to the owner object given with its registration. It is removed when
+that object is destroyed or when its module calls `removeOwner` (the `forget`
+verb). Events waiting in a departing module's inputs are removed with the
+inputs. The overlays' rules stay, and wait for the elements they refer to.
 
 **Nested evaluations and batches.** A module may post an event or report a
-completion from inside a job's `start`. The controller evaluates it at once, in
-a nested evaluation, because by then the whole step is in the marking. Nesting
-deeper than 24 levels moves the evaluation to the next turn of the event loop
-and is counted in `depthLimited`. Several events that belong to one moment, such
-as a job's completion and the event that says how it ended, are posted inside a
+completion from inside a job's `start`. The controller then evaluates the rule
+base again at once, in a nested evaluation, and this is safe because the engine
+calls `start` only after the whole step is in the marking. Nesting deeper than
+24 levels moves the evaluation to the next turn of the event loop and is counted
+in `depthLimited`. Several events that belong to one moment, such as a job's
+completion and the event that reports how the job ended, are posted inside a
 `Des::Together` block (the `batch` verb) and evaluated together when the block
-closes. While a batch is open, every evaluation waits for it, whichever module
-posts. Everything runs on the GUI thread; a verb called from another thread is
-refused.
+closes. While a batch is open, every evaluation waits until it closes,
+whichever module posts. Everything runs on the GUI thread, and the engine
+refuses a verb called from another thread.
 
 ## Conflicts and dispatching
 
