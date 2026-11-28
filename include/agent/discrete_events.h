@@ -642,10 +642,14 @@ public:
 class DesMachine final : public QObject, public DesEngine {
 public:
     // These are enumerators and not static members. A static constant that is
-    // bound to a reference anywhere gets one process-wide symbol, the loader
-    // shares that symbol between modules even though each module is opened on
-    // its own, and a module compiled with a newer engine would then read the
-    // installed engine's number.
+    // bound to a reference anywhere is emitted as a symbol with vague linkage.
+    // With default visibility, GCC marks that symbol STB_GNU_UNIQUE, and the
+    // dynamic loader gives every module one copy for the whole process, even
+    // though each module is opened on its own, so a module compiled with a
+    // newer engine would read the installed engine's number. Modules built
+    // through agent_module() or the build oracle keep such a symbol local
+    // (hidden visibility and agent_module.map), and the enumerators keep the
+    // number right in a module built with default visibility too.
     enum : int { version = 8 };
     // A digest of this header's engine code: the text from the top of this
     // file to the end of DesMachine, except this function's line, with its

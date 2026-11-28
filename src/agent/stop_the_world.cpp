@@ -144,8 +144,8 @@ struct ThreadIdentity {
 // Reads the ids of this process's threads into the caller's array.
 //
 // It uses system calls only, because it runs while other threads are parked,
-// and a parked thread may hold the allocator's lock or the loader's lock;
-// opendir and readdir take both.
+// and a parked thread may hold the allocator's lock: opendir allocates its DIR
+// with malloc, and closedir frees it.
 bool readThreadIds(ThreadIdentity* into, std::size_t capacity, std::size_t& count,
                    int& failure) noexcept
 {

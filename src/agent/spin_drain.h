@@ -42,12 +42,17 @@
 //     records a thread that is already in a signal handler at that handler
 //     (stop_the_world.h).
 //
-// The limit is a thread that stays on a processor for the whole deadline
-// without being descheduled and without entering the kernel. That thread is
-// not shown to be outside, so the write is refused and the first two bytes are
-// put back. A thread that spins at the entry also stays on a processor, until
-// the write completes or is refused, so it uses a processor for at most the
-// deadline.
+// The limit is a thread that the drain does not clear before the deadline:
+// /proc reports it as running, so its address is not known, and its run time
+// in schedstat has not advanced by runtimeThatClears. On a processor with a
+// periodic scheduler tick, the tick advances the run time of a thread that
+// stays on the processor, so such a thread is cleared once it has run for
+// runtimeThatClears. The limit is reached by a runnable thread that waits for
+// a processor through the whole deadline, and by a thread on a processor with
+// the tick stopped (nohz_full), where its run time may not advance during the
+// deadline. The write is then refused and the first two bytes are put back. A
+// thread that spins at the entry also stays on a processor, until the write
+// completes or is refused, so it uses a processor for at most the deadline.
 
 #include "agent/entry_hotpatch.h"
 #include "agent/quiescence.h"
