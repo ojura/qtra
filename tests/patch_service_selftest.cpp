@@ -1,19 +1,22 @@
-// Binding replacements for functions other threads are calling, through the
-// core's PatchService: the path a module's patch_bind takes.
+// This test binds replacements for functions while other threads call them,
+// through the core's PatchService. A module's patch_bind goes through the same
+// service.
 //
 // The targets are written in assembly so their opening instructions are known
 // exactly: drained_target and drained_partner open with a three-byte
-// instruction, one_byte_first with push %rbx. Worker threads call
-// drained_target in a loop throughout, half of them with every signal blocked,
-// as Mesa's worker threads run, so a stop that needs signals delivered could
-// not stop them.
+// instruction, and one_byte_first opens with push %rbx. Worker threads call
+// drained_target in a loop for the whole test, and half of them block every
+// signal, as Mesa's worker threads do, so a stop that has to run a signal
+// handler in each thread does not stop them.
 //
-// local_target and the functions after it have local binding: they are in the
-// executable's .symtab and not in its dynamic symbol table, which is where
-// PatchService finds a static function. local_target.constprop.0 stands for a
-// copy the compiler made of it, local_target.cold for a fragment moved out of
-// line, local_sizeless for a function without a recorded size, and local_twin
-// has a namesake in patch_service_selftest_twin.cpp.
+// local_target, local_target.constprop.0, local_target.cold, local_sizeless
+// and local_twin have local binding: they are in the executable's .symtab and
+// not in its dynamic symbol table, and PatchService finds such a function in
+// the .symtab. local_target.constprop.0 is used in place of a copy of
+// local_target made by the compiler, and local_target.cold in place of a
+// fragment that the compiler moved out of line. local_sizeless is a function
+// without a recorded size, and local_twin has a namesake in
+// patch_service_selftest_twin.cpp.
 
 #include "agent/agent_abi.h"
 #include "agent/elf_object.h"
@@ -203,14 +206,14 @@ extern "C" long drained_partner(long x);  // 5x + 32
 extern "C" long one_byte_first(long x);   // x + 5
 extern "C" long local_target(long x);     // 2x + 21, local binding
 extern "C" long local_twin(long x);       // x + 100, local binding
-extern "C" long branch_first(long x);     // x + 9, or -1 for a negative x; a short js in its opening
+extern "C" long branch_first(long x);     // x + 9, or -1 for a negative x; a short js among its opening instructions
 extern "C" long prepared_opening_call(long);
 extern "C" long raw_opening_call(long);
-extern "C" long twin_in_second(long x);   // its namesake's x + 200, called from the other file
+extern "C" long twin_in_second(long x);   // x + 200, from local_twin's namesake in patch_service_selftest_twin.cpp
 extern "C" long trap_loop_head(long x);   // a loop whose head is its first instruction
 extern "C" long trap_indirect(long x);    // x + 3, through an indirect jump in its body
 constexpr std::size_t trapManyCount = 1100;
-extern "C" long (*const trap_many_table[trapManyCount])(long);  // each answers x
+extern "C" long (*const trap_many_table[trapManyCount])(long);  // each returns x
 
 namespace {
 
@@ -294,7 +297,8 @@ long manyReplacement1(const long x)
 
 void otherTrapHandler(int, siginfo_t*, void*) {}
 
-// The trap listing's entry for a binding, or {}.
+// Returns the listed trap entry whose selected binding has this id, or an empty
+// object.
 QJsonObject trapListing(runtime_agent::PatchService& service, const std::uint64_t id)
 {
     for (const QJsonValue& item : service.entries()) {
@@ -306,7 +310,8 @@ QJsonObject trapListing(runtime_agent::PatchService& service, const std::uint64_
     return {};
 }
 
-// QtCore's malloc slot, redirected through PatchService::bindSlot.
+// A replacement for the malloc slot of QtCore's global offset table, bound
+// through PatchService::bindSlot. It counts its calls and calls the original.
 using Allocator = void* (*)(std::size_t);
 std::atomic<Allocator> slotOriginal{nullptr};
 std::atomic<long> slotCalls{0};
@@ -316,7 +321,9 @@ void* slotMalloc(const std::size_t size)
     return slotOriginal.load(std::memory_order_acquire)(size);
 }
 
-// A second binding on the same slot, calling the original it was handed.
+// A replacement for a second binding on the same slot. It calls the original
+// from its own binding and not its previous, so it still reaches malloc after
+// the binding below it is released.
 std::atomic<Allocator> upperOriginal{nullptr};
 std::atomic<long> upperCalls{0};
 void* slotMallocUpper(const std::size_t size)
@@ -365,7 +372,8 @@ void work(Worker& worker, const bool blockSignals)
     }
 }
 
-// Waits until every worker has made a given number of calls of one kind.
+// Waits until every worker has made `more` further calls of the kind counted
+// by `counter`, and returns false when that takes longer than ten seconds.
 bool waitFor(std::vector<Worker>& workers, std::atomic<long> Worker::*counter, const long more)
 {
     std::vector<long> start;
@@ -399,7 +407,10 @@ QJsonObject entryFor(const void* function)
     return {};
 }
 
-// Both fixture entries are called only by this test, on the patching thread.
+// Only this test calls the two fixture functions, and it calls them on the
+// thread that binds them. The coverage manifest written by this function
+// records that claim about their callers with the strength "declared"
+// (callerExecutionDomain).
 void testOpeningCall(runtime_agent::PatchService& service)
 {
     const QString build = runtime_agent::hostBuildId();
@@ -497,8 +508,11 @@ void testSetVisibility(runtime_agent::PatchService& service, void* first, void* 
         return;
     }
     checkSelection(readSelectionOnWorker(), {101, 101}, QStringLiteral("before bind"));
-    // The writer waits for both calls to finish between the first and second
-    // stores. These calls cannot be on opposite sides of a single store.
+    // With selectionSteps at 1, the publication calls
+    // observeSelectionStepForTest after it stages the first function of the
+    // set and again after it commits the epoch. Each time, the hook calls both
+    // functions on a worker thread and waits for that thread to finish, so
+    // both calls see the publication at the same step.
     selectionSteps = 1;
     code = bind(&newSelection, newBindings);
     selectionSteps = 0;
@@ -525,11 +539,14 @@ void testSetVisibility(runtime_agent::PatchService& service, void* first, void* 
         const auto bindNew = bind(&newSelection, newBindings);
         delayedPhase = 0;
         const bool reached = qtra_selection_test_arrived.load() == phase;
-        // Two publications reuse the bank the stopped reader first saw.
+        // The stopped reader has read the site's version. The release and the
+        // bind below are two more publications, so the bind writes the bank of
+        // that version again.
         std::vector<std::uint64_t> ids;
         if (bindNew == RUNTIME_AGENT_PATCH_OK) ids = {newBindings[0].id, newBindings[1].id};
         if (phase == 2) {
-            // Also release the binding this reader has already chosen.
+            // In phase 2 the stopped reader has already chosen the old
+            // generation's replacement. Release the old generation too.
             ids.insert(ids.end(), {oldBindings[0].id, oldBindings[1].id});
             oldBindings.clear();
         }
@@ -652,8 +669,9 @@ int main(int argc, char** argv)
         check(entry.value(QStringLiteral("threadsAtInstall")).toInt() >= 7,
               QStringLiteral("with %1 threads in the process")
                   .arg(entry.value(QStringLiteral("threadsAtInstall")).toInt()));
-        // The write says which thread its drain waited for last and which rule
-        // cleared it, so a long hold explains itself.
+        // The entry's write record gives the thread cleared last by the drain
+        // and the rule that cleared it, so when arriving threads are held for
+        // a long time, the record identifies the thread that took up that time.
         const QJsonObject cleared = entry.value(QStringLiteral("write"))
                                         .toObject()
                                         .value(QStringLiteral("lastCleared"))
@@ -828,8 +846,10 @@ int main(int argc, char** argv)
         std::memcpy(before, target, sizeof before);
         runtime_agent::PatchBinding bound;
         QString error;
-        // Three workers block every signal, as Mesa's threads do, so without
-        // a statement of who enters the function the INT3 is not written.
+        // Three of the workers block every signal, as Mesa's threads do. So
+        // without the caller's statement that only the binding thread enters
+        // the function (RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD),
+        // the bind refuses to write the INT3.
         std::int32_t code = service.bindTrap(
             target, reinterpret_cast<void*>(&oneByteReplacement), 17,
             RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE, bound, error);
@@ -991,8 +1011,8 @@ int main(int argc, char** argv)
                   && !thrice.contains(QStringLiteral("callOutcome")),
               QStringLiteral("SIGTRAP's action is the gateways' handler, and the entry says so"));
 
-        // Another handler takes SIGTRAP over; nothing trapped is called
-        // until the gateways' handler is back.
+        // Another handler takes SIGTRAP over. The test does not call a trapped
+        // function until the gateways' handler is back.
         struct sigaction other {};
         other.sa_sigaction = &otherTrapHandler;
         other.sa_flags = SA_SIGINFO;
@@ -1037,8 +1057,8 @@ int main(int argc, char** argv)
                                 [](const runtime_agent::PatchBinding& prepared) {
                                     manyOriginal[1].store(reinterpret_cast<Function>(prepared.previous));
                                 }) == RUNTIME_AGENT_PATCH_OK;
-        // The upper replacement chains to the lower one through previous; its
-        // original is the function's own code, as an entry binding's is.
+        // The upper replacement calls the lower one through its previous. Its
+        // original is the function's own code, as it is for a jump binding.
         check(stacked && trap_many_table[2](1) == 1 + 2 * shift
                   && upper.original == lower.original && upper.previous != upper.original,
               QStringLiteral("two bindings stacked on one trap entry: %1").arg(error));
@@ -1098,7 +1118,8 @@ int main(int argc, char** argv)
                                 [](const runtime_agent::PatchBinding& prepared) {
                                     manyOriginal[0].store(reinterpret_cast<Function>(prepared.original));
                                 }) == RUNTIME_AGENT_PATCH_OK
-            // A third module's binding between the two of module 17.
+            // Module 19's binding goes between the two trap bindings of
+            // module 17.
             && service.bindTrap(trapped, reinterpret_cast<void*>(&manyReplacement1), 19, flags, middle, error,
                                 [](const runtime_agent::PatchBinding& prepared) {
                                     manyOriginal[1].store(reinterpret_cast<Function>(prepared.original));
@@ -1110,7 +1131,8 @@ int main(int argc, char** argv)
                              "module's: %1")
                   .arg(error));
 
-        // One id that is not live refuses the whole set, with nothing released.
+        // The service refuses the whole set when one of its ids is not live,
+        // and every binding of the set stays in place.
         std::vector<std::uint64_t> released;
         error.clear();
         const std::int32_t refused =
@@ -1121,8 +1143,8 @@ int main(int argc, char** argv)
                   && branch_first(5) == 14 && localCalls.load() == 2,
               QStringLiteral("a set with an id that is not live releases none of it: %1").arg(error));
 
-        // The module's own unbind of a set holding another module's binding is
-        // refused before any of it is released.
+        // Module 17's unbind of a set that contains module 19's binding is
+        // refused before any binding of the set is released.
         error.clear();
         const std::int32_t foreign = service.unbind({entry[0].id, middle.id}, 17, error);
         check(foreign == RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER && branch_first(5) == 14
@@ -1130,8 +1152,9 @@ int main(int argc, char** argv)
               QStringLiteral("an unbind naming another module's trap binding releases nothing: %1")
                   .arg(error));
 
-        // The lower trap binding first, below two live ones, then the rest of
-        // module 17's: the middle one is left selected.
+        // Release the lower trap binding first, while the two bindings above it
+        // are live, and then module 17's other bindings. Module 19's middle
+        // binding is then the selected one.
         error.clear();
         const std::int32_t first = service.release({lower.id}, false, released, error);
         check(first == RUNTIME_AGENT_PATCH_OK && trap_many_table[3](1) == 1 + shift,
@@ -1387,7 +1410,8 @@ int main(int argc, char** argv)
             }
             ++done;
         }
-        // The first four were sites already, from the cases above.
+        // The first four functions of the table were already sites, from the
+        // cases above.
         const std::size_t sitesAfter = runtime_agent::trapGatewayTotals().sites;
         check(done == trapManyCount && sitesAfter == sitesBefore + trapManyCount - 4,
               QStringLiteral("each of %1 functions was bound, trapped into its replacement and "
