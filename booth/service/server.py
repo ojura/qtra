@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Local song requests, live DJ chat and state for qtra's party stage."""
+"""The party service takes the guests' song requests on the local network,
+runs the live chat between the guests and the DJ, and publishes the state
+shown by qtra's party stage."""
 from __future__ import annotations
 
 import argparse
@@ -39,26 +41,29 @@ MOODS = {'chill': ('Lagano', .22), 'groove': ('Groove', .48),
 TRACK = re.compile(r'^spotify:track:[A-Za-z0-9]{22}$')
 AUDIO_STYLES = ('ring', 'city', 'waterfall')
 AUDIO_ACT_MS = 10 * 60 * 1000
-# The most guest messages one work update names, and the most that can have
-# active work at once.
+# A work update may refer to at most this many guest messages, and at most
+# this many guest messages may have active work at once.
 WORK_LIMIT = 50
 OBSERVATION_TTL_MS = 10000
-# The songs ahead: the ones the party gets ready for before they start. A
-# song starts only from the head of the queue, one place per skip, so the
-# first SONGS_AHEAD distinct queued recordings are the next song and those
-# three skips in a row reach. The service owns this set (Party.songs_ahead)
-# and publishes it in its state ('ahead', each song's uri, uid and artUrl):
-# the stage reads exactly these songs' covers, its cover cache holds them
-# with the song playing and the one before, and the service reads their lines
-# (Party.read_lyrics_ahead) and keeps them by recording URI, so a song's lines
-# are there when it starts (read_lyrics attaches them). A read through
-# Spotify's client takes about a second, so a song further back is read
-# before a guest's skips reach it. The store holds at most SONGS_AHEAD + 1
-# answers (with the song playing), each bounded by lyrics.MAX_TEXT
-# characters.
+# The party prepares the songs ahead before they start. Songs start from the
+# head of the queue, one place per skip, so the songs ahead are the first
+# SONGS_AHEAD distinct queued recordings: the next song and the three songs
+# after it, so that up to three further skips in a row still reach a
+# prepared song. The service is the single source of truth for this set
+# (Party.songs_ahead) and publishes it in its state ('ahead', with each
+# song's uri, uid and artUrl). The stage reads the covers of exactly these
+# songs, and its cover cache holds them together with the song playing and
+# the one before it. The service reads their lines (Party.read_lyrics_ahead)
+# and keeps them by recording URI, so a song's lines are ready when it starts
+# (read_lyrics attaches them). A read through Spotify's client takes about a
+# second, so a song further back is read before a guest's skips reach it.
+# The store holds at most SONGS_AHEAD + 1 answers (the songs ahead and the
+# song playing), each bounded by lyrics.MAX_TEXT characters.
 SONGS_AHEAD = 4
-# How long a song whose read ahead failed waits before it is read again, and
-# how long the reader rests when every song it keeps has its lines.
+# LYRICS_AHEAD_RETRY_MS is how long a song whose read ahead failed waits
+# before it is read again. LYRICS_AHEAD_IDLE_SECONDS is how long the reader
+# rests when Party.read_lyrics_ahead returns False: every song ahead has its
+# lines or a recent failed read, or Spotify is not connected.
 LYRICS_AHEAD_RETRY_MS = 60000
 LYRICS_AHEAD_IDLE_SECONDS = 1.0
 WATCHER_LEASE_MS = 90000
@@ -72,34 +77,37 @@ MESSAGE_SOURCES = ('native', 'web', 'api', 'test')
 MATCH_BASES = ('title', 'literal_lyrics', 'semantic')
 COMMAND_ACTIONS = ('next', 'pause', 'resume', 'move', 'reorder', 'playback', 'skip')
 WORK_STATES = ('active', 'waiting', 'blocked', 'completed', 'cancelled')
-# The song props have one list, ../plugins/song-themes.json, which the stage
-# modules embed when they are built.
+# The list of song props is ../plugins/song-themes.json, and the stage
+# modules embed the same file when they are built.
 SONG_THEMES = tuple(theme['id'] for theme in json.loads(
     (Path(__file__).resolve().parent.parent / 'plugins/song-themes.json').read_text(encoding='utf-8'))['themes'])
-# The scene's energy when nothing has set it, and how long a caption shows, are
-# in ../plugins/scene-defaults.json, which the stage modules embed when they
+# The scene's default energy and the rule for how long a caption shows are in
+# ../plugins/scene-defaults.json. The stage modules embed that file when they
 # are built (stage/scene_defaults.h), so the service and the stage apply the
 # same numbers.
 SCENE_DEFAULTS = json.loads(
     (Path(__file__).resolve().parent.parent / 'plugins/scene-defaults.json').read_text(encoding='utf-8'))
-# The longest a caption's sender may ask for.
+# A caption's sender may ask for at most this many seconds.
 CAPTION_LONGEST_ASKED_SECONDS = 45
 
 
 def caption_seconds(text, asked=0):
-    """How long a caption shows: long enough to read it at the file's
-    characters per second plus its lead, between its shortest and longest,
-    and at least what its sender asked for. The stage's booth::captionSeconds
-    applies the same rule; only the service caps what a sender may ask for,
-    since every caption a sender sends comes through it."""
+    """Return how long a caption shows. The caption shows long enough to be
+    read at the file's characters per second, plus the lead, within the
+    file's shortest and longest durations, and at least as long as its sender
+    asked, up to CAPTION_LONGEST_ASKED_SECONDS. The stage's
+    booth::captionSeconds applies the same rule without that cap. Only the
+    service caps the sender's request, because every caption from a sender
+    comes through the service."""
     rule = SCENE_DEFAULTS['caption']
     reading = min(max(len(text) / rule['charactersPerSecond'] + rule['leadSeconds'], rule['shortestSeconds']),
                   rule['longestSeconds'])
     return min(max(reading, float(asked or 0)), CAPTION_LONGEST_ASKED_SECONDS)
 
 
-# The stage reports what its karaoke panel shows at least every 10 s while it
-# shows a prepared timing file; an older report does not count.
+# While the stage shows a prepared timing file, it reports the content of its
+# karaoke panel at least every 10 s. A report older than this many
+# milliseconds does not count.
 KARAOKE_STAGE_REPORT_MS = 30000
 EXTERNAL_KARAOKE_MISSING = {'timing': 'its prepared timing file for this exact recording is not loaded',
                             'stage': 'the stage has not reported showing its karaoke'}
@@ -151,8 +159,11 @@ def lyrics_request(query):
 
 
 class ExternalKaraokeNotReady(Exception):
-    """A command would put an external karaoke track in the queue or start it
-    before it is ready. It is refused at once; nothing is queued or retried."""
+    """A transport command (next, a skip, a resume, or a playback command that
+    unpauses) would start an external karaoke track before the track is
+    ready. The service refuses the command at once and does not send or retry
+    it. A request for such a track is not refused: _dispatch leaves it
+    pending until the track is ready."""
     def __init__(self, action, entry):
         self.action, self.entry = action, entry
         name = entry.get('title') or entry.get('uri')
@@ -220,11 +231,15 @@ def atomic_json(filename, value):
 
 
 class Party:
-    # What a service reload does not carry: what each generation builds for
-    # itself (its locks, database connection and the Spotify, speech, karaoke
-    # and lyrics objects, which hand over their own state), what it reads again
-    # from files (the admin token and the caption bank) and its constructor's
-    # arguments. Every other attribute is carried as it is.
+    # A service reload hands every attribute of Party over to the next
+    # generation as it is, except the ones listed here. Each generation builds
+    # its lock, condition and stop event, its database connection, its handover
+    # report, and its Spotify client, speech object, karaoke object and lyrics
+    # reader for itself. The Spotify client, the speech object and the karaoke
+    # object hand their own state over through handover_state, and the lyrics
+    # reader holds only a reference to the client. Each generation reads the
+    # admin token and the caption bank again from their files, and it takes
+    # the data folder and the port from its constructor's arguments.
     HANDOVER_REBUILT = frozenset({'data', 'port', 'lock', 'changed', 'stop', 'client', 'lyrics_reader', 'audio',
                                   'db', 'admin_token', 'captions', 'karaoke', 'handover_report'})
 
@@ -287,15 +302,18 @@ class Party:
         self.search_requests = {}
         self.track_cache = {}
         self.playback = {'nowPlaying': None, 'queue': []}
-        # The lines read ahead, by recording URI, and when a read failed.
+        # lyrics_ahead keeps the lines read ahead by recording URI, and
+        # lyrics_ahead_failed keeps the time of each read that failed.
         self.lyrics_ahead = {}
         self.lyrics_ahead_failed = {}
         self._control_generation = 0
         self.spotify = {'connected': False, 'error': 'Connecting to Spotify.'}
         self.revision = 0
         self.last_seen = 0
-        # Availability is an explicit live-agent lease, never reader activity.
-        # Retain expired/offline sequence watermarks for this process lifetime.
+        # The DJ counts as available only through a live agent's presence
+        # lease, and reader activity does not count. The sequence watermarks
+        # of expired and offline sessions are kept for the life of the
+        # process.
         self.agent_presence = {}
         self.watcher_last_seen = 0
         self.watcher_deadline = 0
@@ -309,8 +327,9 @@ class Party:
         self.last_book = 0
         self.book_index = -1
         self.book_moment = None
-        # The card last put on screen, by its file name, so the next and
-        # previous card follow on from it after its moment has expired.
+        # book_last_name keeps the file name of the card put on screen last,
+        # so the next and the previous card follow on from it after its moment
+        # has expired.
         self.book_last_name = ''
         self.book_enabled = self.setting('bookEnabled', True)
         self.caption = None
@@ -322,17 +341,19 @@ class Party:
             self.scene['effect'] = 0
         self.scene_manual_until = 0
         self.karaoke = Karaoke(self.setting('karaoke'))
-        # External karaoke tracks the DJ has declared, by URI: performances
-        # sung from a timing file an agent prepares and loads, not from the
-        # source lyrics every track has. And what the stage last reported
-        # about its karaoke panel.
+        # external_karaoke holds, by URI, the external karaoke tracks declared
+        # by the DJ: performances sung from a timing file prepared and loaded
+        # by an agent, and not from the lyrics that come with the track.
+        # karaoke_stage holds the stage's last report about its karaoke panel.
         self.external_karaoke = self.setting('externalKaraoke', {})
         self.karaoke_stage = {'active': False, 'trackUri': None, 'reportedAt': 0}
         self.mood_votes = {}
         self.captions = self._load_captions()
         self.caption_index = 0
-        # A previous process may have stopped after dispatch. Reconcile these
-        # with the native queue before considering another dispatch.
+        # A previous process may have stopped after it sent a request to
+        # Spotify. Requests still marked 'sending' become 'uncertain', so they
+        # are reconciled with the native queue before another dispatch is
+        # considered.
         self.db.execute("UPDATE requests SET status='uncertain' WHERE status='sending'")
         self.db.commit()
         self.request_url = self.setting('requestUrl', self._lan_url())
@@ -350,9 +371,11 @@ class Party:
                     'audio': self.audio.handover_state() if self.audio else None}
 
     def _restore(self, state):
-        """Take over a previous generation's state. An attribute this generation
-        no longer has is dropped; one the previous generation did not have
-        keeps its new value. Both lists are reported."""
+        """Take over a previous generation's state. An attribute of the
+        previous generation that is missing in this one is dropped, and an
+        attribute that exists only in this generation keeps the value set by
+        __init__. The returned report lists both kinds ('dropped' and
+        'notCarried')."""
         carried = state.get('party') or {}
         known = set(vars(self)) - self.HANDOVER_REBUILT
         for name in known & set(carried):
@@ -433,7 +456,9 @@ class Party:
                 'createdAt': row['created_at'], 'error': row['error']}
 
     def _origin(self, body, context=None):
-        """HTTP context is supplied by Handler; all labels remain caller declarations."""
+        """Build the origin record of a message or a request. Handler supplies
+        the HTTP context (the operator label and the HTTP peer), and every
+        label is recorded as the caller declared it, without verification."""
         declared = 'source' in body
         source = body.get('source', 'unknown')
         if declared and source not in MESSAGE_SOURCES:
@@ -501,7 +526,9 @@ class Party:
                 'llm': llm, 'watcher': watcher, 'messageWork': self._work_map(stamp)}
 
     def _set_presence(self, body):
-        """Validate and update one explicit producer while the caller holds lock."""
+        """Validate a presence update from one agent session and store it; the
+        caller must hold Party.lock. Return False when the update repeats the
+        last accepted one."""
         if set(body) - {'agentSessionId', 'sequence', 'state', 'leaseSeconds'}:
             raise ValueError('Presence accepts agentSessionId, sequence, state and optional leaseSeconds only.')
         session = body.get('agentSessionId')
@@ -551,7 +578,8 @@ class Party:
             "SELECT w.* FROM message_work w JOIN chat c ON c.id=w.message_id WHERE c.role='user' AND c.withdrawn_at IS NULL")}
 
     def _active_work_ids(self, stamp):
-        """The guest messages whose work is active and whose lease has not expired."""
+        """Return the IDs of the guest messages whose work is active and whose
+        lease has not expired."""
         return {row[0] for row in self.db.execute(
             "SELECT message_id FROM message_work WHERE state='active' AND active_until>?", (stamp,))}
 
@@ -671,17 +699,21 @@ class Party:
         self.revision += 1
         atomic_json(self.data / 'state.json', self.snapshot())
 
-    # The external karaoke gate. An external karaoke track is sung from a
-    # timing file an agent prepares and loads (the karaoke sheet), not from the
-    # source lyrics every track has: one the DJ declared (karaoke command
-    # external) or the one the loaded timing file belongs to. It may enter the
-    # Spotify queue or start only when the timing file for that exact
-    # recording is loaded and the stage reports showing its karaoke. Every
-    # queue dispatch, next, skip and resume passes _require_karaoke; the state
-    # publishes the same facts as externalKaraoke, which the stage's transport
-    # conditions read.
+    # The checks for external karaoke tracks. An external karaoke track is
+    # sung from a timing file prepared and loaded by an agent (the karaoke
+    # sheet), and not from the lyrics that come with the track. A track is
+    # external when the DJ declared it (the karaoke command external) or when
+    # the loaded timing file belongs to it. Such a track may enter the Spotify
+    # queue or start only when the timing file for that exact recording is
+    # loaded and the stage reports that it shows its karaoke. _dispatch sends
+    # a pending request for such a track only when _karaoke_entry reports it
+    # ready, and next, skip, resume and a playback command that unpauses go
+    # through _require_karaoke. The state publishes the same facts as
+    # externalKaraoke (_karaoke_gate), and the stage reads them for its
+    # transport conditions.
     def _karaoke_entry(self, item):
-        """Whether the track `item` (an occurrence, or a request's URI) may start."""
+        """Report whether the track `item` (an occurrence, or a request's URI)
+        may start, and which of its preparations are missing."""
         uri, uid = (item or {}).get('uri'), (item or {}).get('uid')
         sheet = self.karaoke.sheet if self.karaoke.sheet and self.karaoke.sheet.get('source') == 'spotify' else None
         declared = self.external_karaoke.get(uri) if uri else None
@@ -730,7 +762,10 @@ class Party:
         return entry
 
     def _lyrics_recording(self, target, generation=None):
-        """Check the accepted observation while the caller holds Party.lock."""
+        """Check that the accepted observation is fresh and still shows the
+        target occurrence on the target device, and, when `generation` is
+        given, that the control generation has not changed since it was read.
+        Return a copy of the occurrence. The caller must hold Party.lock."""
         current = self.playback.get('nowPlaying')
         playback = self.playback.get('playbackState')
         device = playback.get('device') if isinstance(playback, dict) else None
@@ -756,12 +791,13 @@ class Party:
             ahead = copy.deepcopy(self.lyrics_ahead.get(target['uri']))
         result, failure = None, None
         try:
-            # Lines read ahead for this recording are attached to the
-            # occurrence playing, which _lyrics_recording has checked; the
-            # attach requires the recording's URI to be the occurrence's.
-            # Otherwise the provider is read now. Its wait and the bounded
-            # result validation do not block observations or another
-            # legitimate reader of the same occurrence.
+            # When lines were read ahead for this recording, they are attached
+            # to the occurrence playing, and _lyrics_recording has already
+            # checked that occurrence; attach_lyrics requires the recording's
+            # URI to match the occurrence's. Otherwise the provider is read
+            # now. The read runs outside Party.lock, so its wait and the
+            # bounded validation of its result do not block observations or
+            # another reader of the same occurrence.
             if ahead is not None:
                 result = attach_lyrics(ahead, target)
             else:
@@ -777,10 +813,10 @@ class Party:
             return {**result, 'requestId': request['requestId']}
 
     def songs_ahead(self):
-        """The songs ahead (SONGS_AHEAD): the first distinct queued
-        recordings, with their uid, cover and duration, while the caller holds
-        Party.lock. The state publishes them as 'ahead', and the read ahead of
-        lyrics takes them from here."""
+        """Return the songs ahead: the first SONGS_AHEAD distinct queued
+        recordings, each with its uri, uid, cover and duration. The caller
+        must hold Party.lock. The state publishes these songs as 'ahead', and
+        the read ahead of lyrics takes its songs from here."""
         wanted, seen = [], set()
         for item in self.playback.get('queue') or []:
             if len(wanted) >= SONGS_AHEAD:
@@ -792,8 +828,11 @@ class Party:
         return wanted
 
     def _lyrics_ahead_next(self):
-        """Keeps only the lines of the queued songs read ahead and of the song
-        playing, and names the next queued song whose lines to read."""
+        """Drop the stored lines and failed reads of songs that are neither
+        ahead nor playing, and the failed reads older than
+        LYRICS_AHEAD_RETRY_MS. Return the next song ahead whose lines should
+        be read, or None when Spotify is not connected or every song ahead has
+        its lines or a recent failed read."""
         with self.lock:
             wanted = self.songs_ahead()
             playing = (self.playback.get('nowPlaying') or {}).get('uri')
@@ -808,8 +847,9 @@ class Party:
                          if item['uri'] not in self.lyrics_ahead and item['uri'] not in self.lyrics_ahead_failed), None)
 
     def read_lyrics_ahead(self):
-        """Reads the lines of one queued song that has none yet; true when it
-        read or failed, false when every song it keeps has its lines."""
+        """Read the lines of one song ahead that does not have them yet.
+        Return True when a read was made, whether it succeeded or failed, and
+        False when _lyrics_ahead_next returns None."""
         item = self._lyrics_ahead_next()
         if item is None:
             return False
@@ -827,9 +867,9 @@ class Party:
         return True
 
     def lyrics_ahead_status(self):
-        """What the read ahead holds, without the lines: the bound, each kept
-        recording with its answer's kind and length, and the recordings whose
-        read failed, with when."""
+        """Describe the read ahead without the lines: the bound, each kept
+        recording with its answer's availability, timing and number of lines,
+        and each recording whose read failed, with the time of the failure."""
         with self.lock:
             return {'bound': SONGS_AHEAD, 'retryMs': LYRICS_AHEAD_RETRY_MS,
                     'kept': [{'uri': uri, 'availability': value.get('availability'), 'timing': value.get('timing'),
@@ -877,7 +917,10 @@ class Party:
         if (len(self.search_requests) >= SEARCH_RETAINED_LIMIT
                 or sum(request['active'] for request in self.search_requests.values()) >= SEARCH_ACTIVE_LIMIT):
             raise self._search_capacity_error(identifier)
-        # The active entry reserves its eventual tombstone slot. Never evict it.
+        # An active entry occupies the slot that it keeps as a tombstone after
+        # the search finishes, so it must not be evicted;
+        # _prune_search_requests removes only finished entries whose retention
+        # has expired.
         request = {'active': True, 'cancelled': False, 'event': threading.Event(), 'expiresAt': None}
         self.search_requests[identifier] = request
         return request
@@ -900,14 +943,17 @@ class Party:
             if request is None:
                 if len(self.search_requests) >= SEARCH_RETAINED_LIMIT:
                     raise self._search_capacity_error(identifier)
-                # A cancel can arrive before the delayed GET admission.
+                # A cancel can arrive before the search's GET request has been
+                # admitted. The cancelled tombstone stored here makes
+                # _begin_search return None for this ID.
                 self.search_requests[identifier] = {'active': False, 'cancelled': True,
                     'expiresAt': monotonic_ms() + SEARCH_RETENTION_MS}
             else:
                 request['cancelled'] = True
                 if request['active']:
                     request['event'].set()
-                # Repeated cancellation never extends terminal retention.
+                # Cancelling again leaves expiresAt as it is, so repeated
+                # cancels do not extend how long a finished entry is retained.
             return {'searchId': identifier, 'cancelRequested': True}
 
     def search(self, query, *, search_id=None):
@@ -924,8 +970,10 @@ class Party:
             if len(query) < bounds['shortest'] or (cached and time.monotonic() - cached[0] < 45):
                 tracks = [] if len(query) < bounds['shortest'] else cached[1]
                 return self._finish_search(search_id, request, tracks) if request is not None else {'tracks': tracks}
-        # The transport only receives an Event, never a callback into Party.
-        # Its own search gate and short poll evaluations release the client lock.
+        # The transport receives only an Event (cancel_event) and does not call
+        # back into Party. It runs one search at a time under a search lock of
+        # its own and holds its transport lock only for each short evaluation,
+        # so it releases that lock between polls.
         try:
             tracks = (self.client.search(query, cancel_event=request['event']) if request is not None
                       else self.client.search(query))
@@ -995,7 +1043,8 @@ class Party:
         if track is None:
             track = self.client.track(uri)
         with self.lock:
-            # Recheck after the metadata fetch, which runs outside the database lock.
+            # The metadata fetch ran outside Party.lock, so check the request
+            # ID and the URI again before inserting the request.
             row = self.db.execute('SELECT * FROM requests WHERE id=?', (rid,)).fetchone()
             if row:
                 if row['uri'] != uri:
@@ -1113,7 +1162,8 @@ class Party:
             self._event('spotify', self.spotify)
 
     def synchronize(self):
-        """Read the actual player now; no transport, queue or reconnect command."""
+        """Read the actual player now, without sending a transport, queue or
+        reconnect command."""
         with self.lock:
             self._control_generation += 1
             try:
@@ -1187,8 +1237,10 @@ class Party:
                     photos = [c for c in cards if c.get('kind') == 'photo']
                     pages = [c for c in cards if c.get('kind') != 'photo']
                     self.book_index += 1
-                    # Three photographs, then one source page. Each collection
-                    # advances independently so a long book never buries its photos.
+                    # The rotation shows three photographs, then one source
+                    # page. The photographs and the pages keep separate
+                    # positions, so a book with many pages still shows its
+                    # photographs three times out of four.
                     page_turn = self.book_index % 4 == 3 and pages
                     pool = pages if page_turn else (photos or pages)
                     index = self.book_index // 4 if page_turn else self.book_index - self.book_index // 4
@@ -1293,9 +1345,11 @@ class Party:
                     and math.isfinite(value))
         def position(value):
             return type(value) in (int, float) and math.isfinite(value) and value >= 0
-        # The desktop client has no Harmony controller; the bridge confirms its
-        # skip against the desktop player's own state. That state is accepted
-        # only for a desktop skip over Spotify's own debugging connection.
+        # The desktop client does not have a Harmony controller, so the bridge
+        # confirms a skip there against the desktop player's own state. The
+        # service accepts that state only for a skip with transport 'desktop'
+        # in the native mode, in which the service reaches the client over the
+        # client's own debugging connection.
         desktop = (isinstance(result, dict) and result.get('transport') == 'desktop'
                    and getattr(self.client, 'mode', None) == 'native')
         valid = (isinstance(result, dict) and result.get('ok') is True and result.get('action') == 'skip'
@@ -1389,8 +1443,8 @@ class Party:
                 if direction not in ('next', 'previous') or not all(isinstance(value, str) and value.strip() and len(value) <= 512
                                                                   for value in (current_uid, device_id)):
                     raise ValueError('Supply next or previous direction and the expected current occurrence/device IDs.')
-            # What each command would start, checked before anything is sent.
-            # A pause never starts a track.
+            # Check the track that each command would start, before anything
+            # is sent. A pause does not start a track, so it is not checked.
             if action == 'next' or (action == 'skip' and direction == 'next'):
                 self._require_karaoke(action, (self.playback.get('queue') or [None])[0])
             if action == 'resume' or (action == 'playback' and paused is False):
@@ -1460,8 +1514,9 @@ class Party:
                 style = body.get('audioStyle', self.scene['audioStyle'])
                 if style not in AUDIO_STYLES:
                     raise ValueError('Choose ring, city or waterfall for audioStyle.')
-                # The stage owns the range of the robots' size and applies it to
-                # what it reads; the service keeps the number asked for.
+                # The stage holds the range of the robots' size and applies it
+                # to the value read from the state; the service stores the
+                # requested number as it is.
                 scale = float(body['graphicsScale']) if 'graphicsScale' in body else None
                 if scale is not None and not (math.isfinite(scale) and scale > 0):
                     raise ValueError('graphicsScale is a number above 0.')
@@ -1546,9 +1601,10 @@ class Party:
                 if filename:
                     card = next((c for c in cards if named(c) == filename), None)
                 elif step:
-                    # The book's own order, from the card on screen, or the last
-                    # one shown; with neither, next starts at the first card and
-                    # previous at the last.
+                    # Step through the cards in the book's order, from the card
+                    # on screen, or from the last card shown when the screen
+                    # does not show one. With neither, next starts at the
+                    # first card and previous at the last.
                     listed = [c for c in cards if named(c)]
                     names = [named(c) for c in listed]
                     current = Path((self.book_moment or {}).get('imagePath') or '').name or self.book_last_name
@@ -1565,8 +1621,10 @@ class Party:
             elif action == 'request':
                 result = self.request(body, context=context)
             elif action == 'move':
-                # A pre-move poll must not overwrite the confirmed new order.
-                # The bridge sends at most one revision-checked queue command.
+                # The new control generation keeps a poll that started before
+                # the move from overwriting the confirmed new order. The bridge
+                # sends at most one queue command, and Spotify checks that
+                # command against the queue's revision.
                 self._control_generation += 1
                 self._start_command(command)
                 result = self.client.move_queue(uid, before_uid, expected)
@@ -1608,9 +1666,11 @@ class Party:
             elif action in ('next', 'pause', 'resume'):
                 if self.audio and action in ('next', 'pause'):
                     self.audio.interrupt()
-                # The client serializes playback operations with queue writes.
-                # Older polls must not overwrite this command's observation,
-                # including when dispatch fails with an uncertain outcome.
+                # The client runs playback operations and queue writes one at a
+                # time. A poll that started before this command must not
+                # overwrite the command's observation, also when the dispatch
+                # fails with an uncertain outcome, so the new control
+                # generation makes the service discard that poll's result.
                 self._control_generation += 1
                 self._start_command(command)
                 result = self.client.control(action)
@@ -1618,7 +1678,8 @@ class Party:
                 if observed is not None:
                     self._apply_observation(observed)
                 else:
-                    # A fresh observation after next is not skip verification.
+                    # A fresh observation after next updates the published
+                    # state, but it does not verify that the skip happened.
                     self._refresh()
                 self._event('playback', {'action': action})
             else:
@@ -1644,7 +1705,8 @@ class Party:
                 self.changed.wait(deadline - time.monotonic())
 
     def _apply_observation(self, status):
-        """Reconcile one Spotify observation while the caller holds self.lock."""
+        """Reconcile the stored requests with one Spotify observation and
+        publish its events; the caller must hold self.lock."""
         connected_before = self.spotify['connected']
         previous_uri = (self.playback.get('nowPlaying') or {}).get('uri')
         self.playback = status
@@ -1669,13 +1731,16 @@ class Party:
             track = json.loads(pending['track'])
             uid = track.get('uid')
             restoring = pending['status'] == 'removed'
-            # A temporary Connect queue omission can outlast the removal
-            # grace. Positive evidence of the exact same occurrence
-            # restores its request without dispatching another copy.
+            # Spotify Connect can leave a song out of the queue for longer
+            # than the grace period after which a missing request is marked
+            # removed. When the exact same occurrence (its UID) appears again
+            # in the queue or as the current track, its request is restored,
+            # and the service does not send another copy.
             if restoring and not (uid and (uid in by_uid or (uri and uid == current.get('uid')))):
                 continue
-            # Spotify may relink a catalogue URI when a track starts.
-            # Its queue UID identifies the same requested occurrence.
+            # Spotify may relink a catalogue URI when a track starts, so a
+            # request that has the queue UID of its occurrence is matched by
+            # that UID.
             observed = by_uid.get(uid) if uid else by_uri.get(pending['uri'])
             if observed is None and uid:
                 same_uri = by_uri.get(pending['uri'])
@@ -1687,8 +1752,9 @@ class Party:
             if uid and current.get('uid'):
                 is_current = bool(uri) and uid == current['uid']
             else:
-                # An exact occurrence still in the queue outranks a
-                # URI-only current-track observation of the same song.
+                # When the request's exact occurrence (its UID) is still in the
+                # queue, the request is not the current track, even when the
+                # current track has the same URI and no UID.
                 is_current = (bool(uri) and pending['uri'] == uri and not restoring
                               and not (uid and uid in by_uid))
             if is_current:
@@ -1728,9 +1794,10 @@ class Party:
             self.audio.observe(observed_current, requests, playback_state=status.get('playbackState'))
         if not connected_before:
             self._event('spotify', {'connected': True, 'mode': self.client.mode})
-        # Compare observed occurrences, including their order and duplicates.
-        # Keep this baseline across disconnects; clearing the public cache is
-        # not an observation that Spotify removed its queue.
+        # Compare the observed occurrences with the previous ones, including
+        # their order and duplicates. The baseline (_queue_signature) is kept
+        # across disconnects, because the published queue is cleared on a
+        # disconnect, and that does not mean that Spotify removed its queue.
         occurrences = [{key: item.get(key) for key in ('uid', 'uri', 'source')}
                        for item in queue]
         signature = tuple((item['uid'], item['uri'], item['source']) for item in occurrences)
@@ -1757,8 +1824,8 @@ class Party:
         with self.lock:
             if self.stop.is_set() or not self.spotify['connected'] or now_ms() < self.next_dispatch_at:
                 return
-            # An external karaoke request that is not ready stays pending; the
-            # ones after it go on.
+            # A request for an external karaoke track that is not ready stays
+            # pending, and the requests after it are sent.
             row = next((pending for pending in
                         self.db.execute("SELECT * FROM requests WHERE status='pending' ORDER BY created_at")
                         if self._karaoke_entry({'uri': pending['uri']})['ready']), None)
@@ -1987,16 +2054,18 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({'error': 'The DJ connection is recovering. Try again shortly.'}, 503)
 
 
-# The service's reload policy on tools/pyhandover.py: what its state is, what
-# makes it wait and how its generation starts and stops.
+# The service reloads itself through tools/pyhandover.py. The code below
+# supplies pyhandover with the service's state, the work that makes a reload
+# wait, and the steps that start and stop a generation.
 
 Server = pyhandover.Server
 
 
 def request_reload(server, body):
     """Reload into `script`, this file by default, unless speech has work in
-    progress: its temporary audio files and the lowered Spotify level belong to
-    this process image."""
+    progress. That work's temporary audio files and the lowered Spotify level
+    belong to this process image, so pyhandover refuses the reload until the
+    work finishes."""
     if not isinstance(body, dict) or set(body) - {'script'}:
         raise ValueError('A reload takes only an optional script.')
     party = server.party
@@ -2014,8 +2083,9 @@ def check_handover(path):
 
 
 def build(args, state):
-    """One generation's service objects, from a previous generation's state
-    when there is one."""
+    """Build one generation's service objects, from the previous generation's
+    state when there is one. When that state cannot be restored, the
+    generation starts without it."""
     audio = DedicationAudio(args.data)
     client = SpotifyClient(args.spotify_debug_port, args.spotify_controller)
     try:
@@ -2031,10 +2101,10 @@ def build(args, state):
 
 
 def start_workers(party):
-    """A generation's threads: the Spotify state loop, and the reader of the
-    queued songs' lines (Party.run_lyrics_ahead). Both end when party.stop is
-    set, and a handover waits for both, so neither touches the party or
-    Spotify's client after it is handed over."""
+    """Start a generation's threads: the Spotify state loop and the reader of
+    the lines of the songs ahead (Party.run_lyrics_ahead). Both end when
+    party.stop is set, and a handover waits for both (quiesce), so neither of
+    them uses the party or Spotify's client after the handover."""
     workers = [threading.Thread(target=party.run, name='spotify-state', daemon=True),
                threading.Thread(target=party.run_lyrics_ahead, name='lyrics-ahead', daemon=True)]
     for worker in workers:
