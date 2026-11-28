@@ -1,5 +1,6 @@
-// This independently released party layer consumes the existing audio.beat
-// stream and submits its actors to the shared scene.
+// The dance is a party layer in a module of its own. It subscribes to the
+// audio.beat events published by the audio module and submits its actors to
+// the shared scene.
 #include "agent/agent_abi.h"
 #include "cube_widget.h"
 #include "agent/discrete_events.h"
@@ -55,9 +56,9 @@ using text_fit::rectJson;
 constexpr double pi = 3.14159265358979323846;
 double fraction(double value) { return value - std::floor(value); }
 QColor opacity(QColor color, double value) { color.setAlphaF(std::clamp(value, 0.0, 1.0)); return color; }
-// The acts in the order of the rotation, each with its Croatian name. The
-// rotation, the controller's jobs and rules, and the Magic box's names are all
-// built from this table.
+// This table lists the acts in the order of the rotation, each with its
+// Croatian name. The rotation, the controller's jobs and rules, and the act
+// names in the Magic box are all built from it.
 struct DanceAct { QString key, label; };
 const std::vector<DanceAct>& danceActTable()
 {
@@ -66,7 +67,7 @@ const std::vector<DanceAct>& danceActTable()
         {QStringLiteral("tram"), QStringLiteral("tramvaj")}, {QStringLiteral("matrix"), QStringLiteral("matrica")}};
     return acts;
 }
-// The Croatian name of the act that draws the controller.
+// Returns the Croatian name of the act that draws the controller.
 QString matrixWord()
 {
     for (const auto& act : danceActTable()) if (act.key == QStringLiteral("matrix")) return act.label;
@@ -82,8 +83,9 @@ const QStringList& danceActs()
     return keys;
 }
 // The song props come from booth/plugins/song-themes.json (themes.h). A held
-// prop is drawn upward from a grip at its base and stands beside its
-// carrier's body; a worn prop is drawn around the head its carrier drew.
+// prop is drawn upward from a grip at its base, beside its carrier's body; a
+// worn prop is drawn around the carrier's head, fitted to the head's drawn
+// box.
 bool supportedTheme(const QString& theme) { return booth::songTheme(theme) != nullptr; }
 bool wornTheme(const QString& theme)
 {
@@ -91,7 +93,8 @@ bool wornTheme(const QString& theme)
     return found && found->worn;
 }
 
-// Set geometry shared by an act's drawing and the marks it offers visitors.
+// Geometry of a set, shared by an act's drawing and by the marks offered to
+// visiting performers.
 struct KoloSet { QPointF center; double rx, ry; };
 struct TramSet { double rail, x, y, width, height, wire; };
 
@@ -99,42 +102,50 @@ struct TramSet { double rail, x, y, width, height, wire; };
 struct DanceLayout { static constexpr double referenceWidth = 1440, referenceHeight = 1000; };
 double danceUnit(double w, double h) { return std::min(w / DanceLayout::referenceWidth, h / DanceLayout::referenceHeight); }
 
-// Each act's measures, colours and marks. Places on the pane are shares of
-// its width (x) and height (y, a row); sizes are in the dance's layout unit
-// unless they are shares of the pane or in a performer's own units; speeds
-// are in radians, degrees or shares per second as the drawing reads them.
-// A colour of the palette is the act's colour(i); the others are named here.
-// The marks are where the act puts the stage's visiting walkers and flyer,
-// and its delivery lane (laneRow, at laneAltitude of the height for a
-// flyer).
+// The structs below hold each act's measures, colours and marks. Places on the
+// pane are shares of its width (x) and of its height (y, a row). Sizes are in
+// the dance's layout unit, unless they are shares of the pane or in a
+// performer's own units. Speeds are in radians, degrees or shares per second,
+// depending on how the drawing code uses each value. A palette colour is the
+// act's colour(i), and each struct defines the act's other colours. The marks
+// are the places where the act puts the stage's visiting walkers and flyer,
+// and its delivery lane (laneRow; a flyer crosses it at laneAltitude of the
+// height).
 
 // The disco: a mirror ball hangs on a thread over a lit floor, its lights
 // falling from it to below the floor, and two fans dance at the sides.
 struct DiscoAct {
-    // The ball: its centre, radius and spin; its tiles, every mirrorEvery-th
-    // in a palette colour and the others mirrors of shine and the tint;
-    // its thread, body, tile edges and rim.
+    // The mirror ball: (ballX, ballY) is its centre, ball its radius and spin
+    // its turning speed, and latitudes and longitudes divide it into tiles.
+    // Every mirrorEvery-th tile is in a palette colour; the others are mirrors
+    // with a brightness of shine, plus up to shineFace where they face the
+    // viewer, tinted by mirrorRed and mirrorGreen. The remaining values are
+    // the opacities and widths of the thread, the body, the tile edges and the
+    // rim.
     static constexpr double ballX = .5, ballY = .36, ball = 105, spin = .14;
     static constexpr int latitudes = 6, longitudes = 14, mirrorEvery = 5;
     static constexpr double shine = .27, shineFace = .55, mirrorRed = .8, mirrorGreen = .91, tile = .83, tileEdge = .9, thread = 1.4, rim = 2, rimInk = .55;
     static QColor threadInk() { return QColor(160, 190, 210, 65); }
     static QColor body() { return QColor(15, 21, 35, 210); }
     static QColor tileEdgeInk() { return QColor(12, 18, 32, 145); }
-    // The lights: one per palette colour, from lightFrom of the width
-    // lightSpacing apart, swaying; each is lightBase of the ball's radius
-    // wide at the ball and lightSpread of the width wide at floorBottom.
+    // The lights: one per palette colour, the first at lightFrom of the width
+    // and each next one lightSpacing further, swaying by lightSway at
+    // lightSwaySpeed. Each light reaches lightBase of the ball's radius to
+    // each side at the ball, and lightSpread of the width to each side at
+    // floorBottom.
     static constexpr int lights = 4;
     static constexpr double lightFrom = .12, lightSpacing = .255, lightSway = .045, lightSwaySpeed = .13, lightBase = .4, lightSpread = .11;
     static constexpr double lightTop = .02, lightInk = .11, lightPulse = .025;
-    // The floor: rows x columns tiles from the horizon to floorBottom, the
-    // rows growing by rowGrowth; floorTop of the width wide at the horizon on
-    // each side, floorSpread more at the bottom; each tile breathes.
+    // The floor has rows x columns tiles from the horizon to floorBottom, and
+    // the rows grow towards the bottom by the power rowGrowth. The floor
+    // reaches floorTop of the width to each side at the horizon and
+    // floorSpread more at the bottom, and the opacity of each tile breathes.
     static constexpr int rows = 6, columns = 8;
     static constexpr double horizon = .59, floorBottom = 1.03, rowGrowth = 1.8, floorTop = .11, floorSpread = .48;
     static constexpr double tileInk = .045, tileBreath = .035, tileBreathSpeed = .65, tileColumnPhase = .7, tilePulse = .045;
     static constexpr double tileEdgeAlpha = .25, tileEdgePulse = .09, tileEdgeWidth = 1.1;
-    // The marks: walkers in front of the fans; the flyer circles the ball,
-    // passing in front of it and behind.
+    // The marks: the walkers are in front of the fans, and the flyer circles
+    // the ball, passing in front of it and behind it.
     static constexpr double walkerX = .41, walkerRow = .79, circleSpeed = .5, circleX = .17, circleRow = .62, circleY = .045, flyerAltitude = .26;
     static constexpr double laneRow = .80, laneAltitude = .40;
 };
@@ -142,14 +153,17 @@ struct DiscoAct {
 // Streamers: ribbons wave across the floor and records turn among them;
 // the fans dance as in the disco.
 struct StreamersAct {
-    // The ribbons: `points` segments each, from ribbonFrom of the width
-    // across ribbonSpan, on ribbonRow waving by ribbonWave, each
-    // ribbonSpacing lower; a glow and a core.
+    // The ribbons have `points` segments each and run from ribbonFrom of the
+    // width across ribbonSpan, along ribbonRow and waving by ribbonWave, each
+    // one ribbonSpacing lower than the one before. Each ribbon is drawn as a
+    // glow and a core.
     static constexpr int ribbons = 7, points = 48;
     static constexpr double ribbonFrom = -.1, ribbonSpan = 1.2, ribbonRow = .51, ribbonWave = .18, waveSpeed = .2, ribbonPhase = .34, ribbonSpacing = 13;
     static constexpr double glow = .12, glowWidth = 11, glowPulse = 2, core = .60, coreWidth = 2.7;
-    // The records: circling the centre at recordSpeed, recordRadius around
-    // (recordX, recordRow); their radius breathes and beats.
+    // The records circle (recordX, recordRow) at recordSpeed, recordReach of
+    // the width to each side and recordRise of the height up and down. A
+    // record's radius is recordRadius; it breathes by recordBreath and beats
+    // by recordPulse.
     static constexpr int records = 5, grooves = 3;
     static constexpr double recordSpeed = .16, recordX = .5, recordReach = .29, recordRow = .58, recordRise = .14;
     static constexpr double recordRadius = 43, recordBreath = 9, recordPulse = 3, rim = .8, rimWidth = 2;
@@ -157,53 +171,60 @@ struct StreamersAct {
     static QColor vinyl() { return QColor(10, 15, 28, 220); }
     static QColor groove() { return QColor(120, 150, 180, 65); }
     static QColor holeInk() { return QColor("#101522"); }
-    // The marks: walkers between the fans; the flyer weaves along the ribbons.
+    // The marks: the walkers are between the fans, and the flyer weaves along
+    // the ribbons.
     static constexpr double walkerX = .40, walkerRow = .78, weaveSpeed = .2, weave = .32, flyerRow = .74, flyerAltitude = .20, flyerBob = .05, bobSpeed = 2.3;
     static constexpr double laneRow = .80, laneAltitude = .40;
 };
 
-// The fans of the disco and the streamers: two, at fanX and 1 - fanX.
+// The disco and the streamers have two fans, at fanX and 1 - fanX of the
+// width.
 struct FansAct {
     static constexpr int fans = 2;
     static constexpr double fanX = .25, row = .69, scale = 1.6, lift = .45, liftSwing = .12, liftSpeed = .7;
 };
 
-// The stadium: two rows of fans do the wave, and a card rises over them
-// from cardFrom to cardUntil seconds of every cardCycle; performers are
-// told cardLead seconds ahead.
+// The stadium: two rows of fans do the wave, and a card rises over them from
+// second cardFrom to second cardUntil of every cardCycle seconds. The act
+// publishes the card's region cardLead seconds before the card shows and keeps
+// it cardLead seconds after, so performers move away in time.
 struct StadiumAct {
     static constexpr int rows = 2, columns = 4;
     static constexpr double fanX = .17, columnSpacing = .22, firstRow = .51, rowSpacing = .24, scale = 1.05, rowGrowth = .25;
     static constexpr double waveSpeed = .65, columnPhase = .8, rowPhase = .35, waveSharpness = 3;
-    // The card: centred at cardX, cardRow, its outline, its corners and its
-    // words, which fade in and out over cardFade and change every cycle.
+    // The card is centred at (cardX, cardRow); the other values are its size,
+    // outline, corners and words. It fades in and out over cardFade, and its
+    // words change every cycle.
     static constexpr double cardCycle = 22, cardFrom = 1, cardUntil = 5, cardLead = .6, cardFade = .7;
     static constexpr double cardX = .5, cardRow = .27, cardWidth = 280, cardHeight = 94, outline = 4, corner = 14;
     static constexpr double words = 46, padX = 14, padY = 8, smallestShare = .8;
     static QColor cardInk() { return QColor("#0b1829"); }
     static QColor wordsInk() { return QColor("#f7fcff"); }
-    // The marks: walkers in the aisle between the rows; the flyer films the crowd.
+    // The marks: the walkers are in the aisle between the rows, and the flyer
+    // films the crowd.
     static constexpr double walkerX = .28, aisle = .63, filmSpeed = .19, film = .34, flyerAltitude = .27, laneAltitude = .25;
 };
 
-// The conga: a line of six robots winds across the floor along a path
-// through the pane, the leader in a hat at its head.
+// The conga: a line of six robots winds across the floor along a path through
+// the pane, led by a robot in a hat.
 struct CongaAct {
-    // The path: progress 0 to 1 runs from pathFrom across pathSpan of the
-    // width, on pathRow waving by pathWave.
+    // The path: progress from 0 to 1 runs from pathFrom across pathSpan of the
+    // width, along pathRow and waving by pathWave.
     static constexpr double pathFrom = -.15, pathSpan = 1.3, pathRow = .63, pathWave = .07, pathSpeed = .20;
-    // The line: robots `spacing` apart from `start`, moving `speed` a second.
+    // The line: the leader starts at progress `start`, each robot follows
+    // `spacing` behind the one before, and the line moves `speed` of the path
+    // a second.
     static constexpr int robots = 6, trailPoints = 64;
     static constexpr double start = .8, speed = .018, spacing = .11, scale = 1.45;
     static constexpr double gaitSpeed = 3.2, gaitPhase = .64, gaitBounce = 4, pulseBounce = 2;
     static constexpr double reach = 80, maxReach = 116, handY = -82, handStep = 5, wavingHandY = -116;
-    // The trail they follow, the shadow under each.
+    // The trail followed by the robots, and the shadow under each robot.
     static constexpr double trailDrop = 8, trailInk = .23, trailWidth = 2;
     static QColor shadow() { return QColor(0, 0, 0, 70); }
     static constexpr QRectF shadowBox{-38, -1, 76, 10};
-    // A robot's drawing, in its own units: its limbs, body, chest light and
-    // head; the leader's head is a disc with rings and a hat, the others'
-    // rounded boxes with an antenna.
+    // A robot's drawing in its own units: its limbs, body, chest light and
+    // head. The leader's head is a disc with rings and a hat, and the other
+    // robots' heads are rounded boxes with an antenna.
     static constexpr double limbInk = .88, limbWidth = 6, handInk = .95, hand = 5;
     static constexpr double bodyEdge = .9, bodyEdgeWidth = 2.5, bodyCorner = 9, headCorner = 10;
     static constexpr double chestLight = .15, chest = 16, chestCore = .65, chestCoreSize = 6, chestCorePulse = 2, chestY = -61;
@@ -229,8 +250,8 @@ struct KoloAct {
     static QColor floor() { return QColor(8, 20, 34, 70); }
     static QColor shadow() { return QColor(0, 0, 0, 65); }
     static constexpr QRectF shadowBox{-36, -2, 72, 12};
-    // A dancer's arms to the shared hands, in layout units, and its drawing
-    // in its own units.
+    // The arms from each dancer to the hands it shares with its neighbours, in
+    // layout units, and the dancer's drawing, in its own units.
     static constexpr double armInk = .95, armWidth = 6, shoulderX = 23, elbowSag = 8, hand = 5;
     static constexpr double limbWidth = 5, bodyEdgeWidth = 3.5, bodyCorner = 8, headCorner = 10, antennaTip = 5, chestLight = .45, chest = 15;
     static constexpr QRectF bodyBox{-27, -83, 54, 49}, headBox{-34, -128, 68, 37};
@@ -246,15 +267,17 @@ struct KoloAct {
 // The tram: a large blue tram sways on its rails through a travelling city,
 // dancing passengers in its windows and its destination sign above them.
 struct TramAct {
-    // The tram on its rails and its wire.
+    // The tram's rail row, width, height, sway, lift and bob, and the distance
+    // of its wire above the tram's roof.
     static constexpr double rail = .79, widthShare = .79, height = 245, swayX = .065, swaySpeed = .17, lift = 24, bob = 2, bobSpeed = 4, wire = 65;
-    // The sign: inset in the tram's top, its text inset, the route number
-    // and the stop, which change every stopSeconds.
+    // The destination sign: its inset in the tram's top, the inset of its
+    // text, and the widths for the route number and for the stop. The stop's
+    // text changes every stopSeconds.
     static constexpr double signX = 20, signY = 9, signHeight = 26, signCorner = 5, signInset = 10, signPixels = 18;
     static constexpr double routeWidth = 34, stopInset = 46, stopSeconds = 4, smallestShare = .8;
     static QColor signInk() { return QColor("#07263e"); }
     static QColor signWords() { return QColor("#ffe59b"); }
-    // The city: buildings passing behind.
+    // The city: the buildings passing behind the tram.
     static constexpr int buildings = 9, windowRows = 4, windowColumns = 3;
     static constexpr double cityRow = .49, cityBottom = .69, cityFrom = -.1, citySpan = 1.2, citySpeed = .011, buildingWidth = .12;
     static constexpr double buildingHeight = 125, buildingSpread = 110, buildingStep = 53, buildingCorner = 5, buildingEdge = .35, buildingEdgeWidth = 2;
@@ -266,7 +289,8 @@ struct TramAct {
     static constexpr double gauge = 17, railWidth = 3, tieSpeed = .04, tieWidth = 4, tieSlant = 8;
     static QColor railInk() { return QColor("#92b9ca"); }
     static QColor tieInk() { return QColor(72, 93, 108, 150); }
-    // The pole to the wire, the wheels, the body and its windows.
+    // The pole from the roof to the wire, the wheels, the body and its
+    // windows.
     static constexpr double wireWidth = 3, poleAt = .55, poleFoot = 35, poleKnee = 15, poleKneeY = 34, poleHead = 20;
     static constexpr std::array<double, 4> axles{.16, .25, .72, .81};
     static constexpr double axleDrop = 10, wheel = 25, spoke = 18, spin = 4, wheelEdge = 3, bodyEdge = 3, bodyCorner = 25;
@@ -285,8 +309,8 @@ struct TramAct {
     static QColor stripe() { return QColor("#e1f7ff"); }
     static QColor headlamp() { return QColor("#ffe9aa"); }
     static QColor taillamp() { return QColor("#ff9275"); }
-    // The marks: walkers wait on the platform in front of the tram; the
-    // flyer patrols above its roof, in front of the overhead wire.
+    // The marks: the walkers wait on the platform in front of the tram, and
+    // the flyer patrols above its roof, in front of the overhead wire.
     static constexpr double platform = 70, walkerX = .30, patrolSpeed = .23, patrol = .30, patrolFloor = 34, belowWire = 70;
 };
 
@@ -298,9 +322,10 @@ struct DanceInk {
     static QColor propWhite() { return QColor("#f2fbff"); }
 };
 
-// A fan, in its own units: its head and body, how its bounce follows its
-// lift, how far its carrying hand reaches, the hand it waves with its lift,
-// its limbs, body and face.
+// A fan in its own units: its head and body, the bounce that follows its lift
+// (liftBounce), the natural and the longest reach of its carrying hand, the
+// resting place of its waving hand and how far the lift raises that hand, and
+// the widths and sizes of its limbs, body and face.
 struct Fan {
     static constexpr QRectF head{-33, -121, 66, 35}, body{-27, -80, 54, 49};
     static constexpr double liftBounce = 10, reach = 78, maxReach = 112;
@@ -312,8 +337,9 @@ struct Fan {
 
 class PartyDance final : public QWidget {
 public:
-    // `resume` is what the previous generation kept in its handover entry to
-    // continue from: the act, its cycle, the form timer, the song and the theme.
+    // `resume` holds the values kept by the previous generation in its
+    // handover entry, for this generation to continue from: the act, its
+    // cycle, the form timer, the song and the theme.
     PartyDance(CubeWidget* cube, const QJsonObject& resume)
         : QWidget(cube), cube_(cube), scene_(scene::Scene::acquire(cube, this))
     {
@@ -338,9 +364,9 @@ public:
         }
         act_ = resume.value(QStringLiteral("act")).toString();
         if (act_ != QStringLiteral("auto") && !danceActs().contains(act_)) act_ = QStringLiteral("auto");
-        // The matrix act's lens button. The dance's own layer lets the mouse
-        // through to the cube, so the button stands on the cube, as the
-        // stage's buttons do.
+        // The matrix act's lens button is a child of the cube, as the stage's
+        // buttons are, because the dance's own layer lets mouse events through
+        // to the cube.
         lensButton_ = new QPushButton(cube);
         lensButton_->setObjectName(QStringLiteral("partyLensZoomButton"));
         lensButton_->setCheckable(true); lensButton_->setFocusPolicy(Qt::NoFocus); lensButton_->setCursor(Qt::PointingHandCursor);
@@ -348,12 +374,12 @@ public:
         connect(lensButton_, &QPushButton::toggled, this, [this](bool on) { setLensZoom(on); });
         setLensZoom(resume.value(QStringLiteral("lensZoom")).toBool(true));
         saveFormCycle();
-        // The shared scene records every rendered frame; this layer needs no
-        // repaint timer of its own.
+        // The shared scene records every rendered frame, so this layer does
+        // not run a repaint timer of its own.
         clock_.start(); frameClock_.start();
-        // The act's clock and the confetti's start continue from the
-        // generation before, counting the time between its handover and now,
-        // so the dancers stand where the act has them at this moment.
+        // The act's clock and the confetti's start continue from the previous
+        // generation, plus the time since its handover, so the dancers are
+        // where the act puts them at this moment.
         if (resume.contains(QStringLiteral("clockSeconds"))) {
             const qint64 away = std::max<qint64>(0, now - resume.value(QStringLiteral("clockAt")).toInteger());
             clockOffset_ = resume.value(QStringLiteral("clockSeconds")).toDouble() + away / double(msPerSecond);
@@ -370,14 +396,15 @@ public:
         poll_.setInterval(Pace::pollMs);
         connect(&poll_, &QTimer::timeout, this, [this] {
             rotateForms(); readState(); connectAudio();
-            // The controller's board is drawn ahead of its act, when the model
-            // or the window changed, so the act starts without a pause.
+            // The controller's board is laid out before its act starts,
+            // whenever the model or the window has changed, so the act starts
+            // without a pause.
             if (des_ && isVisible() && width() > 2 && height() > 2) { mirror_.refresh(des_); view_.prepare(mirror_, width(), height(), devicePixelRatioF()); }
         });
         scene_->addOwner(this, [this](scene::Frame& frame) { submit(frame); });
-        // The lens button is a widget: it is placed, shown and hidden in the
-        // scene's frame step, not in submit, which runs inside the cube's
-        // paint (scene providerWidgetChanges).
+        // The lens button is a widget, so it is placed, shown and hidden in
+        // the scene's frame step. submit runs inside the cube's paint, and the
+        // scene counts a widget change made there in providerWidgetChanges.
         scene_->onFrame(this, [this] { placeLensButton(); endVolley(); });
         formations_ = party::Formations::acquire(cube, this);
         if (formations_) formations_->setProvider(this, [this] { return formation(); });
@@ -386,7 +413,8 @@ public:
         connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { quitting_ = true; });
         registerDes();
         registerCommands();
-        // The act this module had on stage, or the first of the rotation.
+        // Calls the held act, or, while the acts rotate, the act of the
+        // current cycle.
         callAct(act_ == QStringLiteral("auto") ? danceActs().at(cycle_) : act_);
         poll_.start(); show(); stackBelowStage();
     }
@@ -394,9 +422,10 @@ public:
     {
         poll_.stop();
         if (des_) des_->removeOwner(this);
-        // A /konfeti run whose volley still waited leaves with the cannons; its
-        // console row ends here instead of running for good.
-        // At host exit the console that would show the answer is going too.
+        // A /konfeti run whose volley still waits is answered here with a
+        // refusal, so its console row ends with the cannons. At host exit the
+        // console that would show the answer is being destroyed as well, so
+        // the replies are skipped.
         if (!quitting_)
             for (const auto& reply : std::as_const(volleyReplies_)) reply(false, QStringLiteral("Konfeti nisu ispaljeni: modul plesa je uklonjen."));
         volleyReplies_.clear();
@@ -438,10 +467,11 @@ public:
                 {QStringLiteral("availableActs"), QJsonArray::fromStringList(danceActs())},
                 {QStringLiteral("formIntervalMs"), formIntervalMs_},
                 {QStringLiteral("nextActAt"), act_ == QStringLiteral("auto") ? formStartedAt_ + formIntervalMs_ : 0},
-                // Where in its interval the act rotation is: the start of the
-                // form timer modulo its interval, which a rotation keeps
-                // (rotateForms) and a new generation takes over from the
-                // handover's resume, so a reload that keeps the timer keeps it.
+                // The rotation's position in its interval: the start of the
+                // form timer modulo the interval. rotateForms keeps this
+                // value, and a new generation takes the timer over from the
+                // handover's resume, so a reload that keeps the timer also
+                // keeps this value.
                 {QStringLiteral("formPhaseMs"), formIntervalMs_ > 0 ? formStartedAt_ % formIntervalMs_ : 0},
                 {QStringLiteral("formation"), currentAct() == QStringLiteral("kolo") ? QStringLiteral("closed-ring")
                     : currentAct() == QStringLiteral("tram") ? QStringLiteral("tram-passengers") : currentAct()},
@@ -458,8 +488,8 @@ public:
                 {QStringLiteral("songRevision"), songRevision_}, {QStringLiteral("bursts"), bursts_},
                 {QStringLiteral("burstActive"), seconds() - burstStart_ < Burst::life},
                 {QStringLiteral("clockSeconds"), seconds()},
-                // The last frame the dance drew: the act's clock it was drawn
-                // at and where each of its actors was, read together.
+                // The last frame drawn by the dance: the act's clock at that
+                // frame and the box of each of its actors, read together.
                 {QStringLiteral("drawn"), QJsonObject{{QStringLiteral("clockSeconds"), drawnClock_}, {QStringLiteral("actors"), [this] {
                     QJsonObject actors;
                     for (const auto& [name, box] : drawnActors_) actors.insert(name, QJsonArray{box.x(), box.y(), box.width(), box.height()});
@@ -489,14 +519,14 @@ protected:
     void hideEvent(QHideEvent* event) override { invalidateScene(); QWidget::hideEvent(event); }
     void paintEvent(QPaintEvent*) override {}
 private:
-    // One performer the act draws this frame: where it stands, at what size,
-    // how far its upper body bounces, and whether it carries a prop. The
-    // drawing, the regions the act publishes with its marks and the placement
-    // of props all read this, so a performer is where its region says.
+    // A performer drawn by the act in this frame: its place, its size, the
+    // bounce of its upper body, and whether it carries a prop. The drawing,
+    // the regions published by the act with its marks and the placement of
+    // props all read this struct, so a performer is drawn where its region is.
     struct Performer {
         QString name; QPointF at; double scale = 1, lift = 0, gait = 0, bounce = 0;
         int id = 0; bool robot = false, carries = false, toast = false; int handSide = 1;
-        QRectF head, body, hat;          // in the performer's units, upper body; hat is what rises above the head
+        QRectF head, body, hat;          // in the performer's upper-body units; hat is the part that rises above the head
         double reach = 0, maxReach = 0;  // how far the carrying hand reaches out naturally and at most
         double handY = 0;                // the carrying hand's height beside the body
         QTransform upper() const
@@ -515,17 +545,18 @@ private:
     struct Obstacle { QString name; QRectF box; };   // in the carrier's units
     static constexpr double propMargin = 6;
     // A held prop's drawn grip, in its carrier's units, and its drawn scale.
-    // When the prop changes hand, height or size they follow its new place by
-    // the motion rule (scene::motion) from where it was drawn.
+    // When the prop changes hand, height or size, the grip and the scale move
+    // from the drawn place to the new one by the motion rule (scene::motion).
     struct PropMotion { QString theme; scene::motion::Follower grip; scene::motion::Scale scale; };
-    // A held prop is drawn at the largest of these scales that finds free space.
+    // placeProp tries these scales for a held prop from the largest down, and
+    // the first one with free space wins.
     static constexpr std::array<double, 7> heldScales{1.35, 1.2, 1.05, .9, .75, .6, .45};
     // The dance's pace: how often it polls the state file and the act
-    // rotation; the rotation's interval by default and the intervals it
-    // accepts; how fast the beat's pulse decays, the strongest beat and the
-    // fastest tempo it reads, and the longest audio event it buffers. Where
-    // the state does not give the scene's energy, the dance takes
-    // booth::sceneDefaults().energy.
+    // rotation; the rotation's default interval and the shortest and longest
+    // intervals accepted; the decay of the beat's pulse, the strongest beat
+    // and the fastest tempo read from the audio events, and the longest audio
+    // event kept in the buffer. When the state does not give the scene's
+    // energy, the dance uses booth::sceneDefaults().energy.
     struct Pace {
         static constexpr int pollMs = 500;
         static constexpr qint64 formMs = 60000, shortestFormMs = 1000, longestFormMs = 600000;
@@ -533,7 +564,8 @@ private:
         static constexpr qsizetype longestEvent = 65536;
     };
     void invalidateScene() { if (scene_) scene_->invalidate(); }
-    // Beats raise the pulse; it decays with elapsed time between frames.
+    // Beats raise the pulse, and the pulse decays with the time elapsed
+    // between frames.
     void decayPulse()
     {
         pulse_ *= std::exp(-std::max(0.0, frameClock_.restart() / double(msPerSecond)) / Pace::pulseDecay);
@@ -554,15 +586,16 @@ private:
         for (const QString& theme : {theme_, QStringLiteral("cocktail")})
             if (!wornTheme(theme) && !propBounds_.contains(theme))
                 propBounds_.insert(theme, frame.measure([&](QPainter& p) { drawHeld(p, theme, t); }));
-        // Who stands where, what the set asks to keep clear, and where each
-        // carried prop goes, decided once for the frame before anything is drawn.
+        // The cast's places, the set's regions to be kept clear and the place
+        // of each carried prop are decided once per frame, before any actor is
+        // drawn.
         cast_ = cast(currentAct(), w, h, u, t);
         regions_ = actRegions(currentAct(), cast_, w, h, u, t);
         placeProps(t);
-        // Frame::add executes each painter callback immediately and records its drawing.
-        // The controller itself is the seventh act. Each act is a fade group
-        // of the scene (scene::Fade): the act that comes on fades in,
-        // and the one it replaces fades out where it last stood.
+        // Frame::add runs each painter callback immediately and records its
+        // drawing. The controller itself is the seventh act. Each act is a
+        // fade group of the scene (scene::Fade): the act that comes on fades
+        // in, and the replaced act fades out where it was last drawn.
         {
             const auto act = frame.group(actGroup(currentAct()));
             if (currentAct() == QStringLiteral("matrix") && des_) { mirror_.refresh(des_); view_.submit(frame, mirror_, w, h, t, pulse_, devicePixelRatioF()); }
@@ -582,14 +615,15 @@ private:
         for (std::size_t i = firstActor; i < frame.sprites.size(); ++i) drawnActors_.emplace_back(frame.sprites[i].name, frame.sprites[i].bounds);
         ++frames_; drawMs_ = work.nsecsElapsed() / nsPerMs;
     }
-    // The act on the floor: the one the controller started last.
+    // Returns the act on the floor: the act started last by the controller.
     QString currentAct() const { return onStage_; }
-    // The scene's fade group of an act's actors.
+    // Returns the name of the scene's fade group for an act's actors.
     static QString actGroup(const QString& act) { return QStringLiteral("dance.act.") + act; }
-    // Whether the matrix act's lens enlarges the flow in focus. The board
-    // holds the one setting (DesBoard::Settings), which keeps across its
-    // layouts; the button shows it, the button and /matrica zumiraj set it
-    // here, and the handover carries it.
+    // Sets whether the matrix act's lens enlarges the flow in focus. The board
+    // holds the only copy of this setting (DesBoard::Settings), and the
+    // setting stays through the board's new layouts. The button shows the
+    // setting; the button and /matrica zumiraj set it here, and the handover
+    // passes it on to the next generation.
     void setLensZoom(bool on)
     {
         view_.setLensZoom(on);
@@ -601,20 +635,20 @@ private:
         }
         saveFormCycle(); invalidateScene();
     }
-    // Sets the lens's enlarging and says so: the setting "zumiranje" and
-    // /matrica zumiraj both answer through it.
+    // Sets the lens's enlarging and replies with the new state. The setting
+    // "zumiranje" and /matrica zumiraj both reply through this function.
     void zoomLens(bool on, party::CommandReply reply)
     {
         setLensZoom(on);
         reply(true, view_.lensZoom() ? QStringLiteral("Povećavanje aktivnog dijela je uključeno.")
                               : QStringLiteral("Povećavanje aktivnog dijela je isključeno; ostatak se samo zatamni."));
     }
-    // The lens button stands in the board's lower right corner while the
-    // matrix act is on stage (DesView::lensButtonPlace), placed by the rule
-    // for every act's control (party::placeControl): it moves inside
-    // the board out of any panel or control the stage shows there, such as
-    // the karaoke card, and is left out while no place on the board keeps
-    // clear of them.
+    // The lens button is in the board's lower right corner while the matrix
+    // act is on stage (DesView::lensButtonPlace). The rule for every act's
+    // control places it (party::placeControl): the button moves inside the
+    // board out of every panel or control shown there by the stage, such as
+    // the karaoke card, and stays hidden while placeControl does not find a
+    // clear place on the board.
     void placeLensButton()
     {
         if (!lensButton_) return;
@@ -636,11 +670,13 @@ private:
         }
         if (lensButton_->isVisible() != shown) { lensButton_->setVisible(shown); if (shown) booth::raiseInOrder({lensButton_}); }
     }
-    // A play triangle with a magnifying glass over its corner, in the board's
-    // colour; the button's own state says whether it is on. The icon takes
-    // lensIconShare of the button, at least smallestIcon pixels; off, it is
-    // faint and struck through. Its paths are its outline in shares of its
-    // size; its strokes are lensStroke and strikeStroke of it.
+    // The lens icon is a play triangle with a magnifying glass over its
+    // corner, in the board's colour, and it has a pixmap for each checked
+    // state of the button. The icon covers lensIconShare of the button, and at
+    // least smallestIcon pixels. When the button is off, the icon is faint
+    // (offInk) and struck through. The icon's paths give its outline in shares
+    // of its size, and its strokes are lensStroke and strikeStroke of its
+    // size.
     static constexpr double lensIconShare = .72, offInk = .45, lensStroke = .09, strikeStroke = .07;
     static constexpr int smallestIcon = 16;
     static QIcon lensIcon(int side)
@@ -665,9 +701,10 @@ private:
         }
         return icon;
     }
-    // The lens button: the board's paper at `ground` (hoverGround under the
-    // pointer), its edge in the board's colour at `edge`, wider and at
-    // checkedEdge while on, its corners a quarter of its side.
+    // The lens button's style: its background is the board's paper at alpha
+    // `ground` (hoverGround under the pointer), its edge is in the board's
+    // colour at alpha `edge`, wider and at checkedEdge while the button is on,
+    // and its corner radius is a quarter of its side.
     struct LensButton { static constexpr int ground = 200, hoverGround = 235, edge = 90, checkedEdge = 220, edgeWidth = 1, checkedWidth = 2, cornerShare = 4; };
     static QString lensButtonStyle(int side)
     {
@@ -680,16 +717,17 @@ private:
             .arg(rgba(ground, L::ground)).arg(L::edgeWidth).arg(rgba(edge, L::edge)).arg(side / L::cornerShare)
             .arg(L::checkedWidth).arg(rgba(edge, L::checkedEdge)).arg(rgba(ground, L::hoverGround));
     }
-    // Asks for an act, or for the next one in turn when none is named. The act
-    // on the floor gives way, its rule releases the floor, and the dispatcher
-    // lets the wanted act take it.
-    // A run that asked for the act gets its console lines from the binding.
+    // Asks for an act, or for the next act in turn when `act` is empty. The
+    // act on the floor gives way, its rule releases the floor, and the
+    // dispatcher lets the requested act take the floor. A run that asked for
+    // the act gets its console lines from the DesCommand (danceCommand_.post).
     qtra::DesOffer callAct(const QString& act = {}, const party::CommandCall* call = nullptr)
     {
         qtra::DesOffer offer; offer.accepted = offer.started = true;
         if (!act.isEmpty() && act == onStage_ && actToken_) return offer;
         if (!des_) {
-            // Without the controller the module still dances.
+            // Without the controller, the module switches the act itself and
+            // still dances.
             onStage_ = act.isEmpty() ? nextAct() : act;
             cycle_ = std::max(0, int(danceActs().indexOf(onStage_))); saveFormCycle(); invalidateScene();
             return offer;
@@ -697,19 +735,19 @@ private:
         const QJsonObject data = act.isEmpty() ? QJsonObject() : QJsonObject{{QStringLiteral("act"), act}};
         return call ? danceCommand_.post(des_, *call, data) : des_->post(danceCommand_.input(), data);
     }
-    // The act after the one on the floor, in the rotation's order.
+    // Returns the act after the one on the floor, in the rotation's order.
     QString nextAct() const { return danceActs().at((danceActs().indexOf(onStage_) + 1) % danceActs().size()); }
-    // The Magic box commands whose runs are events for the controller, each
+    // The Magic box commands whose runs post events to the controller, each
     // with its input.
     const party::DesCommand danceCommand_{QStringLiteral("ples"), QStringLiteral("dance")};
     const party::DesCommand confettiCommand_{QStringLiteral("konfeti"), QStringLiteral("confetti")};
-    // The dance's part of the party's discrete-event model: the acts share the
-    // floor, and the confetti cannons fire one volley at a time.
+    // Registers the dance's part of the party's discrete-event model: the acts
+    // share the floor, and the confetti cannons fire one volley at a time.
     void registerDes()
     {
         if (!des_) return;
-        // Nothing is evaluated inside a widget's drawing: the act's callbacks
-        // must not run inside the cube's paint.
+        // The controller does not evaluate inside a widget's drawing, because
+        // the act's callbacks must not run inside the cube's paint.
         des_->guard(this, party::drawingGuard(QStringLiteral("the dance's"), cube_));
         using namespace Qt::StringLiterals;
         using qtra::DesInput;
@@ -734,8 +772,9 @@ private:
                     des_->complete(job, part.id);
                 }, true, {}, true});
         }
-        // The dispatching rule for the floor: the act that was called, or the
-        // next one in the rotation. It finds the act by the job a rule starts.
+        // The dispatching rule for the floor picks the act that was called, or
+        // the next one in the rotation. It finds the act's choice by the job
+        // started by that choice's rule (the mark act.<name>).
         des_->setPolicy(this, danceCommand_.input(), [this](const DesToken& part, const std::vector<qtra::DesChoice>& choices) {
             QString wanted = part.data.value(QStringLiteral("act")).toString();
             if (wanted.isEmpty()) wanted = nextAct();
@@ -748,18 +787,19 @@ private:
         des_->addOutput(this, {u"volleys"_s, u"ispaljeno"_s, confetti, {}});
         des_->addJob(this, {u"volley"_s, u"salva"_s, confetti, [this](const DesToken& part) {
             burstStart_ = seconds(); ++bursts_; invalidateScene();
-            // /konfeti waits for this answer; a volley that a rule fed, such
-            // as the countdown's finale, has no run to answer.
+            // /konfeti waits for this answer. A volley fed by a rule, such as
+            // the countdown's finale, does not come from a run, so it is not
+            // answered.
             if (part.data.contains(u"run"_s))
                 if (const auto reply = volleyReplies_.take(qint64(part.data.value(u"run"_s).toDouble()))) reply(true, u"Konfeti!"_s);
             // The cannons stay busy until this volley's pieces have fallen
             // (endVolley).
             volleyToken_ = part.id;
         }, {}});
-        // The rules. Every act takes the floor from the dance input and gives
-        // it back when it ends; the confetti's input is also fed by the
-        // stage's countdown finale.
-        // What is wrong with them is in the controller's problems.
+        // The rules: every act takes the floor from the dance input and gives
+        // it back when it ends, and the stage's countdown finale also feeds
+        // the confetti's input. The controller lists any problem with these
+        // rules among its problems.
         des_->addRules(this, u"A = "_s + danceActs().join(QLatin1Char(' ')) + uR"(
             {A}.on:  dance ⊗ floor → act.{A}
             {A}.off: act.{A} → floor, acts
@@ -767,11 +807,11 @@ private:
             reload:  volley → cannons, volleys
         )"_s, dance);
     }
-    // The volley the cannons are firing ends in the first frame step after
-    // its pieces have fallen, Burst::life on the act's clock after it fired:
-    // the dance draws one volley at a time, so the next one waits for the
-    // pieces of this one instead of cutting them off in the air. A frame step
-    // runs outside the cube's paint, where the controller may evaluate.
+    // Ends the cannons' current volley in the first frame step after its
+    // pieces have fallen, Burst::life on the act's clock after it fired. The
+    // dance draws one volley at a time, so the next volley waits for the
+    // pieces of this one and does not cut them off in the air. A frame step
+    // runs outside the cube's paint, so the controller may evaluate there.
     void endVolley()
     {
         if (!volleyToken_ || !des_ || seconds() - burstStart_ < Burst::life) return;
@@ -795,8 +835,9 @@ private:
         const qint64 elapsed = (now - formStartedAt_) / formIntervalMs_;
         if (!elapsed) return;
         formStartedAt_ += elapsed * formIntervalMs_;
-        // One interval: the next act in turn, which the dispatcher picks. More
-        // than one, after a pause: the act that would be on by now.
+        // After one interval, the dispatcher picks the next act in turn. After
+        // more than one, following a pause, the act that would be on by now is
+        // called.
         if (elapsed == 1) callAct();
         else callAct(danceActs().at((cycle_ + elapsed % danceActs().size()) % danceActs().size()));
         saveFormCycle(); invalidateScene();
@@ -866,7 +907,8 @@ private:
         }
         keep();
     }
-    // The act's Magic box commands: /ples with one alias per act, and /konfeti.
+    // Registers the dance's Magic box commands: /ples with one alias per act,
+    // and /konfeti.
     void registerCommands()
     {
         if (!commands_) return;
@@ -876,16 +918,18 @@ private:
         for (const auto& [croatian, act] : names) { aliases << croatian; choices << croatian; jumps << QStringLiteral("/") + croatian; }
         choices << QStringLiteral("auto") << QStringLiteral("zadrži");
         // Resuming the rotation and holding the act only set the dance's own
-        // timer and never post to its input, so a blocked input does not mark
-        // them.
+        // timer and do not post to its input, so a blocked input does not mark
+        // them as blocked.
         const QStringList free{QStringLiteral("auto"), QStringLiteral("zadrži"), QStringLiteral("hold")};
-        // The help names every act's own command, from the same table.
+        // The help text lists every act's own command, built from the same
+        // table.
         const QString last = jumps.takeLast();
         commands_->add(this, {danceCommand_.name(), aliases, QStringLiteral("<ples>|auto|zadrži"),
             QStringLiteral("Mijenja ples; %1 i %2 odmah skaču na njega; %3 zumiraj uključeno|isključeno uključuje i isključuje povećavanje aktivnog dijela")
                 .arg(jumps.join(QStringLiteral(", ")), last, QStringLiteral("/") + matrixWord()), QStringLiteral("Ples"), choices,
             [this, names, choices](const party::CommandCall& call, party::CommandReply reply) {
-                // "/kolo" names the act itself; "/ples kolo" names it as an argument.
+                // "/kolo" gives the act as the command word, and "/ples kolo"
+                // gives it as an argument.
                 const QString word = party::foldCommand(call.word) == party::foldCommand(danceCommand_.name())
                     || party::foldCommand(call.word) == QStringLiteral("dance") ? call.arguments : call.word;
                 const QString folded = party::foldCommand(word.simplified());
@@ -905,7 +949,8 @@ private:
                     if (folded == party::foldCommand(croatian) || folded == name) act = name;
                 const qint64 now = QDateTime::currentMSecsSinceEpoch();
                 if (!act.isEmpty()) {
-                    // Jump to the act; the automatic rotation continues from it.
+                    // Jumps to the act; the automatic rotation continues from
+                    // it.
                     act_ = QStringLiteral("auto"); formStartedAt_ = now;
                     const auto offer = callAct(act, &call);
                     if (!offer.accepted) { reply(false, QStringLiteral("Ples nije promijenjen: ") + party::DesCommand::refusal(offer) + QLatin1Char('.')); return; }
@@ -922,7 +967,7 @@ private:
                 }
                 saveFormCycle(); invalidateScene();
             }, [this, names] {
-                // The act on stage, or "samo kolo" while one is held.
+                // Shows the act on stage, or "samo kolo" while an act is held.
                 QString shown = currentAct();
                 for (const auto& [croatian, act] : names) if (act == shown) shown = croatian;
                 return act_ == QStringLiteral("auto") ? shown : QStringLiteral("samo ") + shown;
@@ -950,22 +995,18 @@ private:
                 reply(false, QStringLiteral("Konfeti nisu ispaljeni: ") + party::DesCommand::refusal(offer) + QLatin1Char('.'));
             }, {}, confettiCommand_.blockedHook(des_)});
     }
-    // Two confetti cannons in the bottom corners. Each piece leaves its cannon
-    // at its own moment, angle and speed; air drag slows it, gravity turns it
-    // back down, and it flips as it falls. Every piece is a front actor of its
-    // own, drawn over the whole stage, so the scene's atlas holds each piece in
-    // a slot of its own size.
-    // Places every carried prop of the frame, in cast order: each prop keeps
-    // clear of the regions except its own carrier's, and of the props placed
-    // before it. When moving scenery takes a held prop's place it changes hand,
-    // height or size, and the drawn prop follows by the motion rule (scene::motion).
+    // Places every carried prop of the frame, in cast order. Each prop keeps
+    // clear of the act's regions except its own carrier's, of the stage's
+    // panels and of the props placed before it. When moving scenery takes a
+    // held prop's place, the prop changes hand, height or size, and the drawn
+    // prop follows by the motion rule (scene::motion).
     void placeProps(double t)
     {
         const QHash<QString, PropPlacement> previous = placements_;
         placements_.clear();
-        std::vector<Obstacle> placed;   // device pixels
-        // The stage's own panels over the set, such as the card of the song
-        // playing, which a prop raised overhead could otherwise reach.
+        std::vector<Obstacle> placed;   // the pane's logical pixels
+        // The stage's own panels over the set, such as the card of the playing
+        // song: a prop raised overhead could otherwise reach them.
         const std::vector<party::KeepClear> panels = formations_ ? formations_->panels() : std::vector<party::KeepClear>{};
         for (const auto& performer : cast_) {
             if (!performer.carries) continue;
@@ -979,8 +1020,9 @@ private:
             PropPlacement place = placeProp(performer, propTheme(performer.toast), obstacles,
                                             last == previous.constEnd() ? nullptr : &*last);
             if (!place.worn) {
-                // A prop of another theme, such as a toast's glass, appears in
-                // its place; the same prop moves there from where it was drawn.
+                // A prop of another theme, such as a toast's glass, appears at
+                // its place at once; the same prop moves there from where it
+                // was last drawn.
                 auto& motion = propMotion_[performer.name];
                 if (motion.theme != place.theme) motion = {place.theme, {}, {}};
                 const QPointF target = place.grip;
@@ -991,7 +1033,8 @@ private:
                 place.speed = scene::motion::pixelsPerSecond(motion.grip, performer.scale);
                 place.resizing = motion.scale.rate();
                 if (place.moving) {
-                    // On its way the prop reports what it crosses where it is drawn.
+                    // While it moves, the prop reports the obstacles crossed
+                    // at its drawn place.
                     const QRectF shape = propBounds_.value(place.theme);
                     place.box = QRectF(place.grip + place.scale * shape.topLeft(), place.scale * shape.size());
                     double area = 0;
@@ -1002,14 +1045,15 @@ private:
             placements_.insert(performer.name, place);
             placed.push_back({QStringLiteral("prop.") + performer.name, performer.upper().mapRect(place.box)});
         }
-        // A carrier that put its prop down, or wears it, starts afresh.
+        // The motion of a carrier that put its prop down, or that wears it, is
+        // dropped, so its next held prop starts afresh.
         for (auto it = propMotion_.begin(); it != propMotion_.end();)
             if (const auto held = placements_.constFind(it.key()); held == placements_.constEnd() || held->worn) it = propMotion_.erase(it);
             else ++it;
-        // The props as drawn in this frame, published with the act's other
-        // regions; the stage reads them with the marks before the next frame
-        // is drawn, and its clearRules decide which kinds its visiting robots
-        // keep clear of: the act's text, while they pass props by depth.
+        // The props as drawn in this frame are published with the act's other
+        // regions. The stage reads them with the marks before the next frame
+        // is drawn, and its clearRules make its visiting robots keep clear of
+        // the act's text and pass props by depth.
         propRegions_.clear();
         for (const auto& prop : placed) propRegions_.push_back({prop.name, prop.box, true, QStringLiteral("prop")});
         regionReport_ = {};
@@ -1026,13 +1070,16 @@ private:
         const auto found = placements_.constFind(performer.name);
         return found == placements_.constEnd() ? nullptr : &*found;
     }
-    // A volley of the confetti cannons: `pieces` pieces shot from the two
-    // bottom corners (cannonX from each side, cannonRow down) over `life`
-    // seconds, fading over the last `fade`. Each piece draws three spreads
-    // from the fractional parts of i times an irrational number: its angle
-    // (angle to angle + angleSpread degrees), its speed (in pane heights a
-    // second) and its delay; it slows by `drag` and falls by `gravity` pane
-    // heights per second squared, flips and spins.
+    // A volley of the two confetti cannons in the bottom corners (cannonX from
+    // each side, cannonRow down): `pieces` pieces over `life` seconds, fading
+    // over the last `fade` seconds. Each piece leaves its cannon at its own
+    // moment, angle and speed, taken from the fractional parts of i times an
+    // irrational number: its angle (from `angle` to angle + angleSpread
+    // degrees), its speed (in pane heights a second) and its delay. Air drag
+    // (`drag`) slows a piece, gravity (`gravity` pane heights per second
+    // squared) turns it back down, and it flips and spins as it falls. Every
+    // piece is a front actor of its own, drawn over the whole stage, so the
+    // scene's atlas holds each piece in a slot of its own size.
     struct Burst {
         static constexpr int pieces = 120;
         static constexpr double life = 4.6, fade = 1.1, firstSpread = .6180340, secondSpread = .4142136, secondFrom = .3, thirdSpread = .7320508, thirdFrom = .7;
@@ -1065,18 +1112,18 @@ private:
             });
         }
     }
-    // The act's clock in seconds, which the dancers' motion and the confetti
-    // follow. A new generation continues it from the handover (resume). A
-    // test can set it (clockSeconds) to reach a moment of an act, such as the
-    // stadium card.
+    // Returns the act's clock in seconds; the dancers' motion and the confetti
+    // follow it. A new generation continues it from the handover (resume), and
+    // a test can set it (clockSeconds) to reach a moment of an act, such as
+    // the stadium card.
     double seconds() const { return clock_.elapsed() / double(msPerSecond) + clockOffset_; }
     KoloSet koloSet(double w, double h) const
     {
         using K = KoloAct;
         return {QPointF(w * K::centreX, h * K::centreRow), w * K::radiusX, h * K::radiusY};
     }
-    // The acts' text areas. The drawing and the keep-clear regions published
-    // with the marks use these same boxes.
+    // These functions return the acts' text areas. The drawing and the
+    // keep-clear regions published with the marks use the same boxes.
     QRectF tramSignPanel(const TramSet& set, double u) const
     {
         using T = TramAct;
@@ -1102,8 +1149,9 @@ private:
         using C = CongaAct;
         return {w * (progress * C::pathSpan + C::pathFrom), h * (C::pathRow + C::pathWave * std::sin(progress * 2 * pi + t * C::pathSpeed))};
     }
-    // How far along the conga's path the line's `place`-th dancer is: the
-    // robots are places 0 to 5, the walkers who join the end follow them.
+    // Returns the progress along the conga's path of the dancer at `place` in
+    // the line: the robots are places 0 to 5, and the walkers who join the end
+    // of the line follow them.
     static double congaProgress(double t, int place) { using C = CongaAct; return fraction(C::start + t * C::speed - place * C::spacing); }
     Performer fanPerformer(const QString& name, QPointF at, double scale, double lift, int id, bool carries, int handSide) const
     {
@@ -1126,9 +1174,9 @@ private:
     // The conga's leader and its fourth robot carry props; the fourth toasts.
     static bool congaCarries(int robot) { return robot == 0 || robot == 3; }
     static bool congaToasts(int robot) { return robot == 3; }
-    // The performers of an act that can carry props, in drawing order. The
-    // kolo's dancers hold hands and the tram's passengers ride inside it, so
-    // those acts have none.
+    // Returns the performers of an act that can carry props, in drawing order.
+    // The kolo's dancers hold hands and the tram's passengers ride inside the
+    // tram, so the list is empty for those acts.
     std::vector<Performer> cast(const QString& act, double w, double h, double u, double t) const
     {
         std::vector<Performer> performers;
@@ -1161,9 +1209,10 @@ private:
                 (S::recordRadius + S::recordBreath * std::sin(phase) + S::recordPulse * pulse_) * u};
     }
     static QRectF discBox(const Disc& disc) { return QRectF(disc.center - QPointF(disc.radius, disc.radius), QSizeF(2, 2) * disc.radius); }
-    // Everything on the set that something keeps clear of, by kind: the act's
-    // text, its performers and its scenery. The marks publish these; the act's
-    // props keep clear of all of them and visiting performers of the text.
+    // Returns the regions of the set to be kept clear, by kind: the act's
+    // text, its performers and its scenery. The marks publish these regions;
+    // the act's props keep clear of all of them, and visiting performers keep
+    // clear of the text.
     std::vector<party::KeepClear> actRegions(const QString& act, const std::vector<Performer>& performers,
                                                    double w, double h, double u, double t) const
     {
@@ -1171,8 +1220,10 @@ private:
         if (act == QStringLiteral("tram")) {
             regions.push_back({QStringLiteral("dance.tram.sign"), tramSignPanel(tramSet(w, h, u, t), u), true});
         } else if (act == QStringLiteral("stadium")) {
-            // The card is announced before it fades in, so performers move
-            // away before it shows. Half its outline lies outside its box.
+            // The card's region is published cardLead seconds before the card
+            // fades in, so performers move away before it shows. Half of the
+            // card's outline lies outside its box, so the region is grown by
+            // that half.
             using S = StadiumAct;
             const double phase = stadiumCardPhase(t), rim = stadiumCardOutline(u) / 2;
             if (phase >= S::cardFrom - S::cardLead && phase < S::cardUntil + S::cardLead)
@@ -1189,8 +1240,8 @@ private:
                                    QStringLiteral("scenery")});
         return regions;
     }
-    // Marks for visiting performers. Each act places them where they take part
-    // in its scene instead of standing in its dancers' path.
+    // Returns the marks for visiting performers. Each act places them where
+    // they take part in its scene and stay out of its dancers' path.
     party::Formation formation() const
     {
         party::Formation result;
@@ -1231,7 +1282,8 @@ private:
             result.flyers.push_back({congaPoint(w, h, t, fraction(C::start + t * C::speed + C::flyerAhead)), h * C::flyerAltitude, 1, true});
             result.laneY = h * C::laneRow; result.laneAltitude = h * C::laneAltitude;
         } else if (act == QStringLiteral("stadium")) {
-            // Walkers stand in the aisle between the rows; the flyer films the crowd.
+            // The walkers wait in the aisle between the rows; the flyer films
+            // the crowd.
             using S = StadiumAct;
             const double s = t * S::filmSpeed;
             result.walkers = {{QPointF(w * S::walkerX, h * S::aisle), 0, 1, false}, {QPointF(w * (1 - S::walkerX), h * S::aisle), 0, -1, false}};
@@ -1259,8 +1311,9 @@ private:
         result.keepClear.insert(result.keepClear.end(), propRegions_.begin(), propRegions_.end());
         return result;
     }
-    // The palette the acts colour their parts from: a song's revision turns
-    // it, and a warm song starts warmShift colours along.
+    // Returns a colour of the palette used by the acts for their parts. Each
+    // new song turns the palette by one colour, and while the scene's palette
+    // is not "ice", the palette starts warmShift colours further along.
     QColor color(int index) const
     {
         static const std::array<QColor, 4> palette{QColor("#63efff"), QColor("#ff6bc9"), QColor("#ffd166"), QColor("#8b81ff")};
@@ -1355,7 +1408,8 @@ private:
         return themes;
     }
     // The headphones, fitted to a head box: a cup over each side of the head
-    // and the band over its top. Drawing and placement both read this.
+    // and the band over its top. Both the drawing and the placement read this
+    // shape.
     struct WornShape { QRectF left, right, box; QPainterPath band; double bandPen = 0, cupPen = 0; };
     // The headphones' measures as shares of the head: a cup's width and
     // height (at least cupAspect times its width), how far each cup reaches
@@ -1382,8 +1436,9 @@ private:
             | shape.right.adjusted(-c, -c, c, c);
         return shape;
     }
-    // Each cup covers its side of the head at the head's height, and the band
-    // rises above the head.
+    // Returns whether the headphones fit: each cup covers its side of the head
+    // at the head's height, the band rises above the head, and the whole is
+    // less than `widest` times as wide as the head.
     static bool wornFits(const WornShape& shape, const QRectF& head)
     {
         const auto covers = [&](const QRectF& cup, double edge) {
@@ -1392,17 +1447,9 @@ private:
         return covers(shape.left, head.left()) && covers(shape.right, head.right()) && shape.box.top() < head.top()
             && shape.box.width() < head.width() * Headphones::widest;
     }
-    // Where a prop goes on its carrier, clear of the carrier's own head and
-    // body and of every obstacle: the act's other performers, its scenery,
-    // its text and the props placed before this one. A worn prop takes the
-    // carrier's head box. A held prop is tried beside the body on the
-    // carrying hand's side, then on the other side, then raised above the
-    // head on either side, at each scale from the largest down; the first
-    // free place wins. The side and pose it had last frame are tried first, so
-    // a prop changes hands only when its place is taken. Where nothing is
-    // free, the place with the least overlap wins and its collisions are named.
-    // What `box` crosses, in the carrier's units: the obstacles and, when
-    // `own`, the carrier's head and body. `area` is the area crossed.
+    // Returns the names of the obstacles crossed by `box`, in the carrier's
+    // units, and with `own` also the carrier's head and body; `area` receives
+    // the crossed area.
     static QStringList crossings(const Performer& carrier, const QRectF& box, bool own, const std::vector<Obstacle>& obstacles, double& area)
     {
         QStringList names; area = 0;
@@ -1414,6 +1461,16 @@ private:
         for (const auto& obstacle : obstacles) hit(obstacle.name, obstacle.box);
         return names;
     }
+    // Returns the place of a prop on its carrier, clear of the carrier's own
+    // head and body and of every obstacle: the act's other performers, its
+    // scenery, its text, the stage's panels and the props placed before this
+    // one. A worn prop takes the carrier's head box. A held prop is tried
+    // beside the body on the carrying hand's side, then on the other side,
+    // then raised above the head on either side, at each scale from the
+    // largest down, and the first free place wins. The side and pose from the
+    // last frame are tried first, so a prop changes hands only when its place
+    // is taken. When every place overlaps something, the place with the least
+    // overlap wins, and its collisions are listed.
     PropPlacement placeProp(const Performer& carrier, const QString& theme, const std::vector<Obstacle>& obstacles,
                             const PropPlacement* last) const
     {
@@ -1421,8 +1478,9 @@ private:
         const auto collisions = [&](const QRectF& box, bool own, double& area) { return crossings(carrier, box, own, obstacles, area); };
         double area = 0;
         if (place.worn) {
-            // A worn prop moves with the head, so whatever crosses it crosses
-            // the head too. Its crossings are reported; it is placed by fitting.
+            // A worn prop moves with the head, so an obstacle that crosses it
+            // crosses the head too. Its crossings are reported, but it is
+            // placed by fitting (wornFits) and does not move away from them.
             const WornShape shape = headphonesAround(carrier.head);
             place.box = shape.box; place.collisions = collisions(shape.box, false, area);
             place.ok = wornFits(shape, carrier.head);
@@ -1441,11 +1499,15 @@ private:
         for (const double scale : heldScales) for (const Pose& pose : poses) {
             PropPlacement candidate = place; candidate.scale = scale; candidate.side = pose.side; candidate.raised = pose.raised;
             if (pose.raised) {
-                // Held up beside the top of the head, the prop's base just above it.
+                // Raised: the prop is held up beside the top of the head, with
+                // its base just above the head.
                 candidate.grip = QPointF(pose.side * carrier.head.width() / 2,
                                          carrier.own().top() - propMargin - scale * std::max(0.0, shape.bottom()));
             } else {
-                // Out on this side just far enough that the prop clears the head and the body.
+                // Beside the body: the hand reaches out on this side just far
+                // enough for the prop to clear the head and the body, and at
+                // least as far as its natural reach; a pose that needs more
+                // than maxReach is skipped.
                 const double clear = pose.side > 0 ? carrier.own().right() + propMargin : carrier.own().left() - propMargin;
                 const double inward = pose.side > 0 ? -shape.left() : shape.right();
                 const double out = std::max(carrier.reach, pose.side * clear + scale * inward);
@@ -1460,7 +1522,8 @@ private:
         return best;
     }
     // Draws a placed prop on its carrier, in the carrier's upper-body units,
-    // and reports the placement in the dance's status, in device pixels.
+    // and reports the placement in the dance's status, in the pane's logical
+    // pixels.
     void drawPlacedProp(QPainter& p, const Performer& carrier, const PropPlacement& place, double t)
     {
         if (place.worn) {
@@ -1490,9 +1553,9 @@ private:
             {QStringLiteral("collisions"), QJsonArray::fromStringList(place.collisions)},
             {place.worn ? QStringLiteral("fits") : QStringLiteral("clear"), place.ok}});
     }
-    // A held prop sways by `sway` degrees at swaySpeed, drawn with `stroke`
-    // wide edges; each theme's own colours are named here, its shape stays
-    // written in drawHeld() as its outline in prop units.
+    // A held prop sways by `sway` degrees at swaySpeed and is drawn with edges
+    // `stroke` wide. Each theme's own colours are defined here, and its shape
+    // is written in drawHeld() as its outline in prop units.
     struct HeldProp {
         static constexpr double sway = 3, swaySpeed = .6, stroke = 5;
         static QColor bottle() { return QColor("#087c68"); }
@@ -1506,7 +1569,8 @@ private:
         static QColor flameEdge() { return QColor("#ffc575"); }
         static QColor flameCore() { return QColor("#ffde72"); }
     };
-    // A held prop at its grip, in prop units: it rises from (0, 0).
+    // Draws a held prop at its grip, in prop units; the prop rises from the
+    // origin.
     void drawHeld(QPainter& p, const QString& theme, double t)
     {
         using H = HeldProp;
@@ -1609,9 +1673,9 @@ private:
             });
         }
     }
-    // A conga robot's head, body and what rises above its head, in its own
-    // units: the leader's head is a disc under a hat, the others' heads are
-    // rounded boxes under an antenna.
+    // A conga robot's head, body and the part above its head, in its own
+    // units: the leader's head is a disc under a hat, and the other robots'
+    // heads are rounded boxes under an antenna.
     static QRectF congaHead(int robot) { return robot == 0 ? QRectF(-34, -147, 68, 68) : QRectF(-30, -132, 60, 39); }
     static QRectF congaBody() { return QRectF(-25, -88, 50, 53); }
     static QRectF congaHat(int robot) { return robot == 0 ? QRectF(-15, -171, 30, 26) : QRectF(-10, -153, 20, 22); }
@@ -1620,7 +1684,8 @@ private:
         using C = CongaAct;
         QPainterPath trail;
         for (int point = 0; point <= C::trailPoints; ++point) {
-            // The trail spans the pane: the path's progress for x from 0 to 1.
+            // The trail's points take the path's progress at x from 0 to 1 of
+            // the width, so the trail spans the pane.
             const QPointF at = congaPoint(w, h, t, (point / double(C::trailPoints) - C::pathFrom) / C::pathSpan) + QPointF(0, C::trailDrop * u);
             point ? trail.lineTo(at) : trail.moveTo(at);
         }
@@ -1715,7 +1780,8 @@ private:
                 p.restore();
             });
             frame.stand(QStringLiteral("dance.kolo.dancer.%1").arg(d.id), d.foot.y() / h, [&](QPainter& p) {
-                // Each dancer keeps both arms at the shared hand coordinates.
+                // Each dancer's arms end at the hands it shares with its two
+                // neighbours.
                 p.setPen(QPen(opacity(color(d.id), K::armInk), K::armWidth * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                 for (const auto& hand : {hands[(d.id + K::dancers - 1) % K::dancers], hands[d.id]}) {
                     const double side = hand.x() < d.shoulder.x() ? -1 : 1;
@@ -1749,7 +1815,8 @@ private:
     void submitTram(scene::Frame& frame, double w, double h, double u, double t)
     {
         using T = TramAct;
-        // A travelling city backdrop and one large blue tram, with dancing passengers.
+        // The act draws a travelling city backdrop and one large blue tram
+        // with dancing passengers.
         for (int building = 0; building < T::buildings; ++building) {
             const double x = w * (fraction(building / double(T::buildings) - t * T::citySpeed) * T::citySpan + T::cityFrom);
             const double height = (T::buildingHeight + (building * int(T::buildingStep)) % int(T::buildingSpread)) * u, bottom = h * T::cityBottom;
@@ -1790,7 +1857,8 @@ private:
             p.setPen(QPen(T::wireInk(), T::wireWidth * u));
             p.drawLine(QPointF(0, set.wire), QPointF(w, set.wire));
         });
-        // The car stands on its rails; the wire above it does not stand.
+        // frame.stand gives the car its floor point on the rails, and the wire
+        // above it is added with a depth only (frame.add).
         frame.stand(QStringLiteral("dance.tram.body"), rail / h, [&](QPainter& p) {
             // The pole runs from the roof to the wire.
             p.setPen(QPen(T::wireInk(), T::wireWidth * u));
@@ -1828,12 +1896,12 @@ private:
             p.drawRoundedRect(QRectF(x + T::taillampInset * u, y + T::lampY * u, T::taillampWidth * u, T::lampHeight * u), T::lampCorner * u, T::lampCorner * u);
         });
     }
-    // The act's confetti drift over the whole stage, photographs and captions
-    // included, so each piece is a front actor rather than part of scene depth.
-    // The drifting confetti: `pieces` pieces rising from below the pane
-    // (from `bottom` across `rise` of its height), each at its own speed,
-    // spread across the width by the fractional parts of i times irrational
-    // numbers and swaying; they spin, and glow with the energy and the beat.
+    // The drifting confetti: `pieces` pieces rise from below the pane (from
+    // `bottom` across `rise` of its height), each at its own speed, spread
+    // across the width by the fractional parts of i times irrational numbers,
+    // and swaying. They spin, and they glow with the energy and the beat. The
+    // confetti drift over the whole stage, photographs and captions included,
+    // so each piece is a front actor, outside the scene's depth order.
     struct Confetti {
         static constexpr int pieces = 24, speeds = 5, spins = 9, lengths = 6;
         static constexpr double ageSpread = .61803398875, speed = .025, speedStep = .002, xSpread = .754877666, sway = .027, swaySpeed = .3;
@@ -1863,20 +1931,20 @@ private:
     QPointer<qtra::Des> des_;
     bool quitting_ = false;   // the application is about to quit (aboutToQuit)
     party::DesView view_;
-    qtra::DesMirror mirror_;   // the controller as the board reads it
+    qtra::DesMirror mirror_;   // the mirror of the controller's state, read by the board
     QString onStage_ = QStringLiteral("disco");
     QPointer<QPushButton> lensButton_;
-    party::ControlPlace lensPlace_;   // where the lens button stands, and the stage panel it keeps clear of
+    party::ControlPlace lensPlace_;   // the lens button's place (party::ControlPlace), with the name of the covered panel
     quint64 actToken_ = 0;
     bool resumeStoppedAct_ = false;
     QHash<qint64, party::CommandReply> volleyReplies_;
     qint64 volleyRuns_ = 0;
-    quint64 volleyToken_ = 0;   // the volley the cannons are firing (endVolley)
+    quint64 volleyToken_ = 0;   // the token of the volley being fired by the cannons (endVolley)
     double burstStart_ = -100; int bursts_ = 0;
     QTimer poll_; QElapsedTimer clock_, frameClock_; QLocalSocket socket_;
     double clockOffset_ = 0;
-    // The act's clock the last frame was drawn at, and where that frame drew
-    // each of the dance's actors.
+    // The act's clock at the last drawn frame, and the box of each of the
+    // dance's actors in that frame.
     double drawnClock_ = 0;
     std::vector<std::pair<QString, QRect>> drawnActors_;
     QByteArray buffer_, bytes_; QString stateFile_, socketPath_, audioError_, stateError_, act_, songKey_;
@@ -1889,18 +1957,20 @@ private:
 };
 
 QPointer<PartyDance> dance;
-// What a change to the host keeps of the dance (module_handover.h): the lens
-// setting, the act timer (its interval and where in it the rotation is) and
-// the act clock the dancers move by, which a new generation continues.
+// QTRA_KEEP lists the status fields that agentctl compares before and after a
+// change to the host (module_handover.h): the lens setting, the act timer's
+// interval and the rotation's position in it must be equal, and the act clock
+// must be the same or larger, because a new generation continues all of them.
 QTRA_KEEP(R"({"requests": [{"request": {"status": true},
     "fields": {"lensZoom": "equal", "formIntervalMs": "equal", "formPhaseMs": "equal", "clockSeconds": "rising"}}]})");
 constexpr const char* descriptorName = "LARICS procedural party dance";
 module_handover::Keeper keeper;
-// Everything a new generation needs to come up as this one is, in the fields
-// of a run request (module_handover.h). "resume" is what it continues from
-// rather than sets: the act, its cycle and the form timer as they run, the
-// act's clock with the wall time it was read at and the confetti's start on
-// that clock, and the song and theme the props follow.
+// Returns the fields of a run request that bring a new generation up in this
+// generation's state (module_handover.h). The new generation continues from
+// the values in "resume" and does not set them anew: the act, its cycle and
+// the form timer as they run, the act's clock with the wall time of its
+// reading and the confetti's start on that clock, and the song and theme
+// followed by the props.
 QJsonObject handover(const PartyDance& d)
 {
     return {{QStringLiteral("stateFile"), d.stateFile_}, {QStringLiteral("agentSocket"), d.socketPath_},
@@ -1924,9 +1994,9 @@ void PartyDance::keep()
 void release(const RuntimeAgentHost* host)
 {
     if (!host || host->abi_version != RUNTIME_AGENT_ABI) return;
-    // The descriptor declares the gui executor, and the host runs and
-    // releases the module there only, so its widget is built and deleted on
-    // the GUI thread and never inside the cube's paint.
+    // The descriptor declares the gui executor, and the host runs and releases
+    // the module only there, so the module's widget is built and deleted on
+    // the GUI thread and not inside the cube's paint.
     if (!dance) { host->complete_json(host->invocation_context, "{\"removed\":false}"); return; }
     keeper.writeLast(handover(*dance));
     delete dance.data();
@@ -1942,17 +2012,18 @@ void run(const RuntimeAgentHost* host)
     if (request.value(QStringLiteral("handover")).toBool()) {
         module_handover::complete(host, dance ? handover(*dance) : module_handover::handed(host, descriptorName)); return;
     }
-    // Reads only (module_handover.h): no installed mark, no handover write.
+    // A status request only reads (module_handover.h): it does not mark the
+    // generation installed or write the handover entry.
     if (request.value(QStringLiteral("status")).toBool()) {
         module_handover::complete(host, dance ? dance->status() : QJsonObject{{QStringLiteral("active"), false}}); return;
     }
     if (request.value(QStringLiteral("restore")).toBool()) { release(host); return; }
     keeper.attach(host, descriptorName);
-    // A generation coming up takes what the previous one handed over as
-    // defaults under the request's own fields. With "resume" it continues the
-    // act, its cycle and the form timer where they are, so the fields that
-    // would set them anew, and restart the timer, are not applied from the
-    // handover.
+    // A generation coming up uses the previous generation's handover as
+    // defaults under the request's own fields. With "resume", it continues the
+    // act, its cycle and the form timer where they are, so the fields of the
+    // handover that would set them anew and restart the timer (act, startAct
+    // and formSeconds) are dropped.
     const bool comingUp = !dance;
     if (comingUp) {
         QJsonObject handed = module_handover::handed(host, descriptorName);
@@ -1960,7 +2031,8 @@ void run(const RuntimeAgentHost* host)
             for (const char* field : {"act", "startAct", "formSeconds"}) handed.remove(QLatin1String(field));
         request = module_handover::withHandover(handed, request);
     }
-    // Read when this generation comes up; a running one has nothing to resume.
+    // resume is used only when this generation comes up (new PartyDance
+    // below); a running generation ignores it.
     const QJsonObject resume = request.take(QStringLiteral("resume")).toObject();
     if (request.contains(QStringLiteral("act"))) {
         const QString act = request.value(QStringLiteral("act")).toString();
@@ -1973,7 +2045,7 @@ void run(const RuntimeAgentHost* host)
     }
     if (request.contains(QStringLiteral("clockSeconds"))) {
         const auto value = request.value(QStringLiteral("clockSeconds"));
-        constexpr qint64 latestClock = 1000000;   // the act clock a test may set, in seconds
+        constexpr qint64 latestClock = 1000000;   // the latest act clock allowed in a test's clockSeconds, in seconds
         if (!value.isDouble() || !std::isfinite(value.toDouble()) || value.toDouble() < 0 || value.toDouble() > latestClock) {
             host->fail(host->invocation_context, QStringLiteral("clockSeconds must be a number from 0 to %1").arg(latestClock).toUtf8().constData()); return;
         }
