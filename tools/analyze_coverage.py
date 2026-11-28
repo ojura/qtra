@@ -113,13 +113,13 @@ def symbols(binary: pathlib.Path) -> list[tuple[int, str | None, str]]:
     nm --defined-only lists them: FILE and section symbols are left out. An
     unreadable file has an empty list."""
     try:
-        data = elf_file.read(binary)
-        sections = elf_file.sections(data)
-        table = elf_file.table_symbols(data, ".symtab")
+        image = elf_file.Image(elf_file.read(binary))
+        sections = image.sections
+        table = image.table_symbols(".symtab")
     except UNREADABLE:
         return []
     return [(symbol.value, function_kind(symbol, sections), symbol.name) for symbol in table
-            if symbol.section != elf_file.SHN_UNDEF and symbol.section < len(sections)
+            if symbol.in_section
             and symbol.kind not in ("FILE", "SECTION") and symbol.name]
 
 
@@ -127,12 +127,12 @@ def dynamic_functions(binary: pathlib.Path) -> set[str]:
     """Return the names of the global functions in the dynamic symbol table
     (nm -D --defined-only lists them as T, W or i)."""
     try:
-        data = elf_file.read(binary)
-        sections = elf_file.sections(data)
-        table = elf_file.table_symbols(data, ".dynsym")
+        image = elf_file.Image(elf_file.read(binary))
+        sections = image.sections
+        table = image.table_symbols(".dynsym")
     except UNREADABLE:
         return set()
-    return {symbol.name for symbol in table if symbol.section != elf_file.SHN_UNDEF and symbol.name
+    return {symbol.name for symbol in table if symbol.in_section and symbol.name
             and function_kind(symbol, sections) == "global"}
 
 
@@ -505,14 +505,14 @@ def defined_functions(objects: list[dict[str, object]],
         output = str(entry["output"])
         path = pathlib.Path(str(entry.get("directory", build_dir))) / output
         try:
-            data = elf_file.read(path)
-            sections = elf_file.sections(data)
-            table = elf_file.table_symbols(data, ".symtab")
+            image = elf_file.Image(elf_file.read(path))
+            sections = image.sections
+            table = image.table_symbols(".symtab")
         except UNREADABLE:
             continue
         for symbol in table:
             # nm's T, t, W and w: a function, an indirect function excepted.
-            if (symbol.section != elf_file.SHN_UNDEF and symbol.name and symbol.kind != "IFUNC"
+            if (symbol.in_section and symbol.name and symbol.kind != "IFUNC"
                     and function_kind(symbol, sections) is not None):
                 defined_in.setdefault(symbol.name, []).append(output)
     return defined_in

@@ -135,14 +135,17 @@ class Defined:
 
 def defined_in(obj: pathlib.Path) -> dict[str, Defined]:
     """Return the functions and objects defined in an object file, by name."""
-    data = obj.read_bytes()
-    sections = elf_file.sections(data)
+    image = elf_file.Image(obj.read_bytes())
     found: dict[str, Defined] = {}
-    for symbol in elf_file.table_symbols(data, ".symtab"):
-        if (symbol.section in (elf_file.SHN_UNDEF, elf_file.SHN_ABS)
-                or symbol.kind not in ("FUNC", "OBJECT", "TLS") or not symbol.name):
+    for symbol in image.table_symbols(".symtab"):
+        if symbol.kind not in ("FUNC", "OBJECT", "TLS") or not symbol.name:
             continue
-        section = sections[symbol.section].name if symbol.section < len(sections) else ""
+        if not symbol.in_section:
+            if symbol.section in (elf_file.SHN_UNDEF, elf_file.SHN_ABS):
+                continue
+            raise refuse(symbol.name, "the object does not record a section for this definition",
+                         "compile the concrete definition into its own section")
+        section = image.sections[symbol.section].name
         definition = Defined(symbol.name, symbol.kind, symbol.binding, symbol.size, section, symbol.section, symbol.value)
         if found.setdefault(symbol.name, definition) != definition:
             raise refuse(symbol.name, f"several definitions in {obj} have this name",
@@ -593,6 +596,9 @@ def object_content(path: pathlib.Path, defined: Defined) -> tuple[bytes, list[tu
                      "provide an object with the definition in a section")
     section = obj.sections[index]
     start = defined.value
+    if not 0 <= start <= section.size - defined.size:
+        raise refuse(defined.name, "the symbol range does not fit in its section",
+                     "provide the complete object and its symbol table")
     raw = bytearray(defined.size if section.type == elf_file.SHT_NOBITS else
                     obj.data[section.offset + start:section.offset + start + defined.size])
     fields = []
@@ -600,7 +606,7 @@ def object_content(path: pathlib.Path, defined: Defined) -> tuple[bytes, list[tu
         if obj.spelling(target).startswith((".LC", ".rodata")):
             fields.append((at, kind, "constant", obj.constant_key(target, addend)))
         elif isinstance(target, int):
-            fields.append((at, kind, obj.named_at(target, addend) or (obj.section_key(target), addend)))
+            fields.append((at, kind, obj.named_at(target, addend) or (obj.section_keys[target], addend)))
         else:
             fields.append((at, kind, (target, addend)))
     return bytes(raw), fields
@@ -1395,7 +1401,7 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
             return _plan_units(client, image, graph, hello, earlier, units, build_dir, workdir,
                                set(functions), dict(adapters or {}), adapter_sources, precondition, at_bind, dry_run)
     except elf_file.MappingChanged as exc:
-        raise refuse("earlier delivery", str(exc), "repeat verification with a stable mapped file") from exc
+        raise refuse("ELF input", str(exc), "repeat verification with a stable file") from exc
     except elf_file.ElfError as exc:
         raise refuse("ELF evidence", str(exc), "provide the intact, supported objects from the host build") from exc
 

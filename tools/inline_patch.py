@@ -51,6 +51,7 @@ a kind of relocation not rewritten here.
 from __future__ import annotations
 
 import dataclasses
+from functools import cached_property
 import os
 import pathlib
 import re
@@ -1003,18 +1004,20 @@ class ObjectFile:
     def spelling(self, label: str | int) -> str:
         return self.sections[label].name if isinstance(label, int) else label
 
-    def section_key(self, section: int) -> tuple[str, int]:
-        name = self.sections[section].name
-        return name, sum(s.name == name for s in self.sections[:section])
+    @cached_property
+    def section_keys(self) -> list[tuple[str, int]]:
+        return elf_file.section_keys(self.sections)
 
     def masked_fields(self, index: int, start: int, raw: bytearray) -> list:
         """Zero the relocated fields in these bytes and return their references."""
         fields = []
         for position, (kind, target, addend) in sorted(self.relocations.get(index, {}).items()):
             at = position - start
-            if 0 <= at < len(raw):
+            if at < len(raw):
                 width = elf_file.relocation_width(kind)
-                if at + width > len(raw):
+                if at + width <= 0:
+                    continue
+                if at < 0 or at + width > len(raw):
                     raise PatchRefused([{"name": self.sections[index].name, "reason": "a relocation extends beyond "
                                          "the bytes being compared", "remedy": "compare the complete field"}])
                 raw[at:at + width] = bytes(width)
@@ -1024,7 +1027,7 @@ class ObjectFile:
     def constant_key(self, label: str | int, offset: int) -> tuple | None:
         """Describe an unnamed constant across builds, where a section's index can change."""
         def stable(target: str | int) -> str | tuple:
-            return self.section_key(target) if isinstance(target, int) else target
+            return self.section_keys[target] if isinstance(target, int) else target
         value = object_constant(self, label, offset)
         if value and value[0] == "table":
             return "table", [(stable(target), addend) for target, addend in value[1]]
@@ -1064,7 +1067,8 @@ def object_file(path: pathlib.Path) -> ObjectFile:
         data = stream.read()
         if identity() != stamp:
             raise elf_file.MappingChanged(f"{path} changed while its object code was being read")
-    sections = elf_file.sections(data)
+    image = elf_file.Image(data)
+    sections = image.sections
     labels: dict[str, tuple[int, int] | None] = {}
 
     def record(name: str, position: tuple[int, int]) -> None:
@@ -1075,17 +1079,23 @@ def object_file(path: pathlib.Path) -> ObjectFile:
         if section.name:
             record(section.name, (section.index, 0))
     named: dict[int, list[tuple[int, int, str]]] = {}
-    for symbol in elf_file.symbols(data):
-        if symbol.name:
+    for symbol in image.table_symbols(".symtab"):
+        if symbol.in_section and symbol.name:
             record(symbol.name, (symbol.section, symbol.value))
             named.setdefault(symbol.section, []).append((symbol.value, symbol.size, symbol.name))
     relocations: dict[int, dict[int, tuple[str, str | int, int]]] = {}
-    for relocation in elf_file.relocations(data):
+    for relocation in image.relocations():
         symbol = relocation.symbol
-        if symbol is not None:
-            label = symbol.section if symbol.kind == "SECTION" else symbol.name
-            addend = relocation.addend + (symbol.value if symbol.kind == "SECTION" else 0)
-            relocations.setdefault(relocation.applies_to, {})[relocation.offset] = relocation.type_name, label, addend
+        if relocation.type_name == "R_X86_64_NONE":
+            continue
+        section_symbol = symbol is not None and symbol.kind == "SECTION"
+        label = symbol.section if section_symbol else relocation.symbol_name
+        addend = relocation.addend + (symbol.value if section_symbol else 0)
+        fields = relocations.setdefault(relocation.applies_to, {})
+        if relocation.offset in fields:
+            raise elf_file.ElfError(f"{path}: several relocations write offset {relocation.offset:#x} "
+                                    f"in section {relocation.applies_to}")
+        fields[relocation.offset] = relocation.type_name, label, addend
     result = ObjectFile(data, sections, labels, relocations, named)
     _OBJECTS[path] = stamp, result
     return result
@@ -1108,6 +1118,8 @@ def object_constant(obj: ObjectFile, label: str | int, offset: int) -> tuple[str
     index, value = location
     section = obj.sections[index]
     at = value + offset
+    if not 0 <= at < section.size:
+        return None
     relocated = obj.relocations.get(index, {})
     if relocated.get(at, ("",))[0] == "R_X86_64_PC32" and obj.spelling(relocated[at][1]).startswith(".text"):
         entries = []
@@ -1348,7 +1360,7 @@ def compare_objects(image: HostImage, base_text: str, tree_text: str, base_objec
         if left[0] == "table":
             def table_targets(obj: ObjectFile, listing: Listing, section: str, entries: list) -> list:
                 return [listing.index_at.get(o) if obj.spelling(s) == section else
-                        (obj.section_key(s) if isinstance(s, int) else s, o) for s, o in entries]
+                        (obj.section_keys[s] if isinstance(s, int) else s, o) for s, o in entries]
             reach_a = table_targets(base_file, base, base_section, left[1])
             reach_b = table_targets(tree_file, tree, tree_section, right[1])
             if reach_a != reach_b:

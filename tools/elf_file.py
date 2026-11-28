@@ -685,28 +685,30 @@ def section_contents(data: bytes, section: Section) -> bytes:
     return data[section.offset:section.offset + section.size]
 
 
+def section_keys(entries: Iterable[Section]) -> list[tuple[str, int]]:
+    """Identify a section across object files by its name and occurrence."""
+    found = []
+    counts: dict[str, int] = {}
+    for entry in entries:
+        ordinal = counts.get(entry.name, 0)
+        found.append((entry.name, ordinal))
+        counts[entry.name] = ordinal + 1
+    return found
+
+
 def compare_sections(original: bytes, replay: bytes) -> list[dict]:
     """Compare the sections of `original` and `replay` by name, layout and file
     bytes. Sections are matched by name and occurrence, and their index and
     file offset are not compared, so a section that only moved is not reported
     as changed."""
-    def indexed(data: bytes) -> tuple[list[Section], dict[tuple[str, int], Section]]:
-        entries = sections(data)
-        counts: dict[str, int] = {}
-        by_name = {}
-        for entry in entries:
-            if entry.index:
-                occurrence = counts.get(entry.name, 0)
-                counts[entry.name] = occurrence + 1
-                by_name[entry.name, occurrence] = entry
-        return entries, by_name
-
-    a, a_by_name = indexed(original)
-    b, b_by_name = indexed(replay)
+    a, b = sections(original), sections(replay)
+    ak, bk = section_keys(a), section_keys(b)
+    a_by_name = dict(zip(ak[1:], a[1:]))
+    b_by_name = dict(zip(bk[1:], b[1:]))
     report = []
     # SHT_RELA and SHT_REL store the relocated section's index in sh_info.
-    def info(entry: Section, entries: list[Section]) -> str | int:
-        return entries[entry.info].name if entry.type in (SHT_RELA, SHT_REL) else entry.info
+    def info(entry: Section, keys: list[tuple[str, int]]) -> tuple[str, int] | int:
+        return keys[entry.info] if entry.type in (SHT_RELA, SHT_REL) else entry.info
 
     for key in sorted(a_by_name.keys() | b_by_name.keys()):
         first, second = a_by_name.get(key), b_by_name.get(key)
@@ -719,9 +721,9 @@ def compare_sections(original: bytes, replay: bytes) -> list[dict]:
             for field in ("type", "flags", "address", "size", "alignment", "entry_size"):
                 if getattr(first, field) != getattr(second, field):
                     differences.append(field)
-            if a[first.link].name != b[second.link].name:
+            if ak[first.link] != bk[second.link]:
                 differences.append("linked section")
-            if info(first, a) != info(second, b):
+            if info(first, ak) != info(second, bk):
                 differences.append("section info")
             if section_contents(original, first) != section_contents(replay, second):
                 differences.append("bytes")

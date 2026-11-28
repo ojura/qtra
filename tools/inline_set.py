@@ -54,14 +54,14 @@ have inlined copies (survey()).
 from __future__ import annotations
 
 import dataclasses
-from bisect import bisect_right
-from functools import cached_property
 import json
 import pathlib
 import re
 import subprocess
 import sys
+from bisect import bisect_right
 from collections import defaultdict
+from functools import cached_property
 from typing import Any, Iterable
 
 # When this file runs as a script, it registers itself as the module
@@ -150,7 +150,7 @@ class HostImage:
                 if name:
                     self.link_order.append(name)
                 continue
-            if entry.section in (elf_file.SHN_UNDEF, elf_file.SHN_ABS) or not name:
+            if not entry.in_section or not name:
                 continue
             hidden = entry.binding == "LOCAL" and current_file == ""
             local = entry.binding == "LOCAL" and not hidden
@@ -185,8 +185,10 @@ class HostImage:
         relocation = self.pointer_words.get(word)
         if relocation is None:
             return False
-        if relocation.pointer_target == (name, addend):
-            return True
+        symbol, offset = relocation.pointer_target
+        if symbol is not None:
+            # Two names can share a link-time address and be interposed separately.
+            return (symbol, offset) == (name, addend)
         address = relocation.link_address
         return address is not None and any(s.address + addend == address for s in self.lookup(name))
 
