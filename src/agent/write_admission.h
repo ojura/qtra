@@ -1,62 +1,68 @@
 #pragma once
 
-// What admitted a write into a live function's entry, kept with the write that
-// used it.
+// The record of what admitted a write into a live function's entry, kept with
+// the gateway installed by the write.
 //
-// Admission and not authorization, because the difference is the whole point:
-// this says a write was admitted, in the past, on stated grounds. It does not
-// say anything may be written now.
+// The record is called an admission and not an authorization because it
+// states that a write was admitted, in the past, on stated grounds. It does
+// not say that anything may be written now, and holding it does not make the
+// entry safe to write at this instant.
 //
-// This is what was true at the moment of the write, kept so that whoever
-// finishes an install that could not finish can say what the write was made
-// under. It is history and nothing else. Nothing here is re-read to decide a
-// later question, and the layer that holds it never looks inside: deciding
-// whether a write may happen is a policy, and a patch manager that owned one
-// would be answering a question it has no evidence for.
-//
-// Custody is not permission. Holding this says an authorization existed, which
-// is a different claim from the entry being safe to write at this instant. What
-// makes recovery safe is the lease the failed install is still holding, plus a
-// check made at the time, which today is the calling thread and later becomes
-// an accounting of every thread.
+// The record describes what was true at the moment of the write. The patch
+// manager keeps it with the installed gateway and reports it in the entry's
+// status (installedUnder in patch.entries), and the code does not read it
+// again to decide a later question. The patch manager checks only that the
+// record is complete (attributable, below) and does not judge its grounds:
+// whether a write may happen is decided by the layer that read the evidence,
+// and the patch manager does not have that evidence.
 
 #include <string>
 #include <utility>
 
 namespace runtime_agent {
 
-// What made the write safe. These are separate claims and a record that said
-// only "authorized" would not be worth keeping.
+// The claim that made the write safe. The bases are separate claims, and a
+// record that said only "authorized" would not tell a reader which one was
+// made.
 enum class WriteAdmissionBasis {
-    // Nothing that could reach the target was running: the process was patched
-    // before its threads started, or the only thread that reaches it is the one
-    // doing the writing and it is between requests.
+    // The threads that could reach the target were not running: the process
+    // was patched before its threads started, or the only thread that reaches
+    // the target is the one doing the writing, and that thread is between
+    // requests.
     AlreadyQuiescent,
 
-    // The build recorded which threads reach the target, and the claim was
-    // strong enough to stand in for stopping them at a request boundary.
+    // The build's coverage manifest records that every caller of the target
+    // runs on the patching thread, and the record is strong enough to replace
+    // stopping the threads: the patching thread wrote the entry between two
+    // requests.
     RequestBoundary,
 
     // Threads arriving at the entry spun there while every other thread was
-    // shown to be outside the bytes written (spin_drain.h). Needs no claim
-    // about which threads reach the target.
+    // shown to be outside the bytes written (spin_drain.h). This basis does
+    // not depend on a claim about the threads that reach the target.
     Drained,
 };
 
 [[nodiscard]] const char* describe(WriteAdmissionBasis basis) noexcept;
 
-// Every field is required, so there is no partly-stated one and no default
-// that could stand in for evidence nobody supplied. A test builds one directly;
-// what makes a real one mean anything is where it is built, which is the layer
-// that read the evidence, after that evidence allowed the write.
+// The constructor requires the basis, the provider, the target and the detail,
+// so a record cannot be partly stated, and a default value is not used in
+// place of evidence that was not supplied. Only the build id may be left
+// empty, for a basis that did not come from a build's decision. A test builds
+// a record directly; a real record means something because of where it is
+// built: in the layer that read the evidence, after the evidence allowed the
+// write.
 //
-// There is no default basis, because both of them are substantive claims.
-// Already-quiescent says nothing that could reach the target was running, which
-// is as strong a statement as the other one and not a way of saying nothing is
-// known. A zero value meaning either would be evidence made out of nothing.
+// The basis has no default value, because each basis is a substantive claim.
+// AlreadyQuiescent claims that the threads that could reach the target were
+// not running. That statement is as strong as the claims of the other bases,
+// and it does not mean that the state of the threads is unknown. A default
+// value that meant one of the bases would record a claim that the caller did
+// not make.
 //
-// Copyable so it can be reported, and readable only, because nothing may adjust
-// what a write was made under after the write has happened.
+// The class is copyable so that it can be reported, and its members can only
+// be read, because the grounds of a write must not change after the write has
+// happened.
 class LiveTextWriteAdmission {
 public:
     LiveTextWriteAdmission(const WriteAdmissionBasis basis,
@@ -74,16 +80,17 @@ public:
 
     [[nodiscard]] WriteAdmissionBasis basis() const noexcept { return m_basis; }
 
-    // The quiescence policy that was used, by name.
+    // The name of the quiescer that was used (Quiescer::name).
     [[nodiscard]] const std::string& provider() const noexcept { return m_provider; }
 
-    // What was patched and in which binary, so a record found later can be
-    // attributed without asking anything that may have changed since. The build
-    // is empty where the basis never came from a build's decision.
+    // The function that was patched and the build id of its binary, so that a
+    // record read later can be attributed without asking anything that may have
+    // changed since. The build id may be empty when the basis did not come from
+    // a build's decision.
     [[nodiscard]] const std::string& target() const noexcept { return m_target; }
     [[nodiscard]] const std::string& buildId() const noexcept { return m_buildId; }
 
-    // What the basis said, in a form worth reporting.
+    // A sentence describing the evidence of the basis, for reports.
     [[nodiscard]] const std::string& detail() const noexcept { return m_detail; }
 
 private:
@@ -94,21 +101,23 @@ private:
     std::string m_buildId;
 };
 
-// Whether this says enough to attribute a write to it.
+// Returns whether the record says enough to attribute a write to it, and
+// otherwise sets error to what is missing.
 //
-// Beside the fields it governs, so the rule and the data stay together and
-// whatever installs a gateway has one thing to ask. It checks that the record
-// is complete and never what the record claims: whether the grounds were good
-// is a question for whoever read the evidence, and a patch manager weighing it
-// again would be owning a policy it has nothing to decide with.
+// The function is declared beside the fields it checks, so the rule and the
+// data stay together, and every caller that installs a gateway asks the same
+// function. It checks that the record is complete and does not judge the
+// record's claims: whether the grounds were good is a question for the layer
+// that read the evidence, and the patch manager does not have the evidence to
+// weigh them again.
 //
-// Required of every basis: what provided it, and what it said. A record naming
-// neither says a write was admitted by nobody, over nothing.
-//
-// RequestBoundary additionally requires the target and the build, because it is
-// a claim a particular build made about a particular function, and it means
-// nothing without knowing which. AlreadyQuiescent needs the target but no
-// build: no manifest was involved, so there is none to name.
+// Every basis requires the provider, the detail and the target: a record
+// without them would say that a write was admitted by an unknown provider, on
+// unstated grounds, at an unknown place. RequestBoundary also requires the
+// build id, because it is a claim made by one build about one function, and a
+// reader cannot evaluate the claim without knowing which build made it.
+// AlreadyQuiescent and Drained do not require a build id, because no manifest
+// is involved in either of them.
 [[nodiscard]] bool attributable(const LiveTextWriteAdmission& admission, std::string& error);
 
 } // namespace runtime_agent

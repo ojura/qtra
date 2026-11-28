@@ -1,20 +1,29 @@
 #pragma once
 
-// Stopping whatever might run a function while its entry is being written.
+// A Quiescer keeps other threads from executing a function's entry while the
+// entry is being written.
 //
-// Writing a redirect takes more than one instruction's worth of bytes, and a
-// thread whose next instruction is inside that area while it changes will
-// execute whatever it finds. Who can be stopped, and how, is a property of the
-// application: this demo pauses one animation timer, a general target needs
-// every thread accounted for, and a target patched before its threads start
-// needs nothing at all.
+// Writing a redirect changes more bytes than one instruction occupies, and a
+// thread whose next instruction is inside that area while it changes executes
+// a mixture of the old and the new bytes. How threads are kept out depends on
+// the process:
+//   - a target patched before its threads start does not need any thread
+//     stopped (AlreadyQuiescent and SingleThreadQuiescer,
+//     quiescence_providers.h);
+//   - a target whose callers all run on the patching thread, as the build's
+//     coverage manifest records, is written by that thread between two
+//     requests (PatchingThreadBoundary, patch_service.cpp);
+//   - in any other running process, each thread has to be accounted for:
+//     StopTheWorldQuiescer parks every thread with a signal
+//     (stop_the_world.h), and SpinAndDrain lets arriving threads spin at the
+//     entry until every other thread is shown to be outside the bytes
+//     (spin_drain.h).
 //
-// A lease is held for exactly as long as execution has to stay stopped, and
-// destroying it restores what the provider stopped. That is what an
-// enter-and-leave pair could not offer: an early return leaves nothing halted,
-// and a caller with a reason to keep execution stopped, such as an install that
-// changed bytes and could not finish, keeps the lease instead of remembering to
-// suppress a call.
+// acquire returns a lease, and the caller holds the lease for as long as
+// execution has to stay stopped. Destroying the lease restarts the threads
+// stopped by the quiescer. Because the lease is an object, every return path
+// restarts them, an early return included; with a pair of enter and leave
+// calls, every caller would have to remember the leave call on each path.
 
 #include <cstddef>
 #include <cstdint>
@@ -24,20 +33,21 @@
 
 namespace runtime_agent {
 
-// The bytes about to change.
+// WriteRegion is the range of bytes about to change.
 //
-// Every policy here answers one question, which is whether these particular
-// bytes can be written now. Saying which bytes is what lets a policy that can
-// actually account for threads check that none of them is standing in the
-// range, and asking without saying would be asking something weaker than the
-// caller needs. A policy that stops nothing has no use for it.
+// Every quiescer answers one question: whether these bytes can be written now.
+// A quiescer that accounts for threads uses the region to check that every
+// thread's next instruction is outside the range, and a question that left the
+// bytes out would be weaker than the one the caller needs answered. A quiescer
+// that stops no thread ignores the region.
 struct WriteRegion {
     const void* start = nullptr;
     std::size_t bytes = 0;
 
-    // Compared as integers. Relational operators on pointers into different
-    // objects are not defined, and these two are exactly that: an address a
-    // thread happened to stop at, and the start of some other range.
+    // The addresses are compared as integers. The relational operators are not
+    // defined for pointers into different objects, and these two point into
+    // different objects: one is the address where a thread stopped, and the
+    // other is the start of an unrelated range.
     [[nodiscard]] bool contains(const void* address) const noexcept
     {
         if (start == nullptr || bytes == 0) {
@@ -45,8 +55,8 @@ struct WriteRegion {
         }
         const auto at = reinterpret_cast<std::uintptr_t>(address);
         const auto from = reinterpret_cast<std::uintptr_t>(start);
-        // A range that wraps past the top of the address space describes
-        // nothing real, so it contains nothing.
+        // A range that wraps past the top of the address space does not
+        // describe real memory, so contains returns false for every address.
         if (from > std::numeric_limits<std::uintptr_t>::max() - bytes) {
             return false;
         }
@@ -54,15 +64,16 @@ struct WriteRegion {
     }
 };
 
-// Execution is stopped while this exists.
+// Execution stays stopped for as long as the lease exists.
 class QuiescenceLease {
 public:
     QuiescenceLease() = default;
     QuiescenceLease(const QuiescenceLease&) = delete;
     QuiescenceLease& operator=(const QuiescenceLease&) = delete;
 
-    // Restores whatever acquiring it stopped, and only that: a provider that
-    // found execution already stopped leaves it stopped.
+    // Restarts the threads stopped by the quiescer when the lease was acquired,
+    // and only those: a quiescer that found execution already stopped leaves it
+    // stopped.
     virtual ~QuiescenceLease() = default;
 };
 
@@ -73,15 +84,15 @@ public:
     Quiescer& operator=(const Quiescer&) = delete;
     virtual ~Quiescer() = default;
 
-    // Returns nothing and sets error when execution cannot be stopped, which is
-    // a refusal to patch and not a reason to write anyway.
+    // Returns null and sets error when the quiescer could not make the write
+    // safe. A null lease is a refusal to patch, and the caller does not write.
     [[nodiscard]] virtual std::unique_ptr<QuiescenceLease> acquire(const WriteRegion& region,
                                                                    std::string& error) = 0;
 
-    // Which policy this is, recorded with the install so a caller can tell
-    // what made the write safe. "the timer was stopped" and "there was only
-    // one thread" are different claims and a result that says neither is not
-    // worth much.
+    // The quiescer's name. Callers put it into the admission of the write as
+    // its provider (LiveTextWriteAdmission, write_admission.h), so a reader of
+    // the entry's status can tell what made the write safe: "stop-the-world"
+    // and "single-thread" are different claims.
     [[nodiscard]] virtual const char* name() const noexcept = 0;
 };
 

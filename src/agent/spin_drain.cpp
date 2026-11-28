@@ -24,9 +24,9 @@ namespace {
 // A self-jump: jmp rel8 with a displacement of -2.
 constexpr std::uint16_t spinWord = 0xFEEBU;
 
-// One two-byte store. Atomic on x86-64 for any address whose two bytes share a
-// cache line, which usableAt checks; written in assembly because the address
-// need not be two-byte aligned.
+// Stores the two bytes with one store. On x86-64 the store is atomic when both
+// bytes are in the same cache line, and usableAt checks that. It is written in
+// assembly because the address need not be two-byte aligned.
 void storeHead(void* address, const std::uint16_t word) noexcept
 {
     asm volatile("movw %w1, (%0)" : : "r"(address), "r"(word) : "memory");
@@ -64,8 +64,8 @@ std::vector<int> threadIds()
     return tids;
 }
 
-// Nanoseconds this thread has spent on a processor, or -1 where it cannot be
-// read.
+// The thread's time on a processor in nanoseconds, from
+// /proc/self/task/<tid>/schedstat, or -1 when that file cannot be read.
 long long runtimeOf(const int tid)
 {
     bool exists = false;
@@ -79,11 +79,12 @@ long long runtimeOf(const int tid)
 
 enum class Seen { Outside, Unknown, Inside, Gone };
 
-// Where a thread stands, from what the kernel reports without stopping it.
-// "running" means it is on a processor now and its address is not reported.
-// Otherwise the last field is the user address it will resume at: after the
-// system call instruction for a thread in a system call, or where it stopped
-// for one asleep outside a system call.
+// Where a thread is, from the kernel's report in /proc/self/task/<tid>/syscall,
+// read without stopping the thread. The report reads "running" when the thread
+// is on a processor, and then its address is not reported. Otherwise the last
+// field is the user address where the thread will resume: after the system
+// call instruction for a thread in a system call, or where it stopped for a
+// thread asleep outside a system call.
 Seen standing(const int tid, const std::uintptr_t from, const std::uintptr_t to,
               std::string& state)
 {
@@ -108,17 +109,19 @@ Seen standing(const int tid, const std::uintptr_t from, const std::uintptr_t to,
     description << (text.rfind("-1", 0) == 0 ? "asleep" : "in system call")
                 << " at 0x" << std::hex << pc;
     state = description.str();
-    // The entry itself is outside: a thread there runs the spin next.
+    // The entry itself counts as outside: a thread whose next instruction is
+    // at the entry executes the spin.
     return pc > from && pc < to ? Seen::Inside : Seen::Outside;
 }
 
 } // namespace
 
-// Makes every processor running a thread of this process execute a
-// serializing instruction, which is what the processor manuals require before
-// another processor runs code that was modified. Registered once; where the
-// kernel lacks the command the stores are still coherent, and only the
-// instruction stream another processor already fetched can lag.
+// Makes every processor that runs a thread of this process execute a
+// serializing instruction. The processor manuals require one before another
+// processor runs code that was modified. The process registers for the command
+// once. Where the kernel does not support the command, the stores are still
+// coherent, and only instructions already fetched by another processor can be
+// stale.
 bool syncCores() noexcept
 {
     static const bool registered =
@@ -234,8 +237,8 @@ TextWriteResult SpinAndDrain::write(void* address, const std::uint8_t* bytes,
             const long long now = runtimeOf(it->first);
             const bool ran = it->second >= 0 && now >= 0 && now - it->second >= clears;
             if (seen == Seen::Gone || seen == Seen::Outside || ran) {
-                // Threads clear in the order observed, so the last one kept
-                // here is the one the drain waited for longest.
+                // Threads are cleared in the order they are observed, so the
+                // thread recorded last here kept the drain waiting longest.
                 const auto before = lastState.find(it->first);
                 m_lastCleared = LastCleared{
                     it->first,
@@ -250,8 +253,9 @@ TextWriteResult SpinAndDrain::write(void* address, const std::uint8_t* bytes,
             lastState[it->first] = state;
             ++it;
         }
-        // A thread created since the spin was planted started outside the
-        // range, and can only come in through the entry.
+        // A thread created after the spin was stored started outside the
+        // range, and the only way into the range is through the entry, where
+        // the thread spins.
         if (pending.empty() || std::chrono::steady_clock::now() >= deadline) {
             break;
         }
@@ -278,7 +282,8 @@ TextWriteResult SpinAndDrain::write(void* address, const std::uint8_t* bytes,
         return result;
     }
 
-    // Nothing stands past the first two bytes, and arrivals spin before them.
+    // Every other thread is now outside the range, and threads arriving at the
+    // entry spin on its first two bytes.
     std::memcpy(static_cast<std::uint8_t*>(address) + 2, bytes + 2, size - 2);
     syncCores();
     std::uint16_t head = 0;

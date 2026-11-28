@@ -1,11 +1,13 @@
 #pragma once
 
-// Ready-made answers to "is it safe to write this entry now".
+// Quiescers for the simple answers to "is it safe to write this entry now": the
+// caller's assertion that the threads which could reach the target are not
+// running, a check that the process has one thread, and a refusal.
 //
-// Which one applies is policy, and policy belongs to whoever is orchestrating,
-// so the adapter picks exactly one and hands it over. A manager that tried
-// several in turn would make both the failures and the side effects harder to
-// account for.
+// The caller that arranges the patch chooses which quiescer applies and passes
+// exactly one to the patch manager. A manager that tried several in turn would
+// make the failures and the side effects of each attempt harder to account
+// for.
 
 #include "agent/quiescence.h"
 
@@ -16,23 +18,28 @@
 
 namespace runtime_agent {
 
-// Threads this process currently has, or nothing when that cannot be read.
+// The number of threads this process has now, counted in /proc/self/task, or
+// nullopt when that directory cannot be read.
 //
-// Absent, not zero: no live process has zero threads, so a count of zero
-// would be an error stored in a field meant for an answer, and every caller
-// would have to know that.
+// A failure is nullopt and not zero: a live process always has at least one
+// thread, so a zero count would put an error into a field meant for an answer,
+// and every caller would have to know that.
 //
-// Evidence, not proof. One thread means nothing else can be inside the
-// function; more than one only means the question is open, since those threads
-// may never touch it.
+// The count is a snapshot and not a proof. A count of one shows that the
+// caller was the only thread when the count was read, and so the only thread
+// that could be inside the function. A larger count leaves the question open,
+// because the other threads may never call the function.
 [[nodiscard]] std::optional<std::size_t> observedThreadCount();
 
-// Nothing is running that could reach the target, asserted by the caller.
+// AlreadyQuiescent takes the caller's assertion that the threads which could
+// reach the target are not running.
 //
-// For a process patched before the threads that would call it exist, and for a
-// test that is the only thread there is. It restores nothing because it stopped
-// nothing. A caller reaching for this loosely is claiming something the host has
-// no way to check.
+// It is meant for a process patched before the threads that would call the
+// target exist, and for a test whose only thread is the one patching. Its
+// lease does not restore anything, because acquire does not stop any thread.
+// acquire does not check the assertion either, so a caller that uses this
+// quiescer without knowing the assertion to be true records "already-quiescent"
+// as the reason the write was safe, and the host has not verified it.
 class AlreadyQuiescent final : public Quiescer {
 public:
     [[nodiscard]] std::unique_ptr<QuiescenceLease> acquire(const WriteRegion& region,
@@ -40,8 +47,8 @@ public:
     [[nodiscard]] const char* name() const noexcept override { return "already-quiescent"; }
 };
 
-// The same claim, checked. Succeeds only when this process has exactly one
-// thread, which is the one asking.
+// SingleThreadQuiescer checks the same claim: acquire succeeds only when the
+// calling thread is the only thread of this process.
 class SingleThreadQuiescer final : public Quiescer {
 public:
     [[nodiscard]] std::unique_ptr<QuiescenceLease> acquire(const WriteRegion& region,
@@ -49,12 +56,13 @@ public:
     [[nodiscard]] const char* name() const noexcept override { return "single-thread"; }
 };
 
-// Refuses, and says why.
+// RefusingQuiescer refuses every write and says why.
 //
-// For a process with threads nobody can account for and no policy that covers
-// them. Refusing is the useful answer: the alternative is writing several bytes
-// into code another thread may be executing, and the caller can act on a refusal
-// by installing earlier.
+// It is meant for a process with threads that are not accounted for by any of
+// the caller's other quiescers. The refusal is the useful answer: the
+// alternative is writing several bytes into code another thread may be
+// executing, and the caller can act on a refusal by installing before the
+// threads start.
 class RefusingQuiescer final : public Quiescer {
 public:
     [[nodiscard]] std::unique_ptr<QuiescenceLease> acquire(const WriteRegion& region,
