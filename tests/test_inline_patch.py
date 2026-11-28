@@ -211,6 +211,7 @@ class TheSet(unittest.TestCase):
         self.assertEqual(refusal.name, VIA_POINTER)
         self.assertIn("address is taken", refusal.reason)
         self.assertIn(".symtab", refusal.remedy)
+        self.assertIn("-fipa-ra", refusal.remedy)
 
     def test_the_build_context_reproduces_the_host_code_and_notices_a_change(self) -> None:
         entries = load_database(BUILD / "compile_commands.json")

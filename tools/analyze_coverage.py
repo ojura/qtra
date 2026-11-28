@@ -650,8 +650,10 @@ def main() -> int:
     parser.add_argument("--caller-domain-strength",
                         choices=("proved", "declared", "observed", "unknown"),
                         default="unknown",
-                        help="how well that is known. Only proved and declared may "
-                             "stand in for stopping execution")
+                        help="how well that is known. Only proved and declared let the "
+                             "patch service write the entry at a request boundary on the "
+                             "patching thread; for the other strengths it writes the entry "
+                             "with spin-and-drain")
     parser.add_argument("--caller-domain-caveat",
                         help="what would make the declaration untrue")
     parser.add_argument("--accept-aliases", action="store_true",

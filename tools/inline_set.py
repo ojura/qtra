@@ -335,10 +335,9 @@ class InlineSet:
 
 ADDRESS_REMEDY = (
     "it is reached through a pointer, so rebuilding its callers does not reach those "
-    "calls. Redirecting its entry would, once the core reads a local function's "
-    "extent from .symtab instead of the dynamic symbol table, and once its "
-    "replacement keeps every register the original leaves untouched, because its "
-    "direct callers compiled with -fipa-ra rely on that")
+    "calls. Redirecting its entry through .symtab (local_entries) would reach them, "
+    "provided that its replacement modifies only the registers modified by the "
+    "original, because its direct callers compiled with -fipa-ra rely on that")
 
 
 def compute_set(image: HostImage,
@@ -459,9 +458,11 @@ def compute_set(image: HostImage,
                 members[key] = Member(name, "entry", key[1], symbol, reason)
                 continue
             if not climb:
-                refusals.append(Refusal(name, "a local function holds a copy, and the core "
-                                        "redirects only functions in the dynamic symbol "
-                                        "table", "rebuild its callers instead"))
+                refusals.append(Refusal(name, "a local function holds a copy, and with "
+                                        "climb=False only functions of the dynamic symbol "
+                                        "table become entries", "rebuild its callers "
+                                        "(climb=True), or redirect its entry through .symtab "
+                                        "(local_entries=True)"))
                 continue
             members[key] = Member(name, "rebuilt", key[1], symbol, reason)
 
