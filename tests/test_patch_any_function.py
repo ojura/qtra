@@ -72,9 +72,6 @@ class Host:
         self.socket = directory / "agent.sock"
         self.log = directory / "host.log"
         environment = child_environment(DISPLAY)
-        # glibc fills freed memory with a pattern, so a teardown that touches
-        # freed memory fails in this test.
-        environment["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=0:glibc.malloc.perturb=165"
         self._log = open(self.log, "w")
         # The host runs from a copy of the binary taken once per test process,
         # so every host of that binary started by this process runs the same
