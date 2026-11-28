@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Restore the existing Spotify controller after a desktop or browser restart.
 
-Only the missing CDP daemon and one Chrome browser may be started. Spotify's
-process, transport, devices, queue and volume are never changed by this helper.
+The helper starts at most the missing CDP daemon and one Chrome browser, and
+it opens a Spotify controller tab when the browser does not have one. It reads
+Spotify's playback state to verify the connection, and it does not send
+commands that change Spotify's process, transport, devices, queue or volume.
 """
 from __future__ import annotations
 
@@ -54,7 +56,9 @@ def http_json(url, body=None, timeout=3):
 
 
 def process_inventory(proc=Path('/proc'), uid=None):
-    """Executable identity survives Chrome's rewritten argv[0] and comm."""
+    """List this user's processes that are not zombies, with the executable of
+    each read from /proc/<pid>/exe. Chrome rewrites its argv[0] and comm, and
+    the executable still identifies it."""
     uid = os.getuid() if uid is None else uid
     result = []
     for directory in proc.iterdir():
@@ -106,7 +110,10 @@ def display_available(environment):
 
 
 def desktop_environment(processes):
-    """Use the current session manager, then a surviving desktop application."""
+    """Return an environment for a desktop process and its source. The user's
+    systemd session manager is tried first, then the desktop applications that
+    are still running, newest first; the first environment whose display is
+    available is used."""
     candidates = []
     try:
         manager = subprocess.run(['systemctl', '--user', 'show-environment'],
@@ -206,8 +213,9 @@ class LocalSystem:
         binary = shutil.which('google-chrome') or shutil.which('google-chrome-stable')
         if not binary:
             raise ReconnectError('chrome_missing', 'Google Chrome is not installed on this desktop.')
-        # A regular window is required: --no-startup-window exited after this
-        # desktop crash. Do not add a debugging port to Chrome's default profile.
+        # Chrome needs a regular window: started with --no-startup-window after
+        # a desktop crash, it exited. Do not add a debugging port to Chrome's
+        # default profile.
         self.launch([binary, f'--profile-directory={profile}', 'https://open.spotify.com/'], 'chrome')
 
     def check_children(self):
@@ -215,7 +223,9 @@ class LocalSystem:
         for label, child, log in self.children:
             result = child.poll()
             present = browser_processes(processes) if label == 'chrome' else daemon_processes(processes)
-            # Chrome's launcher can exit after handing the request to its browser.
+            # Chrome's launcher can exit after it hands the request to its
+            # browser, so the launcher's exit is a failure only when
+            # browser_processes does not find the browser.
             if result is not None and not present:
                 raise ReconnectError(f'{label}_exited', f'{label} exited with code {result}; read {log}.')
 
@@ -237,7 +247,8 @@ class LocalSystem:
                     target = created['result']['targetId']
                     self.actions.append({'action': 'create_spotify_controller_tab', 'targetId': target})
                 session = self.http(DAEMON + '/attach', {'targetId': target}, timeout=20)['sessionId']
-                # Preserve the complete managed-preparation error for diagnostics.
+                # Keep the complete error from the daemon's page preparation in
+                # the details, for diagnostics.
                 try:
                     self.http(DAEMON + '/prepare', {'sessionId': session, 'readiness': 'dom', 'timeout_seconds': 15}, timeout=20)
                 except ReconnectError as error:
@@ -272,7 +283,8 @@ class LocalSystem:
         finally:
             client.close()
             if session and not session_owned_by_client:
-                # Preparation can fail before the session is assigned to client.
+                # The preparation can fail before the session is assigned to the
+                # client, so the session is released here.
                 for path, body in [('/release', {'sessionId': session, 'timeout_seconds': 3}),
                                    ('/cdp', {'method': 'Target.detachFromTarget', 'params': {'sessionId': session}, 'timeout_seconds': 3})]:
                     try: self.http(DAEMON + path, body, timeout=5)

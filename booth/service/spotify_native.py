@@ -20,11 +20,13 @@ class SpotifyError(RuntimeError):
 
 
 class SpotifyTransportError(SpotifyError):
-    """The browser/native control connection needs to be established again."""
+    """The control connection to the browser or the native client has to be
+    established again."""
 
 
 class SpotifySearchCancelled(SpotifyError):
-    """An obsolete catalogue read ended without a playback or queue command."""
+    """An obsolete catalogue read ended. The read did not send a playback or
+    queue command."""
 
     def __init__(self, message='This catalogue search was cancelled.'):
         super().__init__(message, dispatched=False)
@@ -135,10 +137,11 @@ class SpotifyClient:
                 self.ws = None
 
     # A service reload hands the connection's identity to the next generation:
-    # which Spotify page it controls and, through the browser controller, the
-    # attached session, which stays attached so no second controller tab is
-    # made. The websocket itself ends with this process image; the next
-    # generation opens its own on its first call.
+    # the mode, the Spotify page it controls and whether the client created
+    # that page, and, through the browser controller, the attached session.
+    # The session stays attached, so the next generation does not open a
+    # second controller tab. The websocket ends with this process image, and
+    # the next generation opens its own on its first call.
     def handover_state(self):
         with self.lock:
             return {'mode': self.mode, 'target': self.target, 'session': self.session,
@@ -176,7 +179,9 @@ class SpotifyClient:
         self.mode = 'connecting'
 
     def _evaluate_connected(self, expression, timeout=None):
-        """Evaluate under self.lock using only the caller's existing connection."""
+        """Evaluate `expression` over the existing connection (the websocket or
+        the browser session) without connecting; the caller must hold
+        self.lock."""
         params = {'expression': expression, 'returnByValue': True, 'awaitPromise': True, 'userGesture': True}
         if self.ws:
             self.sequence += 1
@@ -268,14 +273,17 @@ class SpotifyClient:
             if not isinstance(ready, dict) or not ready.get('ready'):
                 detail = ready.get('error') if isinstance(ready, dict) else None
                 raise SpotifyError(detail or 'Spotify is still loading.', dispatched=False)
-            # Cancellation may arrive during connection/bootstrap, before a
-            # browser search has been admitted. Do not navigate after it.
+            # A cancel may arrive while the connection or the bootstrap runs,
+            # before the page has admitted the search, so it is checked again
+            # here; the page must not navigate after a cancel.
             self._check_search(cancel_event, deadline)
             if connection is not None and connection != self._connection_key():
                 raise SpotifySearchCancelled('The catalogue connection changed before its result arrived.')
             if method == 'beginSearch':
-                # CDP response expiry does not revoke a queued evaluation.
-                # A late begin must not navigate after this read's budget.
+                # When a CDP response times out, the evaluation stays queued in
+                # the page, so a begin can run late. The expiry passed to
+                # beginSearch keeps a late begin from navigating after this
+                # read's time budget.
                 expires_at = int(time.time() * 1000 + max(0, deadline - time.monotonic()) * 1000)
                 arguments = [*arguments, expires_at]
             expression = f'window.__laricsDJ[{json.dumps(method)}](...{json.dumps(arguments, ensure_ascii=False)})'
@@ -284,8 +292,10 @@ class SpotifyClient:
             self.lock.release()
 
     def _abandon_search(self, identifier, connection):
-        # A search job contains no running JS loop. Cleanup is best-effort and
-        # must neither wait behind a real command nor reconnect a lost session.
+        # A search job does not run a loop in the page, so abandoning it only
+        # cancels the job. The cleanup is best-effort: it must not wait behind
+        # a real command, so it gives up when the lock is taken, and it must
+        # not reconnect a lost session.
         if not self.lock.acquire(blocking=False):
             return
         try:
@@ -298,7 +308,8 @@ class SpotifyClient:
             self.lock.release()
 
     def search(self, query, *, cancel_event=None):
-        """Keep one catalogue route, yielding the transport lock while it loads."""
+        """Search the catalogue through one search route at a time, and release
+        the transport lock while the results load."""
         cancel_event = _SearchCancellation(self, cancel_event)
         deadline = time.monotonic() + SEARCH_TIMEOUT
         self._search_acquire(self.search_lock, cancel_event, deadline)
@@ -372,9 +383,10 @@ class SpotifyClient:
         return self.call('control', action)
 
     def _guarded_change(self, operation, *arguments):
-        # Keep the same lock through preparation, dispatch and observation. A
-        # bootstrap failure is definitely unsent; losing the method response is
-        # uncertain and must never trigger a retry here.
+        # Hold the same lock through preparation, dispatch and observation. A
+        # failure during the bootstrap means that the command was not sent
+        # (dispatched=False). When the response to the method is lost, the
+        # command may have been sent, so this method does not retry it.
         with self.lock:
             try:
                 bootstrap = (Path(__file__).parent / 'spotify_bridge.js').read_text()

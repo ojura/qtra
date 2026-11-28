@@ -39,8 +39,9 @@ def owned_server(data, expected_port=None):
         if process.stat().st_uid != os.getuid():
             raise RuntimeError(f'PID {pid} belongs to another user; it will not be signalled.')
         command = (process / 'cmdline').read_bytes().split(b'\0')
-        # The process may name the script relative to its working directory or
-        # through a link; either way it has to be this folder's server.py.
+        # The process's command line may give the script's path relative to
+        # its working directory or through a link; either way the path has to
+        # resolve to this folder's server.py.
         cwd = (process / 'cwd').resolve()
         script = (ROOT / 'server.py').resolve()
         if not any(part and (cwd / os.fsdecode(part)).resolve() == script for part in command):
@@ -83,8 +84,9 @@ def stop_server(data, port):
 
 
 def reload_server(data, port):
-    """Hand the running service over to the code in this checkout: the same
-    process and listening socket, with its in-memory state carried over."""
+    """Hand the running service over to the code in this checkout. The service
+    keeps its process and its listening socket, and its in-memory state is
+    handed over to the new code."""
     pid = owned_server(data, port)
     if pid is None:
         raise RuntimeError('The recorded service is not running.')
@@ -113,16 +115,17 @@ def reload_server(data, port):
     raise RuntimeError(f'The service did not report the reload within 120 s. Read {data / "server.log"}.')
 
 
-# How long start waits for the recorded service to answer. A reload of the
-# service's code (reload_server, tools/pyhandover.py) keeps its PID and
-# listening socket, and connections wait in the socket's queue until the next
-# generation accepts them, so a service in the middle of one answers late.
+# RELOAD_WAIT is how long start waits, in seconds, for the recorded service to
+# answer. A reload of the service's code (reload_server, tools/pyhandover.py)
+# keeps its PID and listening socket, and connections wait in the socket's
+# queue until the next generation accepts them, so a service in the middle of
+# a reload answers late.
 RELOAD_WAIT = 30
 
 
 def answering(port, pid):
-    """The service's health, waiting up to RELOAD_WAIT seconds while the
-    recorded process lives."""
+    """Return the service's health, waiting up to RELOAD_WAIT seconds for an
+    answer while the recorded process is still running."""
     deadline = time.monotonic() + RELOAD_WAIT
     while True:
         answer = health(port)
@@ -132,7 +135,9 @@ def answering(port, pid):
 
 
 def stage_build_dir(data, explicit=None):
-    """Use the last successful stage build unless the operator chose another."""
+    """Return the build directory chosen by the operator, or else the one
+    recorded by the last successful start of the stage, or else the default
+    build directory."""
     if explicit is not None:
         return explicit.expanduser().resolve()
     try:
@@ -148,7 +153,8 @@ def stage_build_dir(data, explicit=None):
 
 
 def publish_stage(data, stage, build):
-    """Publish the host and its recovery build together after successful up."""
+    """After agentctl up has succeeded, write the host's PID and socket and the
+    build directory that recovers the host into one record."""
     path = data / 'qtra-host.json'
     temporary = path.with_suffix('.json.tmp')
     temporary.write_text(json.dumps({'pid': stage['pid'], 'socket': stage['socket'], 'buildDir': str(build)}) + '\n',
@@ -157,10 +163,12 @@ def publish_stage(data, stage, build):
 
 
 def start_stage(data, args):
-    """Brings the party's modules up in the host on the party's socket through
-    agentctl, which starts the host when none runs there. A module with no
-    predecessor starts from the manifest's defaults and request; the others
-    come up with what their predecessor handed over, and the defaults it lacks."""
+    """Bring the party's modules up in the host on the party's socket through
+    agentctl up, and agentctl starts a host on that socket first when one is
+    not running there. A module without a predecessor starts from the
+    manifest's defaults and request. Every other module comes up with the
+    state handed over by its predecessor, plus the defaults missing from that
+    state."""
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}'))
     socket = (runtime if runtime.is_dir() else data) / 'larics-dj-qtra.sock'
     variables = {'stateFile': str(data / 'state.json'), 'baseUrl': f'http://127.0.0.1:{args.port}',
@@ -191,8 +199,9 @@ def start_stage(data, args):
                 report[key] = stage[key]
         raise RuntimeError('The request service is running, but the native stage needs attention: '
                            + json.dumps(report, ensure_ascii=False))
-    # Which host the party's stage is on is the one thing only this launcher
-    # knows; the desk reads it here and asks the host for everything else.
+    # Only this launcher knows which host runs the party's stage, so it records
+    # the host here (qtra-host.json). The desk reads the record and asks the
+    # host for everything else.
     publish_stage(data, stage, build)
     toggle = subprocess.run([sys.executable, str(ROOT / 'window_toggle.py'), 'start', '--data', str(data),
                              '--socket', str(socket)], capture_output=True, text=True, timeout=8)
@@ -224,7 +233,7 @@ def main():
             return
         if args.action == 'reload':
             result = reload_server(data, args.port)
-            # The window switcher's code changes the same way (window_toggle.py reload).
+            # The window switcher reloads its code the same way (window_toggle.py reload).
             toggle = subprocess.run([sys.executable, str(ROOT / 'window_toggle.py'), 'reload', '--data', str(data)],
                                     capture_output=True, text=True, timeout=60)
             result['windowToggle'] = json.loads(toggle.stdout) if toggle.returncode == 0 else {'ok': False, 'error': toggle.stderr.strip()}

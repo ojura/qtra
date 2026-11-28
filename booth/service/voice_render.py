@@ -1,4 +1,6 @@
-"""File-only Croatian voice rehearsal; the CLI supplies the outer process/I/O guard."""
+"""This module renders a Croatian voice rehearsal into files, without
+playback. The command-line tool (booth/render_voice.py) runs it under an
+audit hook that limits the processes it may start and the files it may open."""
 from __future__ import annotations
 
 from array import array
@@ -42,7 +44,8 @@ class RenderError(RuntimeError):
 
 
 def analyze_pcm(samples, rate=SAMPLE_RATE):
-    """Measure signed PCM16; full-scale samples are reported as clipping indicators."""
+    """Measure signed PCM16 samples. Samples at full scale are counted as
+    clipped."""
     if not samples or type(rate) is not int or rate <= 0:
         raise RenderError('PCM needs samples and a positive integer sample rate.', stage='analysis')
     if any(type(value) is not int or not -32768 <= value <= 32767 for value in samples):
@@ -99,7 +102,8 @@ def _power_ratio_db(numerator, denominator):
 
 
 def mix_with_bed(voice):
-    """Mix a newly synthesized three-tone bed and cosine fades entirely in memory."""
+    """Mix the voice over a newly synthesized three-tone bed with cosine fades,
+    entirely in memory."""
     analyze_pcm(voice)
     pre = round(.75 * SAMPLE_RATE)
     duck_frames = round(DUCK_SECONDS * SAMPLE_RATE)
@@ -160,12 +164,15 @@ def mix_with_bed(voice):
 
 
 class VoiceRenderer:
-    """Validate the existing voice adapter before permitting two file-only programs.
+    """Validate the existing voice adapter (CroatianVoice), and let it start
+    only its reviewed synthesis and conversion commands. Those commands write
+    files in private_dir and do not play audio.
 
     The caller installs an audit hook before importing this module and calls
-    allow_spawn for each subprocess.Popen event. Fake executors do the same in
-    pure tests. A pending permission belongs to one launching thread and one
-    spawn only. The caller owns private_dir cleanup and explicit exports.
+    allow_spawn for each subprocess.Popen event. Tests with fake executors
+    call allow_spawn the same way. Each permission is for one spawn from the
+    thread that launches it. The caller removes private_dir and makes any
+    export itself.
     """
     def __init__(self, private_dir, *, run=None, voice_factory=None):
         requested = Path(private_dir)
@@ -189,8 +196,9 @@ class VoiceRenderer:
         if self.voice.python:
             self.voice.python = self._executables['python'] = self._executable(self.voice.python)
         self._environment = {'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8', 'TMPDIR': str(self.directory)}
-        # The neural voice runs edge_tts from the voice dependency folder and
-        # reaches Microsoft's service over the network; nothing else does.
+        # Only the neural voice runs edge_tts from the voice dependency folder
+        # and reaches Microsoft's service over the network; the other commands
+        # run with self._environment, without the voice folder.
         self._neural_environment = {**self._environment, 'PYTHONPATH': str(deps.voice_folder())}
 
     @property

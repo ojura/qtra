@@ -1,4 +1,5 @@
-"""Validated syllable cues and a playback clock for the native karaoke stage."""
+"""This module validates karaoke sheets of syllable cues and keeps their
+playback clock for the native karaoke stage."""
 from __future__ import annotations
 
 import copy
@@ -12,7 +13,9 @@ CLOCK_FRESH_MS = 10000
 
 
 def clock_number(value, maximum):
-    """A reported zero is valid; an absent, boolean or nonfinite value is not."""
+    """Return `value` when it is a finite number from 0 to `maximum`, and None
+    otherwise. A reported zero is valid; an absent, boolean or nonfinite value
+    is not."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
@@ -101,8 +104,8 @@ class Karaoke:
     def saved(self):
         return copy.deepcopy(self.sheet)
 
-    # The sheet is in the service's settings already; a reload carries the
-    # position last measured from the player.
+    # The sheet is already stored in the service's settings, so a reload hands
+    # over only the position last measured from the player.
     def handover_state(self):
         return {'lastPosition': self._last_position}
 
@@ -114,10 +117,13 @@ class Karaoke:
                 else self.sheet['trackUri'] in (current.get('uri'), current.get('requestedUri')))
 
     def observe(self, current, connected, stamp):
-        """Accept an observation before snapshot; persist saved() when this returns true.
+        """Accept an observation before the snapshot. When this returns True,
+        the caller must persist saved().
 
-        The first matching occurrence binds a preloaded URI sheet to its UID.
-        Clock fallback is an in-memory measured position, never a running clock.
+        The first matching occurrence binds a sheet loaded for a URI to that
+        occurrence's UID. When the observation's clock is not usable, the
+        clock falls back to the last measured position kept in memory, and
+        snapshot holds that position and does not run the clock from it.
         """
         if not self.sheet or self.sheet['source'] != 'spotify' or not connected:
             return False
@@ -139,8 +145,9 @@ class Karaoke:
     def _manual_position(self, stamp):
         sheet = self.sheet
         elapsed = max(0, stamp - sheet['_sampledAt']) if sheet['_playing'] else 0
-        # Keep the raw clock running through a negative cue offset so delayed
-        # final syllables can finish after the unadjusted duration.
+        # The raw position is not clamped to the duration, so with a negative
+        # cue offset the delayed final syllables can still finish after the
+        # unadjusted duration.
         return sheet['_positionMs'] + elapsed
 
     def control(self, body, current, stamp):
@@ -195,14 +202,18 @@ class Karaoke:
             if not matched:
                 result['clockState'] = 'unmatched' if connected else 'disconnected'
             else:
-                # Older observations lack this additive flag. An explicit
-                # invalid clock can contain a numeric fallback, not an anchor.
+                # Older observations do not have the clockValid flag, so a
+                # missing flag counts as valid. When the flag is False,
+                # progressMs can hold a numeric fallback that is not an
+                # anchor, so it is not used.
                 source_valid = current.get('clockValid', True) is True
                 measured = clock_number(current.get('progressMs'), MAX_TIME) if source_valid else None
                 observed = clock_number(current.get('observedAt'), stamp)
                 if measured is None or observed is None:
-                    # Hold an available measured position without turning a
-                    # missing source clock into a freshly sampled zero.
+                    # Hold the measured position, or else the last one
+                    # measured, so a missing source clock is not taken as a
+                    # fresh reading of zero. The position is 0 only when
+                    # neither exists, and it is held then too.
                     position = measured if measured is not None else self._last_position
                     if position is None:
                         position = 0
@@ -219,8 +230,10 @@ class Karaoke:
                     playing = running and not held
                     result['clockState'] = ('stale' if held else 'buffering' if buffering
                                             else 'running' if playing else 'paused')
-        # A negative anchor preserves a future lyric start during interpolation.
-        # The renderer clamps only after adding elapsed time to this anchor.
+        # The adjusted position may be negative, so a lyric start that lies
+        # ahead stays ahead while the stage interpolates. The stage's renderer
+        # clamps the position only after it adds the elapsed time to this
+        # anchor.
         adjusted = min(sheet['durationMs'], position + sheet['offsetMs']) if matched else 0
         status = ('waiting' if not matched else 'held' if held else 'finished' if adjusted >= sheet['durationMs']
                   else 'playing' if playing else 'paused')

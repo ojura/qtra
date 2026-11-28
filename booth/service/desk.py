@@ -1,4 +1,6 @@
-"""Reusable DJ operations over the existing party service; no player internals here."""
+"""This module provides reusable DJ operations on top of the party service.
+The desk works through the service's API and the stage host's agent, and it
+does not touch the player's internals."""
 from __future__ import annotations
 
 import argparse
@@ -20,8 +22,8 @@ from state_dir import DEFAULT_DATA, admin_token_file
 
 
 REPO = Path(__file__).resolve().parents[2]
-# The guest listener's cursor, in the state directory: the last event the
-# listener delivered to the live DJ.
+# This file in the state directory holds the guest listener's cursor, the ID
+# of the last event delivered by the listener to the live DJ.
 GUEST_LISTENER_CURSOR = 'guest-listener-cursor.json'
 REORDER_FIELDS = ('orderedQueuedUids', 'expectedQueuedUids', 'expectedCurrentUid', 'expectedDeviceId')
 COMPOSER_FIELDS = ('guestId', 'composerId', 'draftRevision', 'text', 'editorMode')
@@ -75,7 +77,8 @@ class ServiceClient:
                           'responseLost': body is not None}
             raise DeskError(detail, transient=error.code in (408, 425, 429) or error.code >= 500) from error
         except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException) as error:
-            # A lost response never authorizes a replay of a write.
+            # A write whose response was lost may have taken effect, so the
+            # error marks responseLost, and the desk does not replay the write.
             raise DeskError({'error': str(error), 'responseLost': body is not None},
                             transient=isinstance(error, (OSError, TimeoutError, urllib.error.URLError,
                                                          http.client.HTTPException))) from error
@@ -85,7 +88,8 @@ class ServiceClient:
 
 
 def actual_queue(sync):
-    """Reject stale, partial or unidentified observations before constructing a plan."""
+    """Reject a stale, partial or unidentified observation before a plan is
+    built from it, and return its queue, current occurrence and device."""
     if not isinstance(sync, dict) or not isinstance(sync.get('state'), dict) or not isinstance(sync.get('observation'), dict):
         raise DeskError('The service has not returned a complete observation object.')
     state, observed = sync.get('state', {}), sync.get('observation', {})
@@ -174,7 +178,9 @@ def write_json(value, path=None):
 
 
 def set_presence(client, state, agent_session, sequence, lease_seconds=60):
-    """One explicit agent assertion; event polling never calls this function."""
+    """Send one explicit presence assertion for an agent session. The event
+    polling does not call this function, so reading events does not make the
+    DJ look present."""
     if (state not in ('online', 'offline') or not isinstance(agent_session, str)
             or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', agent_session)
             or type(sequence) is not int or not 1 <= sequence <= 2**53 - 1
@@ -191,8 +197,9 @@ STAGE = 'LARICS / LYRICS party stage'
 
 
 def native_stage(data, request):
-    """Address only the stage generation the host reports as installed, on the
-    host its launcher recorded; never start it."""
+    """Run `request` in the stage generation reported as installed by the host
+    recorded by the launcher. This function only reaches a stage that is
+    already running; it does not start one."""
     try:
         host = json.loads((Path(data) / 'qtra-host.json').read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -206,10 +213,11 @@ def native_stage(data, request):
             if (not isinstance(hello, dict) or hello.get('name') != host_name() or hello.get('uid') != os.getuid()
                     or hello.get('pid') != pid):
                 raise DeskError('The native stage process changed; inspect its launcher record.')
-            # The host says which generation is installed: the writer of the
-            # stage's installed entry, or, for generations that write none, the
-            # newest that has run. A generation that has not run has no stage
-            # to address.
+            # current_generation asks the host for the installed generation:
+            # the writer of the stage's installed entry or, when the stash
+            # does not hold that entry, the newest generation whose run
+            # completed. A generation that has not run does not have a stage
+            # yet, and the desk reports that.
             current, found = current_generation(client, STAGE)
             if current is None:
                 raise DeskError(f'The native stage is not running: {found}.')
@@ -316,9 +324,9 @@ def watch(client, after=None, cursor=None, wait=25, once=False, raw=False):
 
 
 def read_inbox(client, mark=True):
-    """The latest messages. Reading them is what a guest's read receipt
-    reports, so the guests' messages shown are marked read through the newest
-    one, unless mark is false."""
+    """Return the latest messages. A guest's read receipt reports that the DJ
+    has read the message, so the guests' messages shown here are marked read
+    up to the newest one, unless mark is false."""
     chat = client.call('/api/chat')
     guests = [message['id'] for message in chat.get('messages', [])
               if isinstance(message, dict) and message.get('role') == 'user' and type(message.get('id')) is int]
@@ -329,12 +337,12 @@ def read_inbox(client, mark=True):
 
 
 def listen(client, data, wait=25, once=False, raw=False, skip_backlog=False):
-    """The guest listener: the one event loop the live DJ agent runs, resuming
-    the cursor kept in the state directory. It holds an exclusive lock beside
-    that cursor while it runs, so a second listener refuses instead of
-    competing for the same events. skip_backlog moves the cursor to the present
-    first and reports how far it moved; the DJ then reads the inbox for the
-    guest messages that went unanswered meanwhile."""
+    """Run the guest listener, the single event loop of the live DJ agent,
+    from the cursor kept in the state directory. While it runs, the listener
+    holds an exclusive lock beside that cursor, so a second listener refuses
+    to start and does not compete for the same events. skip_backlog first
+    moves the cursor to the present and reports how far it moved; the DJ then
+    reads the inbox for the guest messages that went unanswered meanwhile."""
     cursor = Path(data) / GUEST_LISTENER_CURSOR
     with file_lock.attempt(cursor.with_name(cursor.stem + '.lock')) as lock:
         if not lock.acquired:

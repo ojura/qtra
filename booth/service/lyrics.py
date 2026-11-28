@@ -1,13 +1,15 @@
-"""Bounded lyrics through the already attached Spotify client.
+"""This module reads bounded lyrics through the Spotify client already
+attached by the service.
 
-A read names its target in one of two forms. An occurrence,
+A read identifies its target in one of two forms. An occurrence,
 {uid, uri, deviceId}, is the song playing on that device: the read checks
-before and after that it still plays, and its answer is for that occurrence.
-A recording, {uri}, is a track by its URI, read before it plays (the songs
-that can start next); its answer says nothing about any occurrence.
-`attach` is the one way a recording's answer becomes an occurrence's: it
-requires the occurrence's URI to be the recording's, and the caller has
-checked that the occurrence is the one playing."""
+before and after that the song still plays there, and its answer is for that
+occurrence. A recording, {uri}, is a track identified by its URI and read
+before it plays (the songs that can start next); its answer does not refer
+to any occurrence. `attach` is the only function that turns a recording's
+answer into an occurrence's answer: it requires the occurrence's URI to be
+the recording's, and the caller must have checked that the occurrence is the
+one playing."""
 from __future__ import annotations
 
 import copy
@@ -52,19 +54,22 @@ def _recording(value):
 
 
 def _either(value):
-    """An occurrence or a recording target, checked."""
+    """Check an occurrence or a recording target and return a copy of it."""
     return _recording(value) if isinstance(value, dict) and set(value) == {'uri'} else _target(value)
 
 
-# The answers a read gives from the service's own checks, without the
-# provider: they say nothing about a recording's lines, so nothing keeps them.
+# A read gives these reasons from the service's own checks, without an answer
+# from the provider, so they do not tell whether a recording has lines.
+# Party.read_lyrics_ahead treats such an answer as a failed read and does not
+# keep it.
 LOCAL_REASONS = frozenset({'missing_artwork', 'missing_metadata', 'provider_unavailable'})
 
 
 def attach(result, target):
-    """The lines read ahead for a recording, as the answer for an occurrence
-    of it. The occurrence's URI must be the recording's; that it is the
-    occurrence playing is the caller's check (Party._lyrics_recording)."""
+    """Return the lines read ahead for a recording as the answer for an
+    occurrence of that recording. The occurrence's URI must be the
+    recording's, and the caller must check that the occurrence is the one
+    playing (Party._lyrics_recording)."""
     occurrence = _target(target)
     recording = _recording(result.get('target') if isinstance(result, dict) else None)
     if recording['uri'] != occurrence['uri']:
@@ -80,7 +85,9 @@ def _unavailable(target, reason):
 
 
 def validate_result(value, target):
-    """Copy only the public cue schema; never publish raw provider data or errors."""
+    """Check an answer against the public cue schema and return a copy that
+    holds only the schema's fields, so raw provider data and errors are not
+    published."""
     target = _either(target)
     invalid = LyricsReadError('The lyrics source returned an invalid response.')
     if not isinstance(value, dict) or value.get('target') != target:
@@ -145,7 +152,8 @@ def validate_result(value, target):
 
 
 class LyricsReader:
-    """Use short connected evaluations, releasing the shared lock between polls."""
+    """Read lyrics through the Spotify client in short evaluations, and release
+    the client's shared lock between polls."""
     def __init__(self, client):
         self.client = client
 
@@ -175,7 +183,8 @@ class LyricsReader:
         except LyricsReadError:
             raise
         except Exception:
-            # A CDP/provider exception may contain source data; keep it private.
+            # An exception from CDP or the provider may contain source data, so
+            # the error raised here does not include it.
             raise LyricsReadError('The existing Spotify connection could not read lyrics.') from None
         finally:
             client.lock.release()
@@ -194,8 +203,8 @@ class LyricsReader:
             client.lock.release()
 
     def read_recording(self, uri, recording):
-        """The lines of the recording `uri`, before it plays; `recording` is its
-        queued item, with its cover and duration."""
+        """Read the lines of the recording `uri` before it plays; `recording` is
+        its queued item, with its cover and duration."""
         target = _recording({'uri': uri})
         if not isinstance(recording, dict) or recording.get('uri') != target['uri']:
             raise LyricsReadError('The queued recording is not the one named.', status=409, code='stale_target')
@@ -220,8 +229,9 @@ class LyricsReader:
         identifier, connection, started, finished = uuid.uuid4().hex, None, False, False
         try:
             source = Path(__file__).with_name('spotify_lyrics.js').read_text(encoding='utf-8').strip().rstrip(';')
-            # The desktop client has no Harmony. The holder reads that client's own
-            # player only over Spotify's native debugging connection.
+            # The desktop client does not have Harmony. The page script reads
+            # that client's own player only when the service reaches the client
+            # over Spotify's native debugging connection (the native mode).
             options = {'desktopClient': getattr(self.client, 'mode', None) == 'native'}
             ready, connection = self._step(f'((laricsLyricsOptions) => {source})({json.dumps(options)})', deadline)
             if not isinstance(ready, dict):

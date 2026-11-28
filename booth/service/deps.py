@@ -1,28 +1,29 @@
-"""Where the booth's installed dependencies are.
+"""This module locates the booth's installed dependencies.
 
 All three folders are in the build directory of the clone's main checkout, and
 worktrees of the clone use them too, so the service, its helpers and the
 booth's tests find them from any worktree.
 
-- build/party-deps holds the Python packages the service and its helpers
-  import, listed in requirements.txt beside this file:
+- build/party-deps holds the Python packages imported by the service and its
+  helpers, listed in requirements.txt beside this file:
 
       python3 -m pip install --target build/party-deps -r booth/service/requirements.txt
 
-  BOOTH_PYTHON_DEPS names another folder for them.
+  BOOTH_PYTHON_DEPS, when set, contains the path of another folder for them.
 - build/party-voice-deps holds edge_tts and its packages, listed in
-  voice-requirements.txt. Only the edge_tts process the neural voice runs has
-  this folder on its import path, so its packages never take the place of the
-  system's or the service's own:
+  voice-requirements.txt. Only the edge_tts process started for the neural
+  voice has this folder on its import path (voice_environment), so its
+  packages do not replace the system's packages or the service's own:
 
       python3 -m pip install --target build/party-voice-deps -r booth/service/voice-requirements.txt
 
-  BOOTH_VOICE_DEPS names another folder for them.
-- build/party-audio-deps holds the eSpeak NG command dedications fall back to
-  when the neural voice fails, where the system has none.
+  BOOTH_VOICE_DEPS, when set, contains the path of another folder for them.
+- build/party-audio-deps holds an eSpeak NG command for a system that does not
+  have one installed. Dedications fall back to eSpeak NG when the neural voice
+  fails.
 
-Run this file to print the Python folder; the booth's ctest entries read it
-that way.
+Running this file prints the Python folder, and the booth's ctest entries read
+the folder that way.
 """
 from __future__ import annotations
 
@@ -34,11 +35,13 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def main_checkout(repo: Path | None = None) -> Path:
-    """The clone's main checkout, read from git's files without running git
-    (gitrepository-layout(5)): a worktree's .git file names its git directory,
-    whose commondir file leads to the clone's common git directory, which sits
-    in the main checkout. A checkout whose .git is a directory is the main one,
-    and so is any checkout these files do not describe."""
+    """Return the clone's main checkout, read from git's files without running
+    git (gitrepository-layout(5)). A worktree's .git file contains the path of
+    its git directory, the commondir file in that directory leads to the
+    clone's common git directory, and the common git directory is the .git
+    folder of the main checkout. A checkout whose .git is a directory is the
+    main one. When the files are missing or do not follow this layout, the
+    function returns `repo` itself."""
     repo = REPO if repo is None else repo
     marker = repo / '.git'
     try:
@@ -64,7 +67,7 @@ def voice_folder() -> Path:
 
 
 def voice_environment(base: dict | None = None) -> dict:
-    """A copy of `base` (this process's environment by default) whose
+    """Return a copy of `base` (this process's environment by default) whose
     PYTHONPATH is the voice folder alone, for the edge_tts process."""
     env = dict(os.environ if base is None else base)
     env['PYTHONPATH'] = str(voice_folder())
@@ -76,8 +79,8 @@ def audio_tool(name: str) -> Path:
 
 
 def has_package(name: str, folder: Path | None = None) -> bool:
-    """Whether `folder` (the Python folder by default) holds the package
-    `name`, without importing it."""
+    """Report whether `folder` (the Python folder by default) holds the
+    package `name`, without importing it."""
     return ((python_folder() if folder is None else folder) / name / '__init__.py').is_file()
 
 
@@ -89,7 +92,7 @@ def use() -> None:
 
 
 def environment(base: dict | None = None) -> dict:
-    """A copy of `base` (this process's environment by default) whose
+    """Return a copy of `base` (this process's environment by default) whose
     PYTHONPATH starts with the Python folder, for a child process."""
     env = dict(os.environ if base is None else base)
     folder = str(python_folder())

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Switch qtra and native Spotify windows without touching music playback.
+"""Switch between the qtra window and the native Spotify windows without
+touching music playback.
 
-The helper's code changes in place, as the request service's does
+The helper's code is replaced in place, as the request service's is
 (tools/pyhandover.py): `reload` hands the running helper over to the code in
-this checkout on the same PID, keeping its lock and its control socket, so the
-stage's Ctrl+Tab requests wait in the socket's queue instead of failing. Its
-Ctrl+Tab and F11 grabs belong to its X connection; the next generation grabs
-the Spotify windows again on its first refresh.
+this checkout on the same PID and keeps its lock and its control socket, so
+the stage's Ctrl+Tab requests wait in the socket's queue and do not fail. The
+helper's Ctrl+Tab and F11 grabs belong to its X connection, so the next
+generation grabs the keys on the Spotify windows again on its first refresh.
 """
 from __future__ import annotations
 
@@ -32,8 +33,8 @@ from agentctl import AgentClient
 import file_lock
 import pyhandover
 
-# The name of the helper's handover files in its data folder, which it shares
-# with the request service.
+# The helper gives its handover files in the data folder this name, so they
+# do not collide with the request service's handover files in that folder.
 HANDOVER = 'window-toggle'
 
 
@@ -47,8 +48,9 @@ class Desktop:
         self.bound = {}
         self.fullscreen_bound = {}
         self.last_error = ''
-        # Why the last refresh did or did not take the host as ready, and how
-        # long the host took to answer (status "readiness").
+        # readiness records whether the last refresh found the host ready, the
+        # reason when it did not, and how long the host took to answer (the
+        # status field "readiness").
         self.readiness = {'ready': False, 'reason': 'not asked yet', 'seconds': 0.0}
         self.tab = self.display.keysym_to_keycode(XK.string_to_keysym('Tab'))
         self.f11 = self.display.keysym_to_keycode(XK.string_to_keysym('F11'))
@@ -83,10 +85,11 @@ class Desktop:
                 continue
         return result
 
-    # How long a refresh waits for the host. The host answers on its GUI
-    # thread between frames: the party's live host within about 70 ms, a
-    # software-rendered test host within a frame of up to about 0.9 s at a
-    # load of 10, which half a second did not cover.
+    # HOST_ANSWER_SECONDS is how long a refresh waits for the host. The host
+    # answers on its GUI thread between frames: the party's live host within
+    # about 70 ms, and a software-rendered test host within a frame of up to
+    # about 0.9 s at a load average of 10, so a wait of half a second is too
+    # short.
     HOST_ANSWER_SECONDS = 2
 
     def refresh(self):
@@ -105,8 +108,8 @@ class Desktop:
         self.readiness = {'ready': ready, 'reason': reason, 'seconds': round(time.monotonic() - started, 3)}
         windows = self.spotify_windows() if ready else {}
         binding_errors, installed = [], False
-        # Each shortcut owns its own grabs: an F11 conflict must leave the
-        # already-working Ctrl+Tab return path available.
+        # Each shortcut keeps its own grabs, so a conflict on F11 leaves the
+        # working Ctrl+Tab return to qtra in place.
         for key, label, bindings, modifiers in self.shortcuts():
             for identifier, window in list(bindings.items()):
                 if identifier not in windows:
@@ -216,8 +219,9 @@ class Desktop:
             if client.request('object.get', {'objectName': 'mainWindow', 'property': 'isActiveWindow'}):
                 return True
             pid = client.request('hello', {})['pid']
-        # X11 focus is authoritative even while Qt's activation notification is
-        # still queued. A native Wayland window has no matching X11 ancestor.
+        # The X11 input focus decides while Qt's activation notification is
+        # still queued. A native Wayland window does not have a matching X11
+        # ancestor, so the walk up the window tree returns False for it.
         focused = self.display.get_input_focus().focus
         for unused in range(12):
             if not hasattr(focused, 'id') or focused.id == self.root.id:
@@ -309,14 +313,16 @@ def start(data, agent_socket):
 
 
 def serve_argv(data, agent_socket, handover, listen_fd, lock_fd):
-    """The command line of a generation that takes over from a previous one."""
+    """Return the command line of a generation that takes over from a previous
+    one."""
     return ['serve', '--data', str(data), '--socket', str(agent_socket), '--handover', str(handover),
             '--listen-fd', str(listen_fd), '--lock-fd', str(lock_fd)]
 
 
 def serve(data, agent_socket, state=None, listen_fd=None, lock_fd=None):
-    """Serve the control socket. A generation that takes over gets the previous
-    one's state, its listening socket and its lock, still held."""
+    """Serve the control socket. A generation that takes over receives the
+    previous generation's state, its listening socket and its lock, and the
+    lock stays held through the handover."""
     data.mkdir(parents=True, exist_ok=True)
     with file_lock.attempt(data / 'window-toggle.lock', inherited=lock_fd) as lock:
         if not lock.acquired:
@@ -335,7 +341,8 @@ def serve(data, agent_socket, state=None, listen_fd=None, lock_fd=None):
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
         def handover_state():
-            # The grabs are the X server's, made again by the next generation.
+            # The key grabs belong to this generation's X connection, so they
+            # are not handed over; the next generation makes them again.
             return {'generation': generation, 'agentSocket': str(agent_socket), 'lastError': desktop.last_error}
         if listen_fd is None:
             control_path.unlink(missing_ok=True)
@@ -403,8 +410,9 @@ def serve(data, agent_socket, state=None, listen_fd=None, lock_fd=None):
                                 if action == 'stop':
                                     running = False
                             elif action == 'reload':
-                                # The new code first takes a copy of the state over in a
-                                # process of its own; the reply goes out before the exec.
+                                # The new code first takes over a copy of the state in a
+                                # separate process (preflight), and the reply is sent
+                                # before the exec.
                                 script = Path(body.get('script') or __file__).resolve()
                                 check = (pyhandover.preflight(script, handover_state(), data, name=HANDOVER) if script.is_file()
                                          else {'ok': False, 'error': f'There is no script at {script}.'})
@@ -432,8 +440,9 @@ def serve(data, agent_socket, state=None, listen_fd=None, lock_fd=None):
 
 
 def check_handover(path):
-    """The new code's check before a reload: it reads the state, reaches the
-    display and the stage host's name, and grabs nothing."""
+    """Check, in the new code before a reload, that it can read the state,
+    open the display and read the stage host's name. The check does not grab
+    a key."""
     state = pyhandover.decode(Path(path).read_bytes())
     for key, kind in (('generation', int), ('agentSocket', str), ('lastError', str)):
         if not isinstance(state.get(key), kind):

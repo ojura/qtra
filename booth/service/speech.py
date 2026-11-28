@@ -1,4 +1,5 @@
-"""Prepared Croatian dedications mixed over the native Spotify stream."""
+"""This module prepares spoken Croatian dedications and mixes them over the
+native Spotify stream."""
 from __future__ import annotations
 
 import collections
@@ -43,7 +44,8 @@ class PreparedSpeech:
     seconds: float
     directory: tempfile.TemporaryDirectory
     voice: str = ESPEAK_VOICE
-    # Why the neural voice did not speak this line, when espeak-ng did.
+    # The reason why the neural voice did not speak this line, when espeak-ng
+    # spoke it instead.
     fallback: str | None = None
 
     def close(self):
@@ -51,8 +53,8 @@ class PreparedSpeech:
 
 
 def _failure(error):
-    """Why the neural voice failed, in one line: the last thing the failing
-    process wrote to stderr when there is one."""
+    """Describe in one line why the neural voice failed, with the last line
+    written to stderr by the failing process when there is one."""
     stderr = getattr(error, 'stderr', None)
     if isinstance(stderr, bytes):
         stderr = stderr.decode('utf-8', errors='replace')
@@ -68,14 +70,17 @@ def _failure(error):
 
 
 class CroatianVoice:
-    """Renders a short Croatian line to a 48 kHz mono WAV of at most 12 s.
+    """CroatianVoice renders a short Croatian line to a 48 kHz mono WAV of at
+    most 12 s.
 
-    Microsoft's neural voice hr-HR-GabrijelaNeural speaks it, through the
+    Microsoft's neural voice hr-HR-GabrijelaNeural speaks the line, through the
     edge_tts package in the voice dependency folder (deps.py), run as its own
-    process with only that folder on its import path. edge_tts uses the online service behind Edge's Read Aloud,
-    which is not an official API, so the text goes to Microsoft. When edge_tts
-    is not installed or the network or the service fails, espeak-ng speaks the
-    line instead, and the prepared line says which voice spoke and why."""
+    process with only that folder on its import path. edge_tts uses the online
+    service behind Edge's Read Aloud, so the text is sent to Microsoft; that
+    service is not an official API. When edge_tts is not installed or the
+    network or the service fails, espeak-ng speaks the line instead, and the
+    prepared line records which voice spoke it and why (PreparedSpeech.voice
+    and fallback)."""
 
     def __init__(self, directory, *, run=None):
         self.directory = Path(directory)
@@ -88,7 +93,8 @@ class CroatianVoice:
 
     @property
     def voices(self):
-        """The voice that speaks first, and the one that speaks when it fails."""
+        """Return the voice that speaks first, and the one that speaks when the
+        first one fails."""
         primary = NEURAL_VOICE if self.python else ESPEAK_VOICE if self.command else None
         return primary, ESPEAK_VOICE if self.python and self.command else None
 
@@ -284,7 +290,8 @@ class SpotifyMixer:
                 except SpeechCancelled:
                     pass  # The host's new volume or stream takes precedence.
                 except Exception:
-                    # A failed ramp can still restore the last owned level directly.
+                    # When the ramp fails, the original level can still be set
+                    # directly.
                     checked()
                     pulse.set_volume(index, original)
 
@@ -377,7 +384,8 @@ class DedicationAudio:
 
     @staticmethod
     def spoken_by(prepared):
-        """The voice of a prepared line, and why the neural voice did not speak it."""
+        """Return the voice of a prepared line, and the reason why the neural
+        voice did not speak it."""
         voice = {'voice': getattr(prepared, 'voice', None)}
         if getattr(prepared, 'fallback', None):
             voice['voiceFallback'] = prepared.fallback
@@ -456,10 +464,11 @@ class DedicationAudio:
                     'attention': attention[:self.PREPARATION_LIMIT + 1]}
 
     def pending_work(self):
-        """Work a service reload would cut short: speech in progress, queued
-        jobs, and dedications preparing or prepared for a coming song. Their
-        temporary audio files and the lowered Spotify level belong to this
-        process image, so a reload waits until this list is empty."""
+        """List the work that a service reload would cut short: speech in
+        progress, queued jobs, and dedications being prepared or prepared for
+        a coming song. Their temporary audio files and the lowered Spotify
+        level belong to this process image, so a reload waits until this list
+        is empty."""
         with self.lock:
             work = []
             if self.last and self.last.get('status') == 'speaking':
@@ -472,8 +481,9 @@ class DedicationAudio:
                 work.append(f'{len(set(waiting) | set(self.prepares) | set(self.preparing))} being prepared or ready')
             return work
 
-    # With no pending work, the next generation starts its own speech state and
-    # takes over the result it last reported.
+    # A reload happens only when pending_work is empty, so the next generation
+    # starts its own speech state and takes over only the result that was
+    # reported last.
     def handover_state(self):
         with self.lock:
             return {'last': dict(self.last) if self.last else None}
