@@ -15,10 +15,11 @@ qtra exists to change a running application, so deploy a change into the
 running host. Killing or relaunching the host to deploy is the exception, and
 it needs a reason good enough to state in the report.
 
-- A rebuilt module goes into the running host with `tools/agentctl.py reload`.
+- A rebuilt module is loaded into the running host with
+  `tools/agentctl.py reload`.
   Anything shared between modules must survive a reload of any one of them.
 - A change to the host's own code (the core in `src/agent` and the
-  application's units) goes into the running host with
+  application's units) is applied to the running host with
   `tools/agentctl.py patch --deliver`. The tool compiles the changed functions
   from the tree and binds them over the host's functions as one set (README,
   "Bringing the host's own code to the tree's version"). When the tool refuses
@@ -54,8 +55,8 @@ it needs a reason good enough to state in the report.
 
 ## Look inside the running host
 
-qtra's hot patching lets an agent put a printf, a counter or a timer into any
-function of the running host whenever it needs one, and take it out again: the
+qtra's hot patching lets an agent add a printf, a counter or a timer to any
+function of the running host whenever it needs one, and remove it again: the
 replacement does the extra work and then continues into the original. A
 snippet run in the host reads the state of any object at any moment. Use
 patches and snippets to observe the host's behavior before you guess, restart
@@ -103,10 +104,10 @@ that work with any application, such as `tools/agentctl.py` (with
 Core code and core tools do not mention any application, including the cube.
 `tests/test_core_names.py` fails when one of them does. The test lists the
 core files that still mention an application, each with a note on what moving
-the mention out takes. When you work on one of those files, move the mention
-out and shorten the list.
+the mention out of the core takes. When you work on one of those files, move
+the mention out of the core and shorten the list.
 
-- When application work runs into a gap in the core, such as a missing verb, a
+- When application work reveals a gap in the core, such as a missing verb, a
   step that only one application's script performs, or a check that blocks a
   live change, close it in the core so that every application gets the fix. A
   workaround in an application's script or launcher is a second mechanism, and
@@ -186,7 +187,7 @@ you relay another agent's report.
   screen.
 - Run test hosts with freed memory filled with a pattern, so that a teardown
   that touches destroyed memory fails inside the test. `child_environment` in
-  `tools/private_display.py` turns the pattern on for every private host
+  `tools/private_display.py` enables the pattern for every private host
   unless a test passes `poison_freed=False`.
 - Test hosts yield to the live ones (`tools/cpu_weight.py`, README, "Sharing
   the CPU with tests and builds"). `child_environment` and the private display
