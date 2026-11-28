@@ -3397,7 +3397,7 @@ private:
         add(QStringLiteral("očisti"), {QStringLiteral("ocisti"), QStringLiteral("clear"), QStringLiteral("cls")}, QString(),
             QStringLiteral("Briše retke konzole; razgovor ostaje"), {},
             [this](const CommandCall& call, CommandReply reply) {
-                // Runs still in progress stay, so their outcome has a row to land in.
+                // Runs still in progress are kept, so their outcome has a row.
                 jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [&](const ConsoleJob& job) {
                     return job.state != JobRunning && job.id != call.job; }), jobs_.end());
                 notes_.clear(); consoleChanged();
@@ -3449,7 +3449,7 @@ private:
             });
         add(QStringLiteral("moduli"), {QStringLiteral("modules")}, QString(), QStringLiteral("Koji modul nosi koje naredbe"), {},
             [this](const CommandCall& call, CommandReply reply) {
-                // Each module's commands with every word they answer to.
+                // Each module's commands with all of their words.
                 QMap<QString, QStringList> owned; QMap<QString, QSet<const party::Command*>> counted; qsizetype size = 0;
                 for (const auto& [name, command, alias] : commands_->words()) {
                     const QString owner = commands_->ownerOf(command);
@@ -3478,7 +3478,7 @@ private:
                 reply(true, QStringLiteral("Kopirano je %1 redaka transkripta.").arg(words.count(QLatin1Char('\n')) + 1));
             });
     }
-    // Everything about one command: names, arguments, choices and its module.
+    // Describes one command: its names, arguments, choices and module.
     void describeCommand(const party::CommandCall& call, party::CommandReply reply)
     {
         const QString word = QString(call.arguments).remove(QLatin1Char('/')).section(QLatin1Char(' '), 0, 0);
@@ -3489,8 +3489,8 @@ private:
         QStringList names; for (const auto& word : commands_->wordsOf(command)) names << QStringLiteral("/") + word.word;
         if (names.size() > 1) call.say(QStringLiteral("imena: ") + names.join(QStringLiteral(", ")));
         if (!command->choices.isEmpty()) call.say(QStringLiteral("izbori: ") + command->choices.join(QStringLiteral(", ")));
-        // The same state the popup shows: the current value or transition, or
-        // the resource the command lacks right now.
+        // The state also shown in the popup: the current value or transition,
+        // or the resource missing for the command right now.
         const QString missing = command->blockedWith();
         if (!missing.isEmpty()) call.say(missing, party::Output::Missing);
         else if (command->now && !command->now().isEmpty()) call.say(QStringLiteral("sada: ") + command->now());
@@ -3510,8 +3510,8 @@ private:
         QString line, sender, notice;
         JobState state = JobRunning;
         std::vector<ConsoleLine> output;
-        // A run keeps its last consoleOutputLimit lines; this many earlier ones
-        // were left out, and its row says so.
+        // A run keeps its last consoleOutputLimit lines; this many earlier
+        // lines were left out, and the run's row shows the number.
         int omitted = 0;
     };
     struct ConsoleNote { qint64 at = 0; QString text; };
@@ -3561,8 +3561,9 @@ private:
         renderQueued_ = true;
         QTimer::singleShot(0, this, [this] { renderQueued_ = false; renderTimeline(); });
     }
-    // Every quarter second: note commands that came or went, and refresh the
-    // elapsed time of runs still in progress once a second.
+    // Runs on every desk tick, a quarter second apart: notes the commands that
+    // came or went, and refreshes the elapsed time of runs still in progress
+    // once a second.
     void tickConsole()
     {
         if (!commands_) return;
@@ -3579,8 +3580,8 @@ private:
         if (owner == QStringLiteral("partyCommandsAgent")) return QStringLiteral("agent");
         return owner.isEmpty() ? QStringLiteral("modul") : owner;
     }
-    // Notes the commands a module brought (⊕) or took away (⊖) since the last
-    // look, with how many commands are live afterwards.
+    // Notes the commands added (⊕) or removed (⊖) by modules since the last
+    // check, with the number of live commands afterwards.
     void snapshotCommands(bool announce)
     {
         commandRevision_ = commands_->revision();
@@ -3603,8 +3604,8 @@ private:
         }
         commandOwners_ = now;
     }
-    // A /name in console text that names a live command becomes a link that
-    // puts it into the Magic box.
+    // A /name in console text that refers to a live command becomes a link
+    // that puts the command into the Magic box.
     QString linkCommands(const QString& words) const
     {
         static const QRegularExpression token(QStringLiteral("(^|[\\s(,·:])/([\\p{L}\\p{N}_!?-]+)"), QRegularExpression::UseUnicodePropertiesOption);
@@ -3622,7 +3623,7 @@ private:
         }
         return html + words.mid(last).toHtmlEscaped();
     }
-    // A number and its unit never wrap apart.
+    // A non-breaking space keeps a number and its unit on one line.
     static QString duration(qint64 ms)
     {
         const QChar keep(0x00A0);
@@ -3634,9 +3635,9 @@ private:
     // The console's layout in pixels: a run nested `depth` deep is indented
     // indent plus nestStep per level, at most deepest levels; a nested run's
     // heading moves left by its mark's width; a top run's heading has
-    // headingTop above it and its last row lastGap below, a nested run's
-    // nestedGap; a note has noteTop above and noteBottom below. A run waiting
-    // longer than slowMs says it has no answer yet.
+    // headingTop above it and its last row lastGap below, and a nested run's
+    // last row nestedGap; a note has noteTop above and noteBottom below. A run
+    // waiting longer than slowMs shows that it is still waiting for an answer.
     struct ConsoleLayout {
         static constexpr int indent = 14, nestStep = 22, deepest = 6, markWidth = 18, headingTop = 9, lastGap = 10, nestedGap = 2, noteTop = 6, noteBottom = 8;
         static constexpr qint64 slowMs = 60000;
@@ -3656,8 +3657,8 @@ private:
         party::CommandCall parsed; party::parseCommand(job.line, parsed);
         const QString arguments = parsed.arguments.isEmpty() ? QString()
             : QStringLiteral(" <span style='color:%1'>%2</span>").arg(ConsoleStyle::arguments, parsed.arguments.toHtmlEscaped());
-        // A nested run shares its parent's time and usually its sender; it
-        // names only its number, and its sender when that differs.
+        // A nested run shares its parent's time and usually its sender, so its
+        // heading shows only its number, and its sender when that differs.
         const auto* parent = job.parent ? consoleJob(job.parent) : nullptr;
         const QString meta = parent ? (parent->sender == job.sender ? QStringLiteral("#%1").arg(job.id)
                                                                      : QStringLiteral("#%1&nbsp;&nbsp;%2").arg(job.id).arg(job.sender.toHtmlEscaped()))
@@ -3723,7 +3724,8 @@ private:
         consoleView_ = view; unseenMessages_ = 0;
         showPresence(presenceBase_); renderTimeline(true);
     }
-    // The line above the transcript names its view when the view hides a part.
+    // The line above the transcript shows the view's name when the view hides
+    // a part of the transcript.
     void showPresence(const QString& base)
     {
         presenceBase_ = base;
@@ -3765,8 +3767,8 @@ private:
         putInComposer(line);
         historyIndex_ = index;
     }
-    // The console as the stage's handover entry keeps it, so it survives a
-    // reload of the stage module.
+    // Returns the console's state for the stage's handover entry, so the
+    // console survives a reload of the stage module.
     QJsonObject consoleState() const
     {
         QJsonArray jobs, notes;
@@ -3853,8 +3855,10 @@ private:
         activeSearchId_.clear();
         const auto reply = activeSearchReply_; activeSearchReply_.clear();
         dropReply(reply, this);
-        // The cancellation outlives this desk during a stage-only hot reload.
-        // It carries only the already-dispatched opaque request ID, never a draft.
+        // The cancellation's network manager is a child of the application, so
+        // the request outlives this desk during a hot reload of the stage
+        // alone. The request contains only the opaque ID of the search already
+        // dispatched, and not the draft.
         auto* cancellation = new QNetworkAccessManager(QCoreApplication::instance());
         QNetworkRequest request(base.resolved(QUrl(QStringLiteral("/api/search/cancel"))));
         request.setTransferTimeout(DeskPace::cancelTimeoutMs); request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
@@ -3905,11 +3909,12 @@ private:
         if (basis == QStringLiteral("semantic")) return QStringLiteral("Po značenju");
         return {};
     }
-    // How a description matched a song, as plain text for an open song row and
-    // the selected song's page: the basis, the resolver's rationale, its
-    // confidence and up to four http(s) sources. Empty for a plain catalogue
-    // result, which gets no invented explanation. Plain text, so supplied
-    // words are shown as written and never read as markup.
+    // Returns how a description matched a song, as plain text for an open song
+    // row and the selected song's page: the basis, the resolver's rationale,
+    // its confidence and up to four http(s) sources. The text is empty for a
+    // plain catalogue result, so such a result does not get an invented
+    // explanation. The text is plain, so the supplied words are shown as
+    // written and not read as markup.
     static QString matchText(const QJsonObject& track)
     {
         const QString basis = matchBasis(track);
@@ -3936,8 +3941,8 @@ private:
     {
         cancelResultArtwork();
         const QSignalBlocker block(results_); results_->clear(); results_->setEnabled(true);
-        // The items' own text, which the delegate does not draw, is elided to
-        // what would fit beside a cover.
+        // The delegate does not draw the items' own text; that text is elided
+        // to the width beside a cover.
         constexpr int narrowest = 100, beside = 140;
         const QFontMetrics fm(stageFont(UiMetrics::body)); const int width = std::max(narrowest, suggestions_->width() - beside);
         // A cover that has not arrived yet: a quiet gradient with a note.
@@ -3967,7 +3972,8 @@ private:
             item->setData(Qt::UserRole, track.toVariantMap());
             item->setData(MagicKindRole, MagicSong); item->setData(MagicNameRole, text(track, "title"));
             item->setData(MagicMoreRole, matchText(track));
-            // Asking for the song that plays, or one already queued, gets nothing new.
+            // Asking for the playing song, or for one already queued, does not
+            // change the queue, so such a row is tagged.
             const QString uri = text(track, "uri");
             if (uri == playingUri_) { item->setData(MagicTagRole, QStringLiteral("upravo svira")); item->setData(MagicLiveRole, true); }
             else if (queuedUris_.contains(uri)) item->setData(MagicTagRole, QStringLiteral("već u redu"));
@@ -4339,7 +4345,7 @@ private:
             || state == QStringLiteral("completed") || state == QStringLiteral("cancelled") || state == QStringLiteral("unconfirmed")) return state;
         return QStringLiteral("unconfirmed");
     }
-    // What a work mark's tooltip says: the work's state, then its summary,
+    // Returns a work mark's tooltip text: the work's state, then its summary,
     // outcome and evidence, one to a line.
     static QString workTooltip(const QJsonObject& work)
     {
@@ -4399,17 +4405,17 @@ private:
     }
     QNetworkAccessManager network_{this};
     QTimer searchDelay_, chatPoll_, descriptionPoll_, noticeDismiss_;
-    QElapsedTimer deskTick_;        // the desk's own work's spacing (stepFrame)
+    QElapsedTimer deskTick_;        // the interval between the desk's own work steps (stepFrame)
     ShownWait noticeWait_;          // the notice's wait (waitNotice)
     QString noticeWaitWords_;
     QElapsedTimer idleClock_;
     QString quietCause_ = QStringLiteral("start"); quint64 quietRestarts_ = 0;
     QPropertyAnimation* chatScroll_;
-    // Each smooth scroll of the transcript, newest last: why it ran, from which
-    // value to which, the quiet time when it started, and how it ended
+    // Each smooth scroll of the transcript, newest last: why it ran, its start
+    // and end values, the quiet time when it started, and how it ended
     // ("running", "finished", or why it was stopped). Status reports them, so
-    // tests check what the animation did instead of sampling the scroll bar
-    // while it moves. Times are on consoleClock_.
+    // tests check the animation's recorded runs and do not need to sample the
+    // scroll bar while it moves. Times are on consoleClock_.
     struct ChatScrollRun {
         quint64 id = 0; QString reason; int from = 0, to = 0, duration = 0; qint64 quietMs = 0; quint64 quietRestarts = 0;
         qint64 started = 0, ended = -1; QString outcome = QStringLiteral("running"); int reached = -1;
@@ -4430,12 +4436,12 @@ private:
     QElapsedTimer consoleClock_;
     qint64 renderedAt_ = 0;
     // How often the transcript was rendered, how many renders gave the HTML
-    // it already showed, which showLook did not write, and how many wrote it
+    // already shown (showLook does not write it again), and how many wrote it
     // (status "transcript").
     quint64 transcriptRenders_ = 0, transcriptSameHtml_ = 0, transcriptWrites_ = 0;
     static constexpr int commandRole = Qt::UserRole + 7;
     int commandPick_ = -1;
-    PressedRow* pressedRow_ = nullptr;   // the double click that runs the row its first press was on
+    PressedRow* pressedRow_ = nullptr;   // the double click that runs the row under its first press
     qint64 commandRuns_ = 0;
     bool commandBusy_ = false;
     QJsonObject lastCommand_;
@@ -4489,8 +4495,8 @@ private:
 
 class PartyStage final : public QWidget {
 public:
-    // `console` is the desk console the previous generation kept in its
-    // handover entry; the desk, which this constructor opens, continues it.
+    // `console` is the desk console kept by the previous generation in its
+    // handover entry; the desk opened by this constructor continues it.
     explicit PartyStage(CubeWidget* cube, const QString& stateFile, const QString& requestBaseUrl = {},
                         const QJsonObject& console = {})
         : QWidget(cube), cube_(cube), originalTitle_(cube->window()->windowTitle()), resumeConsole_(console)
@@ -4506,12 +4512,13 @@ public:
         clock_.start();
         frame_.setTimerType(Qt::PreciseTimer);
         // The overlay steps on the scene's frame clock (scene::Scene::onFrame,
-        // below), so what changes on it is painted in the same pass as the
-        // cube's frame and the window composites once per frame. This timer
-        // ticks only while the clock has stopped, as when the stage has no
-        // scene or the cube's window is hidden: no step for Pace::stallMs. A
-        // clock that steps slower than the timer, as a software-rendered host
-        // under load does, keeps the overlay on it.
+        // below), so its changes are painted in the same pass as the cube's
+        // frame and the window composites once per frame. This timer ticks
+        // only while the clock has stopped, that is, when the clock has not
+        // stepped for Pace::stallMs, as when the stage does not have a scene
+        // or the cube's window is hidden. A clock that steps slower than the
+        // timer, as in a software-rendered host under load, keeps the overlay
+        // on the clock.
         frame_.setInterval(Pace::frameMs);
         connect(&frame_, &QTimer::timeout, this, [this] {
             const bool stalled = !stepped_.isValid() || stepped_.elapsed() >= Pace::stallMs;
@@ -4530,7 +4537,8 @@ public:
         playbackStatus_ = overSet(new FitLabel(cube_)); playbackStatus_->setObjectName(QStringLiteral("partyPlaybackStatus"));
         playbackStatus_->setAttribute(Qt::WA_TransparentForMouseEvents);
         playbackStatus_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        // Its words are a wait's (presentWait), at the wait's strength.
+        // Its words are a wait's words (presentWait), shown at the wait's
+        // strength.
         showLook(playbackStatus_, {.sheet = QStringLiteral("color:%1; background:transparent;").arg(StageInk::playbackStatus().name(QColor::HexArgb))});
         sourceLyricsText_ = overSet(new QTextBrowser(cube_)); sourceLyricsText_->setObjectName(QStringLiteral("partySourceLyricsText"));
         sourceLyricsText_->setReadOnly(true); sourceLyricsText_->setFocusPolicy(Qt::NoFocus);
@@ -4681,10 +4689,11 @@ public:
             fileError_ = QStringLiteral("State JSON: ") + error.errorString(); return;
         }
         bytes_ = data; fileError_.clear();
-        // The admin token's file is named by the state file the service wrote
-        // on this disk, not by its network answer: the stage sends that
-        // file's contents to the service, so where it reads them comes only
-        // from the local file (booth/service/state_dir.py states the name).
+        // The path of the admin token's file comes from the state file written
+        // by the service on this disk, and not from the service's network
+        // answer: the stage sends that file's contents to the service, so it
+        // takes the file's path only from the local state file
+        // (booth/service/state_dir.py defines the name).
         adminTokenFile_ = text(document.object(), "adminTokenFile");
         applyState(document.object());
     }
@@ -4708,13 +4717,15 @@ public:
         queueKnown_ = true;
         state_ = state;
         if (desk_) desk_->setGuestInput(guestInputOf(state_));
-        // The scene's state is a condition the rules read: while the scene is
-        // quiet the stage shows nothing unprompted. It is set before this
-        // state's events are posted, and dropping it asks the photograph and
-        // the aside that started under it to finish.
+        // The scene's state is a condition read by the rules: while the scene
+        // is quiet, the stage does not show anything of its own accord. The
+        // condition is set before this state's events are posted, and clearing
+        // it asks the photograph and the aside that started under it to
+        // finish.
         reportScene();
-        // So are the transport conditions: what next, resume and previous
-        // would start, and whether Spotify plays.
+        // The transport conditions are set the same way: whether Spotify plays
+        // or is paused, and whether the karaoke is ready for the next, the
+        // current and the previous song.
         reportTransport();
         reportKaraoke();
         // graphicsScale is in the scene's state.
@@ -4917,8 +4928,8 @@ public:
         {
             // Every fitted text box: the overlay as last drawn, the desk's
             // labels and popup rows, and the scene's name tags and signs.
-            // `overflow` names text that left its box; `shortened` names text
-            // cut with "…".
+            // `overflow` lists the texts that left their box, and `shortened`
+            // the texts cut with "…".
             QJsonObject boxes; QJsonArray overflow, shortened;
             const auto collect = [&](const QString& name, const QJsonObject& fit) {
                 boxes.insert(name, fit);
