@@ -1,56 +1,64 @@
 #pragma once
 
-// Redirecting a function that reserved no space at its entry, by moving the
-// instructions that were there.
+// Redirecting a function that has no area reserved at its entry, by moving the
+// instructions at its entry somewhere else.
 //
-// The entry patcher needs an area the compiler set aside, which means building
-// the object that defines the target. The table patcher needs a call that
-// crosses an object boundary, so a relocation exists to point elsewhere. A
-// function called only from inside its own object, built without the flag, is
-// reachable by neither.
+// The entry patcher (entry_hotpatch.h) writes into an area reserved by the
+// compiler with -fpatchable-function-entry, so the object that defines the
+// target has to be built with that flag. The GOT patcher (got_site.h) needs a
+// call that goes from one loaded object to another, because such a call goes
+// through a slot of the global offset table that can be pointed elsewhere.
+// Neither of them reaches a function that was built without the flag and is
+// called only from inside its own object.
 //
-// What this does: copies the first whole instructions of the target somewhere
-// else, writes a jump to the replacement over them, and ends the copy with a
-// jump back to the instruction after the ones it took. The copy is what a
-// replacement calls to reach the original behaviour.
+// This file copies the first whole instructions of the target to a new place,
+// writes a jump to the replacement over them, and ends the copy with a jump
+// back to the first instruction after the copied ones. A replacement calls the
+// copy to run the original function.
 //
-// A thread already executing past those first bytes keeps running the original,
-// which is not a defect but is worth knowing: this changes what a call reaches,
-// and says nothing about calls already under way.
+// A thread that is already past those first bytes keeps running the original
+// code: the redirection changes the destination of new calls and leaves calls
+// already under way as they are.
 //
-// THREE HAZARDS, and refusing is an answer to any of them.
+// There are three hazards, and for each of them the planner refuses the site
+// when the hazard is not ruled out.
 //
-// Instruction boundaries. Taking half an instruction leaves the rest as the
-// tail of whatever is written over it. The decoder below recognises a listed
-// subset and refuses everything else, so a length is never guessed.
+// Instruction boundaries. Taking part of an instruction leaves the rest of it
+// behind as the tail of whatever is written over it. The decoder below
+// recognises a listed subset of instruction forms and refuses every other form,
+// so a length is never guessed.
 //
-// Position dependence. An instruction that names an address relative to where
-// it sits means something different once moved. RIP-relative operands are
-// adjusted, since the copy's address is known and the correction is arithmetic.
-// A direct jump (Jcc or JMP, short or near) is re-encoded in its four-byte form
-// to reach the same destination from the copy; one whose destination is inside
-// the range being taken is refused by the sweep below, like any branch there. A
-// relative call stays refused, for the return address it leaves (below), and so
-// do LOOP and JCXZ, which have no four-byte form, and a branch with a prefix.
+// Position dependence. An instruction that refers to an address relative to
+// its own position reaches a different address once it is moved. RIP-relative
+// operands are adjusted, since the copy's address is known and the correction
+// is arithmetic. A direct jump (Jcc or JMP, short or near) is re-encoded in its
+// four-byte form, so it reaches the same destination from the copy; when its
+// destination is inside the range being taken, the sweep below refuses it, as
+// it refuses every branch into that range. A relative call is refused because
+// of the return address left by the call (see Transfer::Call below). LOOP and
+// JCXZ are refused because they have no four-byte form, and so is every branch
+// with a prefix.
 //
-// Something jumping back into the bytes taken. A loop later in the function
-// whose target is inside the overwritten range lands in the middle of the
-// written jump and executes whatever that leaves. Nothing about the entry shows
-// this, so the whole body is swept and every branch target collected. A target
-// strictly inside the taken range refuses the site.
+// Branches back into the bytes taken. A loop later in the function whose
+// target is inside the overwritten range would jump into the middle of the
+// written jump and execute whatever bytes are there. The entry does not show
+// such a branch, so the planner sweeps the whole body and collects every
+// branch target. A target anywhere in the taken range, its first byte
+// included, refuses the site.
 //
-// The sweep decodes from the entry forward and assumes what follows an
-// instruction is another instruction. That is not true of arbitrary code: data
-// mixed into a function's body, or a jump table the compiler laid inline, will
-// be decoded as instructions and the answer will be wrong. What makes it usable
-// here is that undecodable bytes refuse instead of being skipped, so the sweep
-// either covers the whole body with instructions it recognises or gives up.
+// The sweep decodes from the entry forward and assumes that every instruction
+// is followed by another instruction. That is not true of arbitrary code: data
+// mixed into a function's body, or a jump table placed inline by the compiler,
+// will be decoded as instructions, and the result will be wrong. The sweep is
+// still usable here because bytes that do not decode refuse the site instead
+// of being skipped, so the sweep either covers the whole body with recognised
+// instructions or gives up.
 //
-// A LEASE COVERS ONE OF THESE AND NOT THE OTHER. The bytes being overwritten
-// are the bytes no thread may be standing inside, and also the bytes nothing
-// may jump into. The first is a question about this instant that a quiescence
-// policy can answer. The second is a question about the code itself that no
-// policy can, which is why the sweep exists.
+// The quiescence lease covers only one of two conditions on the bytes being
+// overwritten: a thread must not be executing inside them, and a branch must
+// not jump into them. The first condition is about the moment of the write,
+// and a quiescer (quiescence.h) can establish it. The second is about the code
+// itself, and a quiescer checks only threads, so the sweep establishes it.
 
 #include "agent/entry_hotpatch.h"
 #include "agent/quiescence.h"
@@ -63,153 +71,168 @@
 
 namespace runtime_agent {
 
-// One instruction, as much as is needed to move it or refuse it.
+// One instruction, decoded as far as is needed to move it or refuse it.
 //
-// Decoding and relocation approval are separate. The decoder recognises enough
-// forms to walk a function body and find control transfers, including forms
-// that must never be copied into the trampoline. movable is set only for forms
-// deliberately reviewed as straight-line arithmetic, data movement, stack,
-// comparison, no-op, or vector work. A form added to the decoder later remains
-// nonmovable until it is explicitly approved.
+// Decoding and approval for relocation are separate. The decoder recognises
+// enough forms to walk a function body and find its control transfers,
+// including forms that must not be copied into the trampoline. movable is set
+// only for forms that were reviewed and found to be straight-line arithmetic,
+// data movement, stack work, comparison, no-op or vector work. A form added to
+// the decoder later stays nonmovable until it is approved explicitly.
 //
-// This distinction matters even when the length is exact. An unreviewed form
-// such as CPUID can be decoded so the body sweep can step over it, but it is not
-// accepted in the bytes being moved. Control-transfer forms keep their more
-// specific refusal reasons.
+// The distinction matters even when the length is exact. An unreviewed form
+// such as CPUID is decoded, so the body sweep can step over it, but it is not
+// accepted in the bytes being moved. Control-transfer forms are refused with
+// their own, more specific reasons.
 struct DecodedInstruction {
     std::size_t length = 0;
 
-    // Positive form-level approval for copying this instruction. Position-
-    // dependent operands and control transfers are separate refusals below.
+    // Set when the form of this instruction is approved for copying.
+    // Position-dependent operands and control transfers are reported in the
+    // fields below and handled separately.
     bool movable = false;
 
-    // Names an address as a distance from the end of this instruction, so
-    // moving it changes what it reaches.
+    // The instruction refers to an address as a distance from its own end, so
+    // moving it makes it reach a different address. displacementOffset is the
+    // offset of that four-byte distance inside the instruction.
     bool ripRelative = false;
     std::size_t displacementOffset = 0;
 
-    // A branch whose destination is written as a distance. Collected for the
-    // sweep, refused inside the range being taken.
+    // A branch whose destination is encoded as a distance. The sweep collects
+    // its target and refuses the site when the target is inside the range
+    // being taken. Inside the taken range itself, a direct jump is re-encoded
+    // and every other relative branch is refused.
     bool relativeBranch = false;
 
-    // Whether this hands control somewhere, by any means: a call or jump
-    // through a register or memory, a return, or an entry into the kernel.
-    //
-    // Separate from relativeBranch, which is about an instruction that would
-    // mean something different somewhere else. This is about an instruction
-    // that can put a thread outside these bytes with a way back into them. A
-    // thread parked in a callee has its return address in the range about to be
-    // overwritten, and no policy that reads instruction pointers can see it.
-    //
-    // The sweep cannot help either: where an indirect branch goes is decided at
-    // run time, so a scan cannot prove it does not enter the taken bytes.
-    // How it hands control on, when it does. They are refused for three
-    // different reasons and saying the wrong one is worse than saying none.
+    // How the instruction hands control on, when it does. The planner refuses
+    // each kind for a different reason, and the refusal has to state the right
+    // one, because a wrong reason misleads more than a missing one.
     enum class Transfer {
         None,
-        // Comes back, so a thread can be in the callee with its return address
-        // inside the bytes about to be overwritten.
+        // Control comes back, so a thread can be in the callee with its return
+        // address inside the bytes about to be overwritten.
         Call,
-        // Where it goes is decided when it runs, so nothing read here can show
-        // it does not land in those bytes.
+        // The destination is decided when the instruction runs, so the bytes
+        // read here do not show whether it is inside the bytes being taken.
         IndirectJump,
-        // Leaves without coming back, so an opening containing one never
-        // reaches the continuation the copy ends with.
+        // Control leaves and does not come back to the next instruction, so an
+        // opening that contains one does not reach the jump back that ends the
+        // copy.
         Exit,
     };
     Transfer transfer = Transfer::None;
 
+    // Whether this instruction hands control somewhere by any means: a
+    // relative branch, a call or jump through a register or memory, a return,
+    // an interrupt, an entry into the kernel, a halt or a deliberate fault.
+    //
+    // relativeBranch is about an instruction that would mean something
+    // different at another address. transfersControl is about an instruction
+    // that can take a thread out of these bytes, possibly with a way back into
+    // them: a thread parked in a callee has its return address in the range
+    // about to be overwritten, and a quiescer that reads instruction pointers
+    // does not see that return address.
+    //
+    // The sweep does not help with that either: an indirect branch's
+    // destination is decided at run time, so a scan of the bytes does not show
+    // whether it enters the taken bytes.
     bool transfersControl = false;
 
-    // Whether where it goes cannot be established by reading the function.
+    // Set when reading the function does not establish the destination.
     //
-    // An indirect jump takes its destination from a register or memory at the
-    // moment it runs. A sweep can see that the instruction is there and can say
-    // nothing about where it lands, so a body containing one is a body in which
-    // nothing can be shown not to enter the bytes being taken. An indirect call
-    // is different in one way that matters: it returns, so what it threatens is
-    // a return address and not an entry, which is why the two are told apart.
+    // An indirect jump takes its destination from a register or from memory at
+    // the moment it runs. The sweep sees that the instruction is there but not
+    // its destination, so in a body that contains one, the sweep's conclusion
+    // that every branch stays out of the bytes being taken does not hold. An
+    // indirect call is different because it returns: the danger from it is a
+    // return address inside those bytes and not a jump into them, so the
+    // decoder classifies the two differently.
     bool unprovableTarget = false;
 
-    // As an integer, not a pointer.
+    // The branch target, as an integer and not as a pointer.
     //
-    // A call reaches another function, so this address is outside the object
-    // the instruction bytes belong to. Forming it by adding to a pointer, and
-    // comparing it against a range with the relational operators, are both
-    // things the language leaves undefined once the result leaves that object.
-    // Nothing has miscompiled here yet and the compiler is under no obligation
-    // to keep it that way.
+    // A call reaches another function, so its target is outside the object
+    // that contains the instruction bytes. Forming that address by adding to a
+    // pointer, and comparing it with a range through the relational operators,
+    // are both undefined in C++ once the result leaves that object. This code
+    // has compiled as intended so far, and the compiler is not obliged to keep
+    // it that way.
     std::uintptr_t branchTarget = 0;
 };
 
-// Reads one instruction. Refuses any form whose length this decoder does not
-// know. A successful decode can still report movable=false.
+// Reads one instruction, and refuses any form of unknown length. A successful
+// decode can still report movable=false.
 //
-// available is how many bytes belong to what is being read, and an instruction
-// that would run past it is refused. Without that this reads whatever follows,
-// which for a short function is the next one: a symbol of one byte otherwise
-// yields a plan five bytes long, and installing it would overwrite something
-// nobody named. No instruction is longer than fifteen bytes, so an answer
-// longer than that is a decoding mistake and not a long instruction.
+// available is the number of bytes that belong to the code being read, and an
+// instruction that would run past them is refused. Without that limit the
+// decoder would read past the end of a short function into the next one: for a
+// symbol of one byte it would produce a plan that takes bytes of the next
+// function, and installing that plan would overwrite bytes outside the
+// requested function. An x86-64 instruction is at most fifteen bytes long, so a
+// longer result is a decoding mistake and not a long instruction.
 [[nodiscard]] bool decodeInstruction(const std::uint8_t* at,
                                      std::size_t available,
                                      DecodedInstruction& decoded,
                                      std::string& error);
 
-// What the jump written at the entry occupies, which is the least a plan can
-// take.
+// The size of the jump written at the entry, and so the minimum number of bytes
+// taken by a plan.
 //
-// jmp qword ptr [rip+disp32]: two bytes of opcode and four naming, as a
-// distance from the end of the jump, a word the destination is read out of. So
-// the word has to sit within two gigabytes of the entry and the destination
-// itself can be anywhere. A jump that named the destination directly would fit
-// in five bytes and confine a replacement to two gigabytes of the function,
-// which rules out a module the loader placed: those land terabytes away, and
-// they are the case this backend exists for.
+// The jump is jmp qword ptr [rip+disp32]: two bytes of opcode, then a
+// four-byte distance from the end of the jump to a word, and the jump reads its
+// destination from that word. The word has to be within two gigabytes of the
+// entry, and the destination can be anywhere. A jump that encoded the
+// destination directly would fit in five bytes, but it would limit a
+// replacement to two gigabytes around the function. Modules placed by the
+// dynamic loader are mapped terabytes away, and this backend exists to reach
+// them.
 //
-// It clobbers no register either. There is none free here: the instructions
-// being moved are the function's own, and one may have left something in a
-// register the rest of the function reads.
+// The jump also leaves every register unchanged, and it has to: the
+// instructions being moved are the function's own, and one of them may have
+// left a value in a register for the rest of the function to read.
 inline constexpr std::size_t entryJumpBytes = 6;
 
-// What was found at a function's entry, and where a jump can go.
+// The result of planning at a function's entry: the bytes found there, and
+// where the jump can go.
 //
-// Planning writes nothing. Every refusal is available before any byte changes,
-// which is what lets a caller ask whether a function can be redirected without
-// finding out by damaging it.
+// Planning does not write anything, and every refusal comes before any byte
+// changes, so a caller can ask whether a function can be redirected without
+// damaging the function to find out.
 struct ProloguePlan {
     void* entry = nullptr;
 
-    // Where the jump goes, which is past the landing pad when there is one.
-    // Overwriting an ENDBR64 would leave every indirect call to this function
-    // faulting on a machine enforcing it.
+    // Where the jump is written: after the landing pad when the function
+    // begins with one. Overwriting an ENDBR64 would make every indirect call to
+    // this function fault on a machine that enforces indirect branch tracking.
     void* patchAddress = nullptr;
 
-    // How many bytes of whole instructions are taken. At least enough for the
-    // jump, and rounded up to the end of the last instruction it reaches into.
+    // The number of bytes taken, in whole instructions: at least
+    // entryJumpBytes, rounded up to the end of the last instruction overlapped
+    // by the jump.
     std::size_t takenBytes = 0;
 
-    // The function's whole extent, from the symbol table, which the sweep needs.
+    // The size of the whole function, from the symbol table. The sweep needs it.
     std::size_t functionBytes = 0;
 
     bool keepsLandingPad = false;
     bool adjustedRipRelative = false;
-    // A direct jump in the bytes taken, re-encoded in the copy.
+    // Set when the bytes taken contain a direct jump; the copy re-encodes it.
     bool rewroteBranches = false;
 
-    // The bytes the planner is about to move, kept so installing can check
-    // they are still the ones it decided about.
+    // A copy of the bytes chosen to be moved, kept so the install can check
+    // that the entry still holds them. The install also builds the trampoline
+    // from this copy.
     //
     // Planning and installing are separate calls, and anything may write to a
-    // function in the gap: another patcher, a probe, a debugger.
+    // function between them: another patcher, a probe or a debugger.
     std::vector<std::uint8_t> expectedBytes;
 
-    // A summary of the whole body the sweep read, for a wider reason.
+    // A digest of the whole body read by the sweep.
     //
-    // The sweep's conclusion is about the entire function and not its opening.
-    // Somebody could leave the opening untouched and introduce a branch into it
-    // from further down, and comparing only the bytes being moved would see
-    // nothing wrong. This covers what that conclusion covers.
+    // The sweep's conclusion is about the entire function and not only its
+    // opening. A writer could leave the opening unchanged and add a branch into
+    // it further down, and comparing only the bytes being moved would not
+    // detect that. The digest covers the same bytes as the sweep's conclusion.
     std::uint64_t bodyDigest = 0;
 
     [[nodiscard]] bool valid() const noexcept
@@ -219,12 +242,14 @@ struct ProloguePlan {
     }
 };
 
-// Whether this function's opening instructions can be moved, and which ones.
+// Decides whether this function's opening instructions can be moved, and which
+// ones.
 //
-// The extent comes from the dynamic symbol table, or from the .symtab of the
-// object the function is mapped from (functionAt, elf_object.h). A function
-// neither names is refused: without knowing where the body ends there is no
-// way to sweep it, and no way to answer the third hazard.
+// The function's extent comes from the dynamic symbol table, or from the
+// .symtab of the object that contains the function (functionAt, elf_object.h).
+// A function that is in neither table is refused: the sweep needs the end of
+// the body, and the sweep is the only check against the third hazard, a branch
+// back into the bytes taken.
 [[nodiscard]] bool planPrologueRelocation(void* function,
                                           ProloguePlan& plan,
                                           std::string& error);
@@ -233,61 +258,67 @@ struct ProloguePlan {
 struct RelocatedPrologue {
     ProloguePlan plan;
 
-    // Runs the instructions that were at the entry and then continues into the
-    // rest of the function. This is what a replacement calls to reach the
-    // original, and it begins with a landing pad because calling it through a
-    // pointer is an indirect branch.
+    // The copy. It runs the instructions that were at the entry and then
+    // continues into the rest of the function, and a replacement calls it to
+    // run the original function. It begins with a landing pad because a call
+    // through a pointer is an indirect branch.
     void* original = nullptr;
 
-    // The word the entry's jump reads, which is what chooses between the
-    // replacement and the copy. Near the entry, because the jump names it as a
-    // distance from itself.
+    // The word read by the entry's jump to find its destination, so a store
+    // into the word chooses between the replacement and the copy. The word is
+    // mapped near the entry, because the jump encodes the word's address as a
+    // distance from the jump.
     //
-    // This is the same arrangement the prepared backend has, so what owns
-    // generations there owns them here: installing writes the entry once,
-    // choosing is one aligned store into this word, and a replacement chains by
-    // calling what the word held before it.
+    // The prepared backend (entry_hotpatch.h) uses the same arrangement, so
+    // PatchManager manages the generations of both in the same way: installing
+    // writes the entry once, choosing a generation is one aligned store into
+    // this word, and a replacement chains by calling the word's previous value.
     std::atomic<void*>* selection = nullptr;
 
     void* trampoline = nullptr;
     std::size_t trampolineBytes = 0;
 
-    // The whole mapping, which is the copy's pages and the word's page.
+    // The size of the whole mapping: the copy's pages and the word's page.
     //
-    // Kept for the life of the process once an install succeeds, and not
-    // because nobody got round to freeing it. A replacement was handed the
-    // copy's address as what to call to reach the original, and may have stored
-    // it; a thread can be executing inside the copy at any instant. Neither is
-    // observable, so there is no moment at which giving these pages back is
-    // known to be safe. Restoring the entry's bytes does not change that, which
-    // is why restoring does not unmap either.
+    // Once an install succeeds, the mapping is kept for the life of the
+    // process, on purpose. A replacement was given the copy's address as the
+    // way to run the original function and may have stored it, and a thread
+    // can be executing inside the copy at any moment. The host tracks neither,
+    // so it cannot tell when unmapping the pages would be safe. Restoring the
+    // entry's bytes does not change that, so a restore does not unmap the pages
+    // either.
     //
-    // An install that refuses does give them back, since nothing has been handed
-    // out yet. That makes the failure paths the only ones where a leak is
-    // possible, and hotpatch_selftest measures the process's mapped bytes across
-    // a refused install to keep it that way.
+    // An install that is refused unmaps them, because it has not given the
+    // copy's address to anyone. The refusal paths are therefore the only places
+    // where pages could leak, and hotpatch_selftest compares the process's
+    // mapped bytes before and after a refused install to check that they do
+    // not.
     //
-    // One path still grows: restoring an entry and installing at it again maps a
-    // fresh copy each time, because the first is never given back. Nothing here
-    // does that, since choosing among replacements is a store through the
-    // selection word and only attaching and detaching installs at all. If a
-    // caller ever cycles, the answer is to reuse the existing mapping when the
-    // entry is the same one and its patchAddress, takenBytes and expectedBytes
-    // all match, and to extend that mapped-bytes measurement to a reinstall so
-    // the reuse is checked rather than assumed.
+    // One path does grow: each restore followed by a new install at the same
+    // entry maps a fresh copy, because the earlier copy is kept. Choosing among
+    // replacements only stores into the selection word. An install happens when
+    // a bind finds the entry without a gateway, and a restore when a release
+    // with removeGateways finds the entry idle (PatchManager::removeGateway), so
+    // a client that alternates the two adds one mapping per cycle. Reusing the
+    // existing mapping when the entry, patchAddress, takenBytes and
+    // expectedBytes all match would stop that growth, and extending the
+    // mapped-bytes check in hotpatch_selftest to a reinstall would test the
+    // reuse.
     std::size_t mappedBytes = 0;
 
-    // What the entry held, so restoring is a copy and not a reconstruction.
+    // The entry's bytes from before the install, so a restore copies them back
+    // instead of reconstructing them.
     std::vector<std::uint8_t> savedBytes;
 
-    // What installing wrote there, so restoring can tell whether the entry is
-    // still the one this record describes.
+    // The bytes written by the install, so a restore can check that the entry
+    // still holds them and that this record still describes the entry.
     //
-    // Without it a restore is unconditional, and a record kept past the point
-    // where something else claimed the entry would put these bytes over that
-    // claim. Compared under the lease, for the same reason the install compares
-    // the opening and the body: the answer has to be about the bytes at the
-    // moment nothing is running in them.
+    // Without the check, a restore would be unconditional, and a record kept
+    // after something else took over the entry would write its saved bytes
+    // over that newer install. The comparison runs under the quiescence lease,
+    // for the same reason as the install's comparison of the opening and the
+    // body: the answer has to be about the bytes while every thread is kept out
+    // of them.
     std::vector<std::uint8_t> installedBytes;
 };
 
@@ -295,16 +326,17 @@ struct RelocatedPrologue {
 //
 // The jump written at the entry reads its destination from a word mapped
 // within two gigabytes of the entry (entryJumpBytes), so the replacement can be
-// anywhere, including in a module the loader placed terabytes away. Choosing
-// what the entry reaches afterwards is a store into that word.
+// anywhere, including in a module placed by the dynamic loader terabytes away.
+// After the install, a store into that word chooses the entry's destination.
 //
 // The quiescer is asked to stop execution for the one write, because several
-// bytes change and a thread standing inside them would execute the join of what
-// was there and what is arriving. The range being written is the range that
-// matters, and a policy that can account for threads should be told it.
-// A null replacement installs and selects the copy, so the entry reaches the
-// original function and something can be chosen afterwards with a store. That
-// is what an owner of generations asks for.
+// bytes change, and a thread executing inside them would run a mix of the old
+// and the new bytes. The quiescer is given the range being written, because a
+// quiescer that accounts for threads checks that range.
+//
+// A null replacement installs the jump with the copy selected, so the entry
+// keeps reaching the original function and a replacement can be chosen
+// afterwards with a store. PatchManager installs this way.
 [[nodiscard]] bool installRelocatedPrologue(const ProloguePlan& plan,
                                             void* replacement,
                                             Quiescer& quiescer,
@@ -312,9 +344,9 @@ struct RelocatedPrologue {
                                             RelocatedPrologue& installed,
                                             std::string& error);
 
-// Puts the entry's own bytes back. The trampoline is left mapped, because a
-// replacement may still hold the address it handed out and a thread may be
-// inside it.
+// Puts the entry's own bytes back. The trampoline stays mapped, because a
+// replacement may still hold the copy's address and a thread may be executing
+// inside the copy.
 [[nodiscard]] bool restoreRelocatedPrologue(const RelocatedPrologue& installed,
                                             Quiescer& quiescer,
                                             TextWriter& writer,
