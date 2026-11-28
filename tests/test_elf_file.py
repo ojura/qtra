@@ -1,12 +1,8 @@
-"""tools/elf_file.py reads relocations, program headers and the build id the
-way readelf shows them.
+"""Compare the ELF reader with readelf on relocations, LOAD segments and build IDs.
 
-The tools read these through elf_file and do not parse readelf's text. readelf
-is used here as an independent reading of the same files: every relocation,
-LOAD segment and build id must agree with it. readelf shortens long symbol and
-section names in its relocation listing, so a name only has to begin with the
-name readelf prints; the object test checks that the relocations of a section
-with such a long name are still found.
+The relocation listing may abbreviate names. Its file offsets identify the
+tables, and its symbol indexes identify each target: the full symbol name or,
+for a section symbol, the section index.
 """
 from __future__ import annotations
 
@@ -24,35 +20,50 @@ sys.path.insert(0, str(ROOT / "tools"))
 import analyze_coverage  # noqa: E402
 import elf_file  # noqa: E402
 import inline_patch  # noqa: E402
+from compile_snippet import preset_tree  # noqa: E402
 from read_build_id import read_build_id  # noqa: E402
 
-BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", ROOT / "build" / "release"))
+BUILD = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT)))
 HOST = BUILD / "qt_runtime_cube"
 PACKED = BUILD / "librelr_words.so"
-RELOCATION_LINE = re.compile(r"^([0-9a-f]{16})\s+[0-9a-f]{16}\s+(R_X86_64_\w+)\s+(?:[0-9a-f]{16}\s+(\S+)\s+([+-])\s+([0-9a-f]+)|([0-9a-f]+))?\s*$")
+RELOCATION_LINE = re.compile(r"^([0-9a-f]{16})\s+([0-9a-f]{16})\s+(R_X86_64_\w+)\s+"
+                             r"(?:[0-9a-f]{16}\s+\S+\s+([+-])\s+([0-9a-f]+)|(-?[0-9a-f]+))?\s*$")
 
 
 def readelf(*arguments: str) -> str:
-    return subprocess.run(["readelf", *arguments], capture_output=True, text=True, check=True).stdout
+    return subprocess.check_output(["readelf", *arguments], text=True, env={**os.environ, "LC_ALL": "C"})
 
 
-def listed_relocations(path: Path) -> dict[str, list[tuple[int, str, str, int]]]:
-    """Return the RELA entries of readelf -rW by table: offset, type, the
-    symbol name as printed (without a version), and the addend."""
-    tables: dict[str, list[tuple[int, str, str, int]]] = {}
+def listed_relocations(path: Path) -> list[tuple[int, int, str, str | int, int]]:
+    """Return each RELA entry: relocated section index, offset, type, target and addend."""
+    sections = {int(m[1]): m[2].split() for line in readelf("-SW", str(path)).splitlines()
+                if (m := re.match(r"\s*\[\s*(\d+)\]\s+(.*)", line))}
+    # Off identifies the table in readelf -rW. The last three columns are Lk
+    # (symbol table index), Inf (relocated section index), and alignment.
+    rela = {int(s[3], 16): (int(s[-2]), sections[int(s[-3])][0]) for s in sections.values() if s[1] == "RELA"}
+    symbols = {}
+    for line in readelf("-sW", str(path)).splitlines():
+        if m := re.match(r"Symbol table '([^']+)'", line):
+            table = m[1]
+        elif m := re.match(r"\s*(\d+):", line):
+            fields = line.split(maxsplit=7)
+            name = fields[7] if len(fields) == 8 else ""
+            if table == ".dynsym":
+                name = name.partition("@")[0]
+            symbols[table, int(m[1])] = int(fields[6]) if fields[3] == "SECTION" else name
+
+    entries = []
     current = None
     for line in readelf("-rW", str(path)).splitlines():
-        header = re.match(r"Relocation section '([^']+)'", line)
-        if header:
-            current = tables.setdefault(header.group(1), []) if header.group(1).startswith(".rela") else None
-            continue
-        found = RELOCATION_LINE.match(line.strip())
-        if current is None or not found:
-            continue
-        offset, kind, name, sign, magnitude, plain = found.groups()
-        addend = int(magnitude, 16) * (-1 if sign == "-" else 1) if name is not None else int(plain or "0", 16)
-        current.append((int(offset, 16), kind, (name or "").split("@")[0], addend))
-    return tables
+        if m := re.match(r"Relocation section '.*' at offset (0x[0-9a-f]+)", line):
+            current = rela.get(int(m[1], 16))
+        elif current and (found := RELOCATION_LINE.match(line.strip())):
+            offset, info, kind, sign, magnitude, plain = found.groups()
+            index = int(info, 16) >> 32
+            target = symbols[current[1], index] if index else ""
+            addend = int(magnitude, 16) * (-1 if sign == "-" else 1) if sign else int(plain or "0", 16)
+            entries.append((current[0], int(offset, 16), kind, target, addend))
+    return entries
 
 
 @unittest.skipUnless(shutil.which("readelf"), "readelf is not installed")
@@ -61,14 +72,14 @@ class LinkedFiles(unittest.TestCase):
     def test_every_rela_entry_is_read_as_readelf_shows_it(self) -> None:
         for path in (HOST, PACKED):
             with self.subTest(file=path.name):
-                read = elf_file.relocations(elf_file.read(path))
-                for table, listed in listed_relocations(path).items():
-                    mine = [r for r in read if r.table == table]
-                    self.assertEqual(len(mine), len(listed), table)
-                    for relocation, (offset, kind, name, addend) in zip(mine, listed):
-                        self.assertEqual((relocation.offset, relocation.type_name, relocation.addend),
-                                         (offset, kind, addend), table)
-                        self.assertTrue(relocation.symbol_name.startswith(name), (relocation.symbol_name, name))
+                data = elf_file.read(path)
+                rela = {s.name for s in elf_file.sections(data) if s.type == elf_file.SHT_RELA}
+                rows = []
+                for r in elf_file.relocations(data):
+                    if r.table in rela:
+                        target = r.symbol.section if r.symbol and r.symbol.kind == "SECTION" else r.symbol_name
+                        rows.append((r.applies_to, r.offset, r.type_name, target, r.addend))
+                self.assertEqual(rows, listed_relocations(path))
 
     def test_packed_relative_relocations_are_the_words_readelf_lists(self) -> None:
         data = elf_file.read(PACKED)
@@ -106,16 +117,16 @@ class LinkedFiles(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("readelf") and shutil.which("c++"), "readelf or c++ is not installed")
-class LongSectionNames(unittest.TestCase):
+class ObjectFiles(unittest.TestCase):
     def test_the_relocations_of_a_section_with_a_long_name_are_read(self) -> None:
-        # A function template instantiated over a long type gets a section of
-        # its own (-ffunction-sections) whose name is longer than readelf's
-        # relocation listing prints.
-        source = ("template <class T> struct "
-                  + "A" * 400 + " { static int* f(); };\n"
-                  "int g;\n"
-                  "template <class T> int* " + "A" * 400 + "<T>::f() { return &g; }\n"
-                  "template struct " + "A" * 400 + "<int>;\n")
+        # Exercise a long section name and two distinct symbol names that
+        # have the same first 400 characters.
+        cls = "A" * 400
+        first, second = ("g" * 400 + suffix for suffix in ("_first", "_second"))
+        source = (f"template <class T> struct {cls} {{ static int* f(bool); }};\n"
+                  f'extern "C" {{ int {first}, {second}; }}\n'
+                  f"template <class T> int* {cls}<T>::f(bool b) {{ return b ? &{first} : &{second}; }}\n"
+                  f"template struct {cls}<int>;\n")
         with tempfile.TemporaryDirectory() as tmp:
             unit, obj = Path(tmp) / "long.cpp", Path(tmp) / "long.o"
             unit.write_text(source)
@@ -125,12 +136,23 @@ class LongSectionNames(unittest.TestCase):
             sections = elf_file.sections(data)
             longest = max((s for s in sections if s.name.startswith(".text.")), key=lambda s: len(s.name))
             self.assertGreater(len(longest.name), 400)
-            listing = readelf("-rW", str(obj))
-            self.assertNotIn(f"'.rela{longest.name}'", listing, "readelf printed the whole name")
             read = [r for r in elf_file.relocations(data) if r.applies_to == longest.index]
-            self.assertTrue(read, "the long section's relocations were not read")
-            self.assertIn("g", {r.symbol_name for r in read})
+            self.assertEqual({r.symbol_name for r in read}, {first, second})
+            self.assertEqual([(r.applies_to, r.offset, r.type_name, r.symbol_name, r.addend) for r in read],
+                             [row for row in listed_relocations(obj) if row[0] == longest.index])
             self.assertTrue(inline_patch.object_file(obj).relocations.get(longest.index))
+
+    def test_same_named_sections_keep_their_own_relocations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source, obj = Path(tmp) / "same.s", Path(tmp) / "same.o"
+            source.write_text('.section values,"aw",@progbits,unique,1\n.quad first\n'
+                              '.section values,"aw",@progbits,unique,2\n.quad second\n')
+            subprocess.run(["c++", "-c", str(source), "-o", str(obj)], check=True)
+            data = elf_file.read(obj)
+            a, b = [s.index for s in elf_file.sections(data) if s.name == "values"]
+            self.assertEqual([(r.applies_to, r.offset, r.symbol_name) for r in elf_file.relocations(data)],
+                             [(a, 0, "first"), (b, 0, "second")])
+            self.assertEqual(set(inline_patch.object_file(obj).relocations), {a, b})
 
 
 if __name__ == "__main__":
