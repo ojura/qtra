@@ -1,104 +1,124 @@
 # Spotify transport and playback observations
 
-The request service uses the existing native Spotify debugging connection when
-available, otherwise the signed-in Spotify web controller. Search uses the existing
-catalogue path. The reorder operations below change only the order of already
-queued occurrences; enqueue confirmation binds a newly observed occurrence.
+The request service controls Spotify through the desktop client's own debugging
+connection when that connection is open, and otherwise through the signed-in
+Spotify web player in a browser (the web controller). Search opens Spotify's
+own search route in the client and reads the result rows. The reorder
+operations below change only the order of occurrences that are already in the
+queue, and an addition is confirmed when a newly observed occurrence appears.
 
-Ordinary client operations reuse an existing native debugging connection or an
-already listed Spotify browser page. If neither is available, they report a
-disconnected/preparation-required error and do not create a tab or prepare an
-absent target. A later listed page can be attached normally. Browser/controller
-setup is explicit: `python3 booth/service/spotify_reconnect.py ensure` owns any
-needed controller-tab creation. The native-port path is unchanged.
+Every client operation uses a connection that already exists: the desktop
+client's debugging connection, or a Spotify page already listed by the browser
+controller. When neither exists, the operation fails with an error that asks
+for the connection to be prepared, and it does not open a tab or prepare a
+target. A page that the browser controller lists later is attached by the next
+operation. Only `python3 booth/service/spotify_reconnect.py ensure` opens a
+controller tab, and only when someone runs it.
 
-## Playback ownership
+## Spotify and other players
 
 Spotify is the primary player for the party. Do not open, start or leave a
-YouTube/provider video playing in the background. An external karaoke cue needs
-explicit coordination with the live DJ, a single owner for that player, and a
-verified pause of Spotify before provider audio starts. The provider must be
-stopped and verified silent before Spotify resumes. Preparation or a search
-result alone is not a playback cue. Keep the existing microphone, output device,
-routing and volume settings intact.
+YouTube or other provider's video playing in the background. An external
+karaoke cue needs explicit coordination with the live DJ, one person in charge
+of that player, and a verified pause of Spotify before the provider's audio
+starts. The provider must be stopped and verified silent before Spotify
+resumes. Preparation or a search result alone is not a playback cue. Leave the
+microphone, output device, routing and volume settings as they are.
 
 ## Pause and resume through Spotify Connect
 
-The current web `PlayerAPI.pause()` and `resume()` wrappers emit cancellable page
-events before dispatch. Their completion alone is not playback confirmation.
-The bridge resolves the same player's Harmony controller, reads its active
-Connect device, and passes that device ID to `pause` or `resume` with the existing
-`forceRemoteAction` option. The controller keeps its normal authenticated command
-and restriction handling. No token or cookie is extracted.
+The service's `/api/admin/pause`, `/api/admin/resume` and `/api/admin/next`
+call the bridge's `control('pause')`, `control('resume')` and `control('next')`.
+The web player's `PlayerAPI.pause()` and `resume()` emit cancellable page events
+before they dispatch the command, so their completion does not confirm that
+playback changed. The bridge uses the Harmony controller of the same player,
+reads its active Connect device, and calls Harmony's `pause` or `resume` with that
+device's ID and the option `forceRemoteAction`. Harmony sends the command with
+its own authentication and applies its own restrictions; the bridge does not
+extract tokens or cookies.
 
-Exactly one active device must be controllable and observable. The bridge refuses
-synthetic local state because Harmony can otherwise claim that state by
-transferring playback to its local streamer. Browser status reads also reject
-that state: the service clears the observation and reports its existing reconnect
-state instead of presenting an inactive local streamer as the current player.
-The bridge also refuses ambiguous devices,
-an explicit rejected command, or a device change during confirmation. It sends
-one command and never retries it against a newly selected device.
-It checks the observed device and rereads the active target immediately before
-dispatch, so a device change during the initial status read sends no command.
+Harmony must report exactly one active device, and that device must be
+controllable and observable. The bridge refuses to act while Harmony shows
+synthetic local state, because Harmony would make that state real by
+transferring playback to its local streamer. A status read through the browser
+controller refuses that state too: the service then clears its observation and
+reports Spotify as disconnected, with the error, so an inactive local streamer
+is not shown as the current player. The bridge refuses to dispatch when the
+active device is ambiguous, and it reports an error when Spotify explicitly
+rejects the command or when the device changes during the confirmation. It
+sends one command and does not retry it on a newly selected device. It checks
+the observed device and reads the active target again immediately before the
+dispatch, so a device change during the first status read stops the operation
+before a command is sent.
 
-After dispatch, the bridge checks actual Harmony playback state for up to eight
-seconds. A pause requires `paused:true`; resume requires `paused:false`; buffering
-must have finished. An acknowledgement without matching state is reported as an
-unconfirmed operation. A successful result includes the target `device` and the
-fresh `status` observation. The native debugging client retains its direct
-PlayerAPI path when Harmony is absent and confirms the returned player state.
+After the dispatch, the bridge reads Harmony's actual playback state for up to
+eight seconds. A pause is confirmed by `paused:true` and a resume by
+`paused:false`, both only once buffering has finished. An acknowledgement
+without the matching state is reported as an unconfirmed operation. A
+successful result includes the target `device` and the fresh `status`
+observation. Without Harmony, the desktop client connected through its
+debugging port calls `PlayerAPI` directly and confirms the change from the
+player state it reads afterwards; the web player refuses that path.
 
-`next` retains its existing skip path. Transport handling does not transfer
-playback, change volume, or touch audio hardware.
+`next` calls `PlayerAPI.skipToNext()` and returns without a confirmation.
+Transport handling does not transfer playback, change the volume or touch the
+audio hardware.
 
 ### Explicit playback state with caller preconditions
 
-`setPaused(paused, expectedCurrentUid, expectedDeviceId)` sets a requested pause
-state for exactly the observed occurrence and device. Python exposes
-`set_paused(paused, expected_current_uid, expected_device_id)` under the shared
-client lock. All three arguments are required: `paused` must be a boolean and
-both identity fields must be nonblank strings.
+`setPaused(paused, expectedCurrentUid, expectedDeviceId)` sets the requested
+pause state, and only for the occurrence and the device given by the caller.
+Python exposes it as
+`set_paused(paused, expected_current_uid, expected_device_id)`, called under
+the client's shared lock. All three arguments are required: `paused` must be a
+boolean, and both IDs must be strings that are not blank.
 
-Admission requires actual Harmony state with an explicit pause boolean, a valid
-clock and no buffering. The active device must be uniquely controllable and
-observable, and its ID must match both the caller and the status observation.
-The bridge resamples status and checks the current internal queue occurrence
-synchronously after its final device read. This catches a track change while
-that device read was pending. Missing internal occurrence access rejects the
-operation before dispatch.
+Before the dispatch, the bridge requires Harmony's actual state with an
+explicit pause boolean and a valid clock, without buffering. Exactly one device
+must be active, controllable and observable, and its ID must match both the
+caller's ID and the ID in the status observation. The bridge then reads the
+status again, reads the active device once more, and checks the current
+occurrence of the internal queue synchronously. That last check catches a track
+change that happened while the device read was pending. When the player does
+not offer its internal queue (`player._queue.getInternalQueue`), the bridge
+rejects the operation before the dispatch.
 
-If the latest actual pause state already matches, the same preconditions still
-apply and the operation returns a fresh no-op. Otherwise it sends one targeted
-`pause` or `resume` and observes the same occurrence/device for up to eight
-seconds. Transient buffering may clear during confirmation; success requires
-the requested actual pause state, a valid clock and buffering finished.
+When the latest actual pause state already matches the request, the operation
+passes the same checks and returns a no-op with the fresh status. Otherwise it
+sends one targeted `pause` or `resume` and observes the same occurrence and
+device for up to eight seconds. Buffering may start and end during the
+confirmation; success requires the requested pause state, a valid clock and
+finished buffering.
 
 Success returns `{ok:true, action:'setPaused', paused, changed, device, status}`.
-`changed:false` means no command was needed. Errors carry `dispatched:false`
-before command admission or `dispatched:true` once the command may have been
-sent, including a lost acknowledgement or an unconfirmed timeout. The Python
-wrapper preserves this distinction and never retries. The method has no toggle
-or untargeted fallback; a new action must use a new observation and decision.
+`changed:false` means that the bridge did not send a command, because the state
+already matched. An error contains `dispatched:false` when it happened before
+the command was admitted, and `dispatched:true` once the command may have been
+sent, as after a lost acknowledgement or an unconfirmed timeout. The Python
+wrapper keeps the flag and does not retry. The method does not toggle and does
+not fall back to an untargeted command; a new action starts from a new
+observation and a new decision.
 
 ### The desktop client without Harmony
 
-The native desktop client's page (`xpui.app.spotify.com`) has no Harmony
-controller. Its PlayerAPI `pause`, `resume`, `skipToNext` and `skipToPrevious`
-drive the client's own player, so `setPaused` and `skip` use them only while that
-local player is the active device: `ConnectDevicesAPI.getActiveDevice()` must
-report `isLocal` and the caller's device ID. Status there comes from PlayerAPI
-(`playbackState.source` is `player-api`). The final synchronous occurrence guard
-reads `PlayerAPI.getState().item`, and the player's own restrictions apply
-(`canPause`, `canResume`, `canSkipNext`, and for previous `canSkipPrevious` or
-`canSeek`). Admission, the single dispatch, `dispatched` and the confirmation by
-actual state are the same as on the Harmony path. PlayerAPI first emits its
-cancellable UI event; a cancelled command is reported as unconfirmed. The web
-player still refuses transport without Harmony.
+The page of the desktop client (`xpui.app.spotify.com`) does not have a Harmony
+controller. There, the PlayerAPI methods `pause`, `resume`, `skipToNext` and
+`skipToPrevious` act on the client's own player, so `setPaused` and `skip` call
+them only while that local player is the active device:
+`ConnectDevicesAPI.getActiveDevice()` must report `isLocal` and the caller's
+device ID. Status there comes from PlayerAPI (`playbackState.source` is
+`player-api`). The last synchronous check of the occurrence reads
+`PlayerAPI.getState().item`, and the player's own restrictions apply:
+`canPause`, `canResume` and `canSkipNext`, and for previous either
+`canSkipPrevious`, or `canSeek` once the track has played for 3 seconds. The
+checks before the dispatch, the single dispatch, the `dispatched` flag and the
+confirmation by actual state are the same as on the Harmony path. PlayerAPI
+first emits its cancellable UI event, and a cancelled command is reported as
+unconfirmed. The web player refuses transport without Harmony.
 
-A confirmed skip names the state it was confirmed against in `transport`:
-`harmony`, or `desktop` for the client's own player. The service accepts a
-`player-api` status for a skip only when the result names `desktop` and the
+A confirmed skip reports in `transport` which state confirmed it: `harmony`, or
+`desktop` for the client's own player. The service accepts a `player-api`
+status for a skip only when the result's `transport` is `desktop` and the
 service is connected through Spotify's own debugging endpoint (`mode` is
 `native`); every other skip must be confirmed by Harmony's state.
 
