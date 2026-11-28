@@ -122,6 +122,22 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(result["outcome"], "completed", result)
         return result["result"]
 
+    def board_client(self, name):
+        """Forget the test client's registrations before checking the controller, even if an assertion fails."""
+        endpoint = self.stage.load_endpoint()
+        self.addCleanup(self.stage.release_endpoint, endpoint)
+
+        def request(verb, *, refused=False, **arguments):
+            reply = endpoint(verb=verb, arguments=arguments, client=name)
+            if refused:
+                self.assertIn("error", reply, reply)
+            else:
+                self.assertNotIn("error", reply, reply)
+            return reply
+
+        self.addCleanup(request, "forget")
+        return request
+
     def test_every_word_of_every_command_is_listed_and_completed(self):
         """The command list for "/" and the output of /moduli and /pomoć
         contain every word of every registered command, the act jumps
@@ -885,10 +901,8 @@ class PartyDance(unittest.TestCase):
         builds = self.run_dance()["matrix"]["builds"]
         # A program declares an element through the controller's endpoint,
         # and the board lays the model out again.
-        endpoint = self.stage.load_endpoint()
-        reply = endpoint(verb="declare", arguments={"kind": "resource", "key": "lensProbe", "label": "proba", "group": "gosti"},
-                         client="lensProbe")
-        self.assertNotIn("error", reply, reply)
+        des = self.board_client("lensProbe")
+        des("declare", kind="resource", key="lensProbe", label="proba", group="gosti")
         self.stage.eventually(lambda: self.run_dance()["matrix"]["builds"] > builds, "the board did not lay the model out again")
         dance = self.run_dance()
         self.assertFalse(dance["lensZoom"], "the dance's setting changed with the layout")
@@ -947,12 +961,7 @@ class PartyDance(unittest.TestCase):
         # the controller's endpoint, with a rule that feeds the dance's
         # confetti, and the stage's overlay adds a family that is new to the
         # board: MORUS brings the playlist's news in the quiet scene too.
-        endpoint = self.stage.load_endpoint()
-
-        def des(verb, **arguments):
-            reply = endpoint(verb=verb, arguments=arguments, client="zdravica")
-            self.assertNotIn("error", reply, reply)
-            return reply
+        des = self.board_client("zdravica")
 
         des("declare", kind="input", key="toast", label="/zdravica", group="gosti")
         des("declare", kind="resource", key="glasses", label="čaše", group="gosti")
@@ -1007,7 +1016,32 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(self.stage.run_stage(rules={})["rulesEdit"]["applied"], True)
         self.stage.eventually(settled, "the board kept the rule removed by the overlay", seconds=6)
         self.assertNotIn("rule:brings.quiet.MORUS", board()["positions"])
-        self.stage.release_endpoint(endpoint)
+        self.run_dance(restore=True)
+
+    def test_condition_labels_clear_arcs_between_ordinary_lanes(self):
+        # Two inputs each start their own job. A third input can start either
+        # job, so its arcs cross the other rules' rows in the same column.
+        des = self.board_client("boardProbe")
+        for kind, keys in (("input", ("probeFirst", "probeSecond", "probeEither")), ("job", ("probeLeft", "probeRight"))):
+            for key in keys:
+                des("declare", kind=kind, key=key, label=key, group="probe")
+        des("declare", kind="input", key="probeReady", label="spremno za prikaz", group="probe", admit="condition")
+        rows = (("first", "probeFirst", "probeLeft"), ("second", "probeSecond", "probeRight"),
+                ("left", "probeEither", "probeLeft"), ("right", "probeEither", "probeRight"))
+        rules = "\n".join(f"probe.{name}: {source} ⊗ probeReady → {target}" for name, source, target in rows)
+        self.assertEqual(des("rules", text=rules, group="probe")["problems"], [])
+        self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
+
+        def board():
+            return self.run_dance()["matrix"]
+
+        self.stage.eventually(lambda: "rule:probe.right" in board()["positions"], "the new flow did not appear")
+        shown = board()
+        places = shown["positions"]
+        self.assertEqual(len({places["rule:probe." + name][0] for name, _, _ in rows}), 1)
+        self.assertLess(places["job:probeLeft"][1], places["rule:probe.second"][1])
+        self.assertLess(places["rule:probe.second"][1], places["rule:probe.left"][1])
+        self.assertEqual(shown["overlaps"], [])
         self.run_dance(restore=True)
 
     def test_board_names_the_conditions_that_are_off_or_have_just_changed(self):
@@ -1025,20 +1059,14 @@ class PartyDance(unittest.TestCase):
             return {i["key"] for i in self.stage.des_model()["inputs"] if i["admit"] == "condition" and not i["on"]}
 
         self.stage.eventually(lambda: board()["placed"] > 0 and not board()["layoutPending"], "the controller's board did not render")
-        endpoint = self.stage.load_endpoint()
-
-        def des(verb, **arguments):
-            reply = endpoint(verb=verb, arguments=arguments, client="rasvjeta")
-            self.assertNotIn("error", reply, reply)
-            return reply
+        des = self.board_client("rasvjeta")
 
         lights = [("lights.hall", "svjetla u dvorani"), ("lights.stage", "svjetla na pozornici"), ("fog", "magla"),
                   ("laser", "laser"), ("strobe", "stroboskop"), ("mirrorball", "disko kugla")]
         for key, label in lights:
             des("declare", kind="input", key=key, label=label, group="rasvjeta", admit="condition")
         cue = next(i for i in self.stage.des_model()["inputs"] if i["key"] == "cue")
-        refusal = endpoint(verb="declare", client="rasvjeta", arguments={"kind": "input", "key": "cue",
-                                                                          "label": "/svjetla", "group": "rasvjeta"})["problem"]
+        refusal = des("declare", refused=True, kind="input", key="cue", label="/svjetla", group="rasvjeta")["problem"]
         self.assertEqual(refusal["code"], "ownerTaken")
         self.assertEqual(refusal["names"], ["cue", "partyStage"])
         status = des("status")
@@ -1103,10 +1131,10 @@ class PartyDance(unittest.TestCase):
         readings = {entry["rule"]: entry["text"] for entry in board()["readings"]}
         self.assertEqual(readings["light.show"], "x%s = /svjetla ⊗ %s   →   svjetlosni show" % (number, " ⊗ ".join(label for _, label in lights)))
         des("forget")
+        self.assertNotIn(refusal, des("status")["problems"])
         self.stage.eventually(settled, "the board kept the conditions the client took away", seconds=10)
         self.assertFalse({key for key, _ in lights} & set(board()["conditionsNamed"]))
         self.assertEqual(board()["overlaps"], [])
-        self.stage.release_endpoint(endpoint)
         self.run_dance(restore=True)
 
     def test_board_takes_attribute_changes_without_laying_out(self):
@@ -1122,12 +1150,7 @@ class PartyDance(unittest.TestCase):
             return self.run_dance()["matrix"]
 
         self.stage.eventually(lambda: board()["placed"] > 0 and not board()["layoutPending"], "the controller's board did not render")
-        endpoint = self.stage.load_endpoint()
-
-        def des(verb, **arguments):
-            reply = endpoint(verb=verb, arguments=arguments, client="rasvjeta")
-            self.assertNotIn("error", reply, reply)
-            return reply
+        des = self.board_client("rasvjeta")
 
         des("declare", kind="resource", key="spot", label="reflektor", group="rasvjeta", attrs={"level": 0})
         self.stage.eventually(lambda: "resource:spot" in board()["positions"] and not board()["layoutPending"],
@@ -1137,7 +1160,7 @@ class PartyDance(unittest.TestCase):
             des("attrs", key="spot", attrs={"level": step + 1})
             time.sleep(.1)
         after = board()
-        revision = endpoint(verb="revision")
+        revision = des("revision")
         self.assertEqual(after["builds"], before["builds"])
         self.assertEqual(after["structure"], before["structure"])
         self.assertFalse(after["layoutPending"])
@@ -1156,8 +1179,6 @@ class PartyDance(unittest.TestCase):
         while time.monotonic() < until:
             self.assertEqual(board()["builds"], builds)
             time.sleep(.25)
-        des("forget")
-        self.stage.release_endpoint(endpoint)
         self.run_dance(restore=True)
 
     def test_board_lays_changes_out_off_the_frame_path(self):
@@ -1182,7 +1203,7 @@ class PartyDance(unittest.TestCase):
             quiet = max(quiet, board()["frameMs"])
         budget = max(16.0, 2 * quiet)
         builds = board()["builds"]
-        endpoint = self.stage.load_endpoint()
+        des = self.board_client("zdravica")
         longest, changes = 0.0, 0
 
         def watch():
@@ -1195,11 +1216,11 @@ class PartyDance(unittest.TestCase):
             self.assertTrue(self.stage.run_stage(rules={"brings.quiet.{R}": "news ⊗ robot.{R} → arrive.{R}"}, sets={"R": ["MORUS"]})["rulesEdit"]["applied"])
             watch()
             for kind, key, label in (("input", "toast", "/zdravica"), ("resource", "glasses", "čaše"), ("job", "cheers", "nazdravlja")):
-                self.assertNotIn("error", endpoint(verb="declare", arguments={"kind": kind, "key": key, "label": label, "group": "gosti"}, client="zdravica"))
+                des("declare", kind=kind, key=key, label=label, group="gosti")
                 watch()
-            self.assertNotIn("error", endpoint(verb="rules", arguments={"text": "raise: toast ⊗ glasses → cheers", "group": "gosti"}, client="zdravica"))
+            des("rules", text="raise: toast ⊗ glasses → cheers", group="gosti")
             watch()
-            endpoint(verb="forget", client="zdravica")
+            des("forget")
             watch()
             self.assertTrue(self.stage.run_stage(rules={})["rulesEdit"]["applied"])
             watch()
@@ -1228,7 +1249,6 @@ class PartyDance(unittest.TestCase):
         self.assertIsNone(self.stage.process.poll(), "the host exited when the dance left during a layout")
         self.assertEqual(self.stage.run_stage()["sceneDepth"]["error"], "")
         self.stage.run_stage(rules={})
-        self.stage.release_endpoint(endpoint)
 
     def test_confetti_cover_a_photograph_on_screen(self):
         # Only the composited screen shows the front layer's pieces: Qt blends
