@@ -13,7 +13,6 @@
 #include "widget_looks.h"
 #include "demo/scene.h"
 #include "agent/module_handover.h"
-#include "scene_toggle.h"
 
 #include <QApplication>
 #include <QDateTime>

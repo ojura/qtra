@@ -22,7 +22,6 @@
 #include "presentation-time-code.inc"
 #endif
 #include "agent/module_handover.h"
-#include "scene_toggle.h"
 
 #include <QAction>
 #include <QApplication>

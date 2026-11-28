@@ -2,16 +2,15 @@
 # The modules reach into the cube widget and share its scene compositor
 # (include/demo/scene.h), so they are built with the root's include
 # directories and -fno-access-control. Their headers are beside them in
-# stage/. stage.cpp and dance.cpp also include the cube demo's scene_toggle.h
-# from snippets/. The guard that keeps their callbacks out of the cube's paint
-# is party::drawingGuard (stage/des_commands.h), and it asks
+# stage/. The guard that keeps their callbacks out of the cube's paint is
+# party::drawingGuard (stage/des_commands.h), and it asks
 # qtra::drawingWidget() (include/agent/painting.h).
 #
 # The modules are written to the top of the build directory, beside the host
 # and the cube's modules, because the launchers, the tests and a running
 # host's module list refer to them there.
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-set(BOOTH_STAGE_INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/snippets ${CMAKE_CURRENT_SOURCE_DIR}/stage
+set(BOOTH_STAGE_INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROJECT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/stage
     ${CMAKE_CURRENT_BINARY_DIR}/generated)
 
 # Each fact shared by the party service and the stage modules is kept in one
