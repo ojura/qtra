@@ -37,10 +37,10 @@
 //
 // The top line shows the rule that fired last, with its row of F and its
 // column of S written out in words in the order of the rule's text, and it
-// shows the rule base while the board is not showing an entry. The column on
-// the right holds the matrices, one column per rule: F_v, F_r, F_u and F_D
-// above the row of x, and S_v, S_r, S_u and S_y below it, with the vectors
-// beside them. All text is fitted by the shared rule for text boxes
+// shows the rule base while it is not writing out a rule or a refusal. The
+// column on the right holds the matrices, one column per rule: F_v, F_r, F_u
+// and F_D above the row of x, and S_v, S_r, S_u and S_y below it, with the
+// vectors beside them. All text is fitted by the shared rule for text boxes
 // (text_fit.h).
 //
 // When a rule fires, dots run from the places read by the rule into its bar,
@@ -1639,7 +1639,8 @@ private:
     }
 
     // Draws the top line: the entry's sentence, written out as its dots move,
-    // or the rule base while the board is not showing an entry.
+    // or the rule base while the top line is not writing out a rule or a
+    // refusal.
     void drawTopLine(QPainter& p, const DesMirror& des, qint64 now, double ratio)
     {
         drawConditions(p, des, ratio);
@@ -1729,9 +1730,10 @@ private:
             });
         }
 
-        // Flows: what the arcs join, except a fed input, which starts a part
-        // of its own. A condition belongs to none; an element no rule touches
-        // joins the others of its group.
+        // Flows are the sets of elements joined by arcs. A feeding arc does
+        // not join, so a fed input starts a part of its own. A condition does
+        // not belong to a flow, and an element without arcs other than feeding
+        // arcs joins one flow with the other such elements of its group.
         std::vector<int> parent(nodes_.size());
         std::iota(parent.begin(), parent.end(), 0);
         const auto find = [&](int x) { while (parent[std::size_t(x)] != x) x = parent[std::size_t(x)] = parent[std::size_t(parent[std::size_t(x)])]; return x; };
@@ -1770,9 +1772,9 @@ private:
         colour(des);
     }
 
-    // Every place a rule reads or marks, by kind. The arcs, the sentence on
-    // the top line and the matrices' column all list a rule's places through
-    // this one function.
+    // Visits every place read or marked by a rule, by kind. The arcs, the
+    // sentence on the top line and the matrices' column all list a rule's
+    // places through this function.
     template <typename Visit>
     static void eachPlace(const DesMirror::Rule& rule, Visit&& visit)
     {
@@ -1785,8 +1787,9 @@ private:
         for (const int j : rule.emitOutputs) visit(OutputNode, j, EmitOutput, false);
     }
 
-    // A family of rules bound over one set lays its flow out as tracks, one
-    // per value. An element whose every rule is bound to the same value
+    // Lays a flow out as tracks when a family of its rules is bound over one
+    // set: one track per value, for the variables with the most values. An
+    // element whose arcs within the flow all lead to rules of one track
     // belongs to that track.
     void findTracks(int f)
     {
@@ -1826,8 +1829,10 @@ private:
     }
 
     // Colours: an owner's "tint", or the colour of the element's group. A
-    // track takes the tint of an element in it; a rule outside a tinted track
-    // takes the colour of what it starts, ends, produces or reads.
+    // track takes the tint of an element in it. A rule outside a tinted track
+    // takes the colour of the first element among its started jobs, ended
+    // jobs, produced outputs, read inputs, fed inputs, released resources and
+    // taken resources, in that order, leaving out conditions.
     void colour(const DesMirror& des)
     {
         QStringList groups;
@@ -1891,7 +1896,9 @@ private:
         QHash<int, int> local;
         for (int k = 0; k < n; ++k) local.insert(flow.nodes[std::size_t(k)], k);
         const auto nodeAt = [&](int k) -> Node& { return nodes_[std::size_t(flow.nodes[std::size_t(k)])]; };
-        // The arcs parts move along set the layers; resources stand beside them.
+        // Parts move along the arcs between inputs, rules, jobs and outputs,
+        // and these arcs set the layers; the resources' arcs do not, and
+        // resources are placed beside the layers.
         const std::size_t count = std::size_t(n);
         std::vector<std::vector<int>> next(count), prev(count);
         for (const auto& arc : arcs_) {
@@ -1929,7 +1936,8 @@ private:
                 for (const int w : fprev[std::size_t(v)]) l = std::max(l, layer[std::size_t(w)] + 1);
                 layer[std::size_t(v)] = l;
             }
-            // A source stands in the layer before its first successor.
+            // A source is placed in the layer just before its earliest
+            // successor.
             for (const int v : post) {
                 if (!fprev[std::size_t(v)].empty() || fnext[std::size_t(v)].empty()) continue;
                 int l = INT_MAX;
@@ -2005,9 +2013,10 @@ private:
                 if (node.track >= 0 && node.kind != ResourceNode) cells[{node.track, node.layer}].push_back(k);
             }
             // A family keeps one sub-lane in every track of a layer, so its
-            // rules stand in one column; a track without a rule of that family
-            // leaves its sub-lane empty. A member that is not of a family of
-            // the layer takes a sub-lane of its own after the families.
+            // rules line up in one column; a track without a rule of that
+            // family leaves its sub-lane empty. A member that does not belong
+            // to a family of the layer takes a sub-lane of its own after the
+            // families.
             std::map<int, QStringList> columnsOf;   // layer → the sub-lanes' families, in the model's order
             for (const auto& [cell, members] : cells) if (members.size() >= 2) columnsOf[cell.second];
             for (const auto& [cell, members] : cells) {
@@ -2023,8 +2032,8 @@ private:
                 std::sort(members.begin(), members.end());
                 if (!columnsOf.count(cell.second)) continue;
                 QStringList names = columnsOf[cell.second];
-                // The families come first, in the order the model lists them;
-                // a member of no family keeps its place after them.
+                // The families come first, in the model's order; a member
+                // outside a family keeps its place after them.
                 std::stable_partition(names.begin(), names.end(), [](const QString& name) { return !name.startsWith(QLatin1Char('\x1f')); });
                 flow.subs = std::max(flow.subs, int(names.size()));
                 for (const int k : members) {
@@ -2033,7 +2042,8 @@ private:
                     nodeAt(k).sub = double(names.indexOf(slot)) - double(names.size() - 1) / 2;
                 }
             }
-            // A lone member whose only neighbour stands on a sub-lane keeps to it.
+            // A lone member whose only neighbour is on a sub-lane takes the
+            // same sub-lane.
             for (const auto& [cell, members] : cells) {
                 if (members.size() != 1 || columnsOf.count(cell.second)) continue;
                 const int v = members.front();
@@ -2053,7 +2063,8 @@ private:
                 node.lane = node.track; node.grided = true;
             }
             for (int t = 0; t < tracks; ++t) occupy(t, -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity());
-            // Inputs that several tracks read in one layer stand above them.
+            // Inputs read by several tracks in one layer are placed above
+            // those tracks.
             std::map<int, std::vector<int>> heads;
             for (int k = 0; k < n; ++k) {
                 Node& node = nodeAt(k);
@@ -2071,9 +2082,9 @@ private:
                 heads[node.headLayer].push_back(k);
             }
             for (auto& [readerLayer, list] : heads) {
-                // The input whose bars stand lowest gets the bus furthest left
-                // and the lowest place above the tracks, so buses cross the
-                // fewest lines.
+                // The input whose bars are lowest gets the bus furthest left
+                // and the lowest place above the tracks, so the buses cross
+                // the fewest lines.
                 const auto lowness = [&](int k) {
                     double sum = 0; int count = 0;
                     for (const int r : users(k, NeedInput)) { sum += nodeAt(r).sub; ++count; }
@@ -2086,7 +2097,9 @@ private:
                     node.along = readerLayer - Net::between; node.lane = -1;
                 }
             }
-            // Outputs that several tracks produce in one layer collect them.
+            // An output produced by rules of several tracks in one layer is
+            // placed after them, at the mean of their lanes, and collects
+            // their arcs.
             for (int k = 0; k < n; ++k) {
                 Node& node = nodeAt(k);
                 if (node.kind != OutputNode || node.track >= 0) continue;
@@ -2104,9 +2117,9 @@ private:
             }
         }
 
-        // A resource stands between the layer of the rules that take it and
-        // that of the rules that release it, in the first lane that is free
-        // along the stretch its rails run.
+        // A resource is placed between the layer of the rules that take it and
+        // the layer of the rules that release it, in the first lane that is
+        // free along the whole stretch of its rails.
         const auto placeResource = [&](int k, double from) {
             Node& node = nodeAt(k);
             const std::vector<int> takers = users(k, NeedResource), releasers = users(k, ReleaseResource);
@@ -2137,11 +2150,12 @@ private:
 
         // Everything else, in the order of the layers: each part goes to the
         // free lane nearest its placed neighbours, a chain keeps to its lane,
-        // and a part with no placed neighbour starts a new lane.
+        // and a part without a placed neighbour starts a new lane.
         std::vector<int> pending, collecting;
         for (int k = 0; k < n; ++k) {
             if (nodeAt(k).grided || nodeAt(k).kind == ResourceNode) continue;
-            // An output that several rules produce collects them once they stand.
+            // An output produced by several rules is placed after those rules
+            // have their places, and it collects their arcs.
             if (nodeAt(k).kind == OutputNode && users(k, EmitOutput).size() >= 2) collecting.push_back(k);
             else pending.push_back(k);
         }
@@ -2161,8 +2175,9 @@ private:
             bool progress = false;
             for (std::size_t i = 0; i < pending.size();) {
                 const int v = pending[i];
-                // A part follows what comes before it; a part with nothing
-                // before it, what comes after it.
+                // A part takes the mean lane of the placed parts before it; a
+                // part without parts before it takes the mean lane of the
+                // placed parts after it.
                 double sum = 0; int count = 0;
                 for (const int w : prev[std::size_t(v)]) if (nodeAt(w).grided && !nodeAt(w).head) { sum += nodeAt(w).lane; ++count; }
                 if (!count && !prev[std::size_t(v)].empty()) { ++i; continue; }
@@ -2173,7 +2188,8 @@ private:
                 const Node& node = nodeAt(v);
                 const int lane = nearest(sum / count, node.along, node.kind == InputNode);
                 settle(v, lane);
-                // The line to a neighbour in the same lane is taken too.
+                // The line to a neighbour in the same lane is marked as taken
+                // too.
                 for (const int w : around)
                     if (nodeAt(w).grided && !nodeAt(w).head && std::lround(nodeAt(w).lane) == lane) occupy(lane, nodeAt(w).along, node.along);
                 pending.erase(pending.begin() + std::ptrdiff_t(i));
@@ -2181,7 +2197,7 @@ private:
             }
             if (progress || pending.empty()) continue;
             // A new chain takes the first lane that is free along the whole
-            // stretch of the parts still waiting that it joins.
+            // stretch of the waiting parts connected to it.
             const int v = pending.front();
             std::vector<int> chain{v};
             for (std::size_t c = 0; c < chain.size(); ++c) {
@@ -2210,7 +2226,7 @@ private:
             node.layer = layer + 1; node.along = node.layer; node.lane = sum / double(producers.size()); node.fanIn = true; node.grided = true;
             occupy(int(std::lround(node.lane)), node.along - Net::nodeReach, node.along + Net::nodeReach);
         }
-        // The remaining resources stand below the rules that use them.
+        // The remaining resources are placed below the rules that use them.
         for (int k = 0; k < n; ++k) {
             if (nodeAt(k).grided) continue;
             double deepest = tracks > 0 ? tracks - 1 : -1;
@@ -2219,9 +2235,9 @@ private:
             placeResource(k, deepest + 1);
         }
 
-        // One label per column of a track where the labels share words: the
-        // words they share head the column, and what differs is the track's
-        // name, which the track's start already says.
+        // When the labels in a column across the tracks share words and differ
+        // only by each track's name, the shared words head the column; each
+        // track's name is already written at the track's start.
         if (tracks > 0) {
             std::map<std::tuple<int, int, double>, std::vector<int>> columns;
             for (int k = 0; k < n; ++k) {
@@ -2251,9 +2267,10 @@ private:
                 headers_.push_back({shared.join(QLatin1Char(' ')), f, std::get<1>(column), std::get<2>(column), {}});
                 for (const int k : members) nodeAt(k).headed = true;
             }
-            // Without a resource of its own at its start, a track is named
-            // by the first column whose labels differ in every track: those
-            // labels stand at the tracks' start.
+            // When the tracks do not start with resources of their own, the
+            // labels of the first column whose labels have no word in common
+            // across the tracks are placed at the tracks' start and serve as
+            // the tracks' names.
             bool started = false;
             for (int k = 0; k < n; ++k) started = started || nodeAt(k).start;
             if (!started) {
@@ -2276,7 +2293,8 @@ private:
     // ------------------------------------------------------------------
     // Geometry of one flow at one scale, in the flow's own pixels.
 
-    // Each flow is drawn at its own scale; a node without a flow at the board's.
+    // Each flow is drawn at its own scale, and a node outside every flow at
+    // the board's scale.
     Measures measuresOf(int flow) const { return measures(flow >= 0 ? flows_[std::size_t(flow)].scale : scale_); }
     Measures measures(double scale) const
     {
@@ -2289,7 +2307,7 @@ private:
                                         &Measures::bar, &Measures::barSub, &Measures::thick, &Measures::line, &Measures::gap})
             m.*size = base.*size * u;
         // Labels shrink more slowly than the net when the board is full, and
-        // never below these pixels.
+        // not below these sizes in pixels.
         constexpr int smallestLabel = 9, smallestTrackLabel = 10;
         const double text = unit_ * std::sqrt(scale);
         m.font = std::max(smallestLabel, qRound(base.font * text)); m.trackFont = std::max(smallestTrackLabel, qRound(base.trackFont * text));
@@ -2302,16 +2320,16 @@ private:
     {
         return text_fit::fit(text, font(pixels), box, alignment, lines, pixels);
     }
-    static constexpr double unbounded = text_fit::unbounded;   // a width no label reaches
+    static constexpr double unbounded = text_fit::unbounded;   // a width larger than any label
     static QSizeF measured(const QString& text, int pixels, double widest = unbounded, int lines = 1)
     {
         const QFontMetricsF metrics(font(pixels));
-        // A line is never narrower than the label's longest word.
+        // A line is at least as wide as the label's longest word.
         for (const auto& word : text.split(QLatin1Char(' '), Qt::SkipEmptyParts)) widest = std::max(widest, metrics.horizontalAdvance(word) + 1);
         return fitted(text, pixels, QRectF(0, 0, widest, metrics.lineSpacing() * lines + 1), Qt::AlignLeft | Qt::AlignTop, lines).bounds.size();
     }
     static double lineHeight(int pixels) { return QFontMetricsF(font(pixels)).lineSpacing(); }
-    // The size of the names after a rule's lamps.
+    // Returns the pixel size of the names after a rule's lamps.
     static int lampNamePixels(const Measures& m) { return std::max(Look::Net::lampNameSmallest, qRound(m.font * Look::Net::lampNameShare)); }
     // Runs of text as one text with a format for each run.
     struct Formatted { QString text; QList<QTextLayout::FormatRange> formats; };
@@ -2327,7 +2345,7 @@ private:
         }
         return out;
     }
-    // A line of runs fitted into a box, one line high.
+    // Returns a line of runs fitted into a box, one line high.
     static text_fit::Fit fittedLine(const std::vector<Run>& runs, double pixels, const QRectF& box, double minimum)
     {
         const Formatted line = formatted(runs);
@@ -2335,9 +2353,9 @@ private:
     }
 
     // Places one flow's nodes, routes its arcs and finds a free place for each
-    // label. A label that finds none widens the flow where it stands, between
-    // two layers or two lanes, and the flow is laid out again. Returns the
-    // flow's bounding box.
+    // label. A label without a free place widens the flow at its place,
+    // between two layers or two lanes, and the flow is laid out again. Returns
+    // the flow's bounding box.
     QRectF geometry(int f, const Measures& m)
     {
         Flow& flow = flows_[std::size_t(f)];
@@ -2362,10 +2380,11 @@ private:
             node.counter = node.kind == OutputNode;
         }
 
-        // A rule's lamps stand in a row right of its bar, below its middle.
-        // After the last of them come the names of the conditions they read,
-        // which the enlarged flow shows: below the arc that leaves the rule,
-        // as near the lamps' middle as that arc lets them, or else above it.
+        // A rule's lamps are in a row to the right of its bar, below its
+        // middle. After the last lamp come the names of the conditions read by
+        // the lamps, shown in the enlarged flow: below the arc that leaves the
+        // rule, as near the lamps' middle as that arc allows, or else above
+        // it.
         const double lampRadius = Net::lamp * m.u;
         const int namePixels = lampNamePixels(m);
         const auto lampBox = [&](const Node& rule, int before) {
@@ -2407,7 +2426,7 @@ private:
             const std::size_t l = std::size_t(node.layer - minLayer);
             double r = node.size, lt = node.size;
             if (node.kind == RuleNode) { lt = std::max(lt, m.bendIn + m.gap); r = std::max(r, m.bendOut + m.gap); }
-            // A rule's row of lamps belongs to it like its bar.
+            // A rule's row of lamps belongs to the rule, as its bar does.
             if (node.kind == RuleNode)
                 if (const auto lampsOf = std::count_if(lamps_.begin(), lamps_.end(), [&](const Lamp& lamp) { return lamp.rule == i; }); lampsOf > 0) {
                     Node probe = node;
@@ -2421,12 +2440,12 @@ private:
             const std::size_t l = std::size_t(header.layer - minLayer);
             headerHalf[l] = std::max(headerHalf[l], measured(header.text, m.headerFont).width() / 2);
         }
-        // A track is as tall as its sub-lanes, and leaves room between tracks
-        // for the line on which a track's own resource gets its token back.
-        // Where the names after a rule's lamps need room above what lies
-        // below them in the track, its sub-lanes stand subRoom further apart,
-        // and the track's returning line runs returnDrop lower, with the
-        // tracks below it.
+        // A track is as tall as its sub-lanes and leaves room between tracks
+        // for the line that brings the token of the track's own resource back.
+        // Where the names after a rule's lamps need room above the elements
+        // below them in the track, the track's sub-lanes are subRoom further
+        // apart, and the track's returning line runs returnDrop lower,
+        // together with the tracks below it.
         double subRoom = 0, returnDrop = 0, sub = m.sub, extent = 0, basePitch = 0, trackPitch = 0;
         double headerSpace = 0;
         for (const auto& header : headers_) if (header.flow == f) headerSpace = std::max(headerSpace, lineHeight(m.headerFont) + m.gap);
@@ -2445,8 +2464,8 @@ private:
             const int a = int(std::floor(l)), b = std::min(maxLane, a + 1);
             return ys[a] + (ys[b] - ys[a]) * (l - a);
         };
-        // Where a track starts: left of its first place and of the buses
-        // that come down into it.
+        // A track's start: left of its first place and of the buses that come
+        // down into it.
         const auto trackStart = [&](int track) {
             double x = std::numeric_limits<double>::infinity();
             for (const int i : flow.nodes) {
@@ -2459,7 +2478,7 @@ private:
 
         std::vector<QRectF> obstacles;
         std::vector<const QRectF*> labels;
-        std::vector<int> failed, namesFailed;   // nodes whose labels, and lamps whose names, found no free place
+        std::vector<int> failed, namesFailed;   // nodes whose labels, and lamps whose names, did not find a free place
         std::map<int, std::array<int, 2>> widened;   // per node: passes that widened across layers and lanes
         QRectF box;
         for (int pass = 0; pass < Net::widenPasses; ++pass) {
@@ -2518,7 +2537,7 @@ private:
                 header.box = QRectF(xAt(header.layer) - w / 2, bandTop - m.gap * Net::headerGapShare - h, w, h);
             }
 
-            // What a label may not cover.
+            // The obstacles to be kept clear by labels.
             obstacles.clear(); labels.clear(); failed.clear(); namesFailed.clear();
             for (const int i : flow.nodes) obstacles.push_back(nodes_[std::size_t(i)].glyph);
             for (const auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == f) obstacles.push_back(lamp.box);
@@ -2538,9 +2557,11 @@ private:
             // An arc that brings a track's own resource back, on the line
             // below the track.
             const auto returning = [&](int arc) { const Node& node = nodes_[std::size_t(arcs_[std::size_t(arc)].place)]; return node.kind == ResourceNode && node.start; };
-            // What a candidate box covers; empty when it is free. With own,
-            // a label placed there already is not what covers it; without
-            // returns, neither is a track's returning line running across it.
+            // Returns the union of the obstacles covered by a candidate box,
+            // or an empty rectangle when the box is free. With `own`, the
+            // label already placed there does not count; without `returns`, a
+            // track's returning line running across the box does not count
+            // either.
             const auto blocking = [&](const QRectF& candidate, int self, const QRectF* own = nullptr, bool returns = true) {
                 const QRectF inner = padded(candidate, -m.u), wide = inner.adjusted(-m.gap * Net::wideAlong, -m.gap * Net::wideAcross, m.gap * Net::wideAlong, m.gap * Net::wideAcross);
                 QRectF hit;
@@ -2552,8 +2573,8 @@ private:
                 return hit;
             };
             const auto clear = [&](const QRectF& candidate, int self) { return blocking(candidate, self).isNull(); };
-            // The names after each rule's lamps, which have the fewest
-            // places to go, first.
+            // The names after each rule's lamps are placed first, because they
+            // have the fewest places to go.
             for (std::size_t k = 0; k < lamps_.size(); ++k) {
                 Lamp& lamp = lamps_[k];
                 if (lamp.names.isEmpty() || nodes_[std::size_t(lamp.rule)].flow != f) continue;
@@ -2563,11 +2584,11 @@ private:
                 if (lamp.namesBox.isNull()) { lamp.namesBox = places.front(); namesFailed.push_back(int(k)); }
                 labels.push_back(&lamp.namesBox);
             }
-            // Labels, the long ones and those with few choices first.
+            // Then the labels, in the order set by rank.
             std::vector<int> order;
             for (const int i : flow.nodes) if (nodes_[std::size_t(i)].labelled) order.push_back(i);
-            // Labels with few places to go first; a job's label, which can go
-            // to any corner of its circle, last.
+            // Labels with few places to go come first, and a job's label comes
+            // last, because it can go to any corner of its circle.
             const auto rank = [&](int i) { const Node& node = nodes_[std::size_t(i)]; return int(candidates(node).size()) + (node.kind == JobNode ? Net::jobRank : 0); };
             std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return rank(a) < rank(b); });
             for (const int i : order) {
@@ -2585,16 +2606,18 @@ private:
                 node.words = labelBox(node, m, false, node.side == TrackStart ? trackStart(node.track) : 0, sub);
                 labels.push_back(&node.text);
             }
-            // Names that found no free place below their rule's arc nor above
-            // it make room there. Below them in their track, a track's
-            // returning line runs lower, and a rule of a lower sub-lane with
-            // its arcs and lamps moves down as the sub-lanes stand further
-            // apart, each by as much as the names reach into it. What else
-            // they meet after their start moves right: the gap after the
-            // rule's layer widens by as much as they reach into it, once for
-            // all the rules of that layer, and a place between two layers
-            // moves that share of the widening. What lies across their start
-            // does not move away so, and they are reported.
+            // Names that did not find a free place below or above their rule's
+            // arc make room there. Below the names in their track, the track's
+            // returning line runs lower, and a rule of a lower sub-lane moves
+            // down with its arcs and lamps as the sub-lanes move further
+            // apart, each by as much as the names reach into it. An obstacle
+            // met by the names to the right of their start moves right: the
+            // gap after the rule's layer widens by as much as the names reach
+            // into the obstacle, once for all the rules of that layer. A place
+            // between two layers moves by only its share of the widening, so
+            // the widening is divided by that share. An obstacle across the
+            // names' start does not move this way, and those names are
+            // reported.
             bool grew = false;
             std::map<int, double> namesWiden;   // per layer
             double drop = 0, spread = 0;
@@ -2604,7 +2627,8 @@ private:
                 if (namesWidened[k] >= Net::namesWidenings) continue;
                 const QRectF wanted = lamp.namesBox, inner = padded(wanted, -m.u);
                 bool widened = false;
-                // How far below a rule of the same track a sub-lane further down stands.
+                // The distance in sub-lanes from this rule down to another
+                // rule's sub-lane in the same track, or 0.
                 const auto lower = [&](int other) {
                     const Node& node = nodes_[std::size_t(other)];
                     return rule.track >= 0 && node.track == rule.track && node.sub > rule.sub ? node.sub - rule.sub : 0.0;
@@ -2649,12 +2673,13 @@ private:
             if (drop > 0) { returnDrop += drop; grew = true; }
             if (spread > 0) { subRoom += spread; grew = true; }
             if (failed.empty() && !grew) break;
-            // Make room where a label found none, in the direction of what
-            // covers its first choice: between its layer and the next or the
-            // one before, or between its lane and the one above or below.
-            // Recheck after a widening: an arc can take a different path
-            // when its endpoints move. Allow a second widening for a small
-            // obstruction that remains after the first changes.
+            // Make room where a label did not find a free place, in the
+            // direction of the obstacle that covers its first choice: between
+            // its layer and the next or the one before, or between its lane
+            // and the one above or below. Recheck after a widening, because an
+            // arc can take a different path when its endpoints move. Allow a
+            // second widening for a small obstruction that remains after the
+            // first changes.
             for (const int i : failed) {
                 Node& node = nodes_[std::size_t(i)];
                 if (node.head) continue;
@@ -2663,9 +2688,10 @@ private:
                 const int layer = std::clamp(int(std::floor(node.along)) - minLayer, 0, layers - 1);
                 const int lane = int(std::floor(node.lane));
                 const QPointF away = hit.center() - node.at;
-                // Lines that run past the label up and down are moved apart;
-                // what lies across its whole width is moved away above or
-                // below; otherwise the label moves away from what it meets.
+                // Lines that run past the label up and down are moved apart,
+                // an obstacle that lies across the label's whole width is
+                // moved away above or below, and otherwise the label moves
+                // away from the obstacle.
                 const bool sideways = hit.height() >= wanted.height() * Net::coversWhole ? true
                                     : hit.width() >= wanted.width() * Net::coversWhole ? false : std::abs(away.x()) > std::abs(away.y()) * Net::sidewaysBias;
                 const bool centred = node.side == AboveSide || node.side == BelowSide;
@@ -2714,7 +2740,7 @@ private:
         for (const auto& arc : arcs_) if (!arc.cross && nodes_[std::size_t(arc.rule)].flow == f && arc.path.size() >= 2) box = box.united(arc.path.boundingRect());
         return box.adjusted(-m.margin, -m.margin, m.margin, m.margin);
     }
-    // Where a label may go, in the order it is tried.
+    // Returns the sides where a label may go, in the order they are tried.
     static std::vector<Side> candidates(const Node& node)
     {
         if (node.start) return {LeftSide};
@@ -2729,9 +2755,9 @@ private:
         }
         return {RightSide};
     }
-    // The arcs of one flow, in the flow's own pixels.
-    // namesBeside: per rule, the names of the other rules of its track and
-    // layer, which an arc leaving it up or down bends after.
+    // Routes the arcs of one flow, in the flow's own pixels. namesBeside
+    // holds, per rule, the names of the other rules of its track and layer; an
+    // arc that leaves the rule up or down bends after them.
     void route(int f, const Measures& m, double trackPitch, double extent, double returnDrop, const std::map<int, std::vector<QRectF>>& namesBeside)
     {
         const Flow& flow = flows_[std::size_t(f)];
@@ -2800,8 +2826,9 @@ private:
         const double under = a.y() + std::max(m.row, pitch) / 2;
         return {a, QPointF(a.x() + m.bendOut, a.y()), QPointF(a.x() + m.bendOut, under), QPointF(b.x() - m.bendIn, under), QPointF(b.x() - m.bendIn, b.y()), b};
     }
-    // A label's box on one side of its place; a track's label ends at `start`.
-    // sub: the flow's distance between sub-lanes, when it is not m.sub.
+    // Returns a label's box on one side of its place; a track's label ends at
+    // `start`. `sub` is the flow's distance between sub-lanes, when it differs
+    // from m.sub.
     QRectF labelBox(const Node& node, const Measures& m, bool withCounter = true, double start = 0, double sub = -1) const
     {
         if (node.side == NoSide || !node.labelled) return {};
@@ -2824,8 +2851,8 @@ private:
     }
 
     // ------------------------------------------------------------------
-    // The whole board: the top line, the flows packed into the space left
-    // of the matrices, and the matrices.
+    // Lays out the whole board: the top line, the flows packed into the space
+    // left of the matrices, and the matrices.
 
     void layout(const DesMirror& des)
     {
@@ -2873,9 +2900,9 @@ private:
         for (int r = 0; r < nRules; ++r)
             grid_.columns.push_back(QRectF(grid_.left + r * grid_.cell, grid_.top - halfPixel, grid_.cell, matrixBottom - grid_.top + 2 * halfPixel));
 
-        // The flows, at the largest scale at which they all fit: the flow of
+        // The flows, at the largest scale that lets them all fit: the flow of
         // the marked resources first, at the top left and above the
-        // performers' docks, the others where the skyline is lowest.
+        // performers' docks, and the others where the skyline is lowest.
         const QRectF region(pad, contentTop, matricesLeft() - pad - L::flowsToMatrices * U, contentBottom - contentTop);
         const double dockedBottom = std::min(region.bottom(), area_.dockedBottom - area_.board.top());
         docked_ = -1;
@@ -2885,11 +2912,12 @@ private:
         }
         std::vector<QRectF> local(flows_.size());
         std::vector<QPointF> placed(flows_.size());
-        // The flow whose performers stand below it is drawn larger than the
-        // rest, as large as its space lets it be, up to `emphasis` times.
+        // The flow with performers below it is drawn larger than the rest, as
+        // large as its space allows, up to `emphasis` times.
         const double gap = L::packGap * U;
-        // The largest scale in smallestScale..largestScale at which `fits`
-        // holds, by halving; smallestScale when none does.
+        // Finds by halving the largest scale in smallestScale..largestScale
+        // that satisfies `fits`, and returns smallestScale when every scale
+        // tried fails.
         const auto largest = [](const auto& fits) {
             double lo = L::smallestScale, hi = L::largestScale;
             if (!fits(lo)) return lo;
@@ -2942,7 +2970,7 @@ private:
         scale_ = largest(attempt);
         attempt(scale_);
         // Of the orders that fit, the one that leaves the large flows highest
-        // and the arrangement most compact.
+        // and the arrangement most compact wins.
         {
             double best = std::numeric_limits<double>::infinity();
             std::vector<QPointF> trial;
@@ -2977,7 +3005,7 @@ private:
             for (auto& lamp : lamps_) if (nodes_[std::size_t(lamp.rule)].flow == int(f)) { lamp.box.translate(shift); lamp.namesBox.translate(shift); }
             for (auto& arc : arcs_) if (!arc.cross && nodes_[std::size_t(arc.rule)].flow == int(f)) arc.path.translate(shift);
         }
-        // An input that a rule of another flow feeds: the arc arches over.
+        // An arc to an input fed by a rule of another flow arches over.
         for (auto& arc : arcs_) {
             if (!arc.cross) continue;
             const Node& rule = nodes_[std::size_t(arc.rule)];
@@ -3011,9 +3039,9 @@ private:
         stepWordBox_ = QRectF(right - stepWidth, 0, stepWidth, headerHeight_);
         right = stepWordBox_.left() - L::wordGap * U;
         // Every condition is a lamp in a row; the conditions that are off or
-        // changed a moment ago are named beside the row, in a box of their
-        // own (drawTopLine), so that many conditions do not crowd the
-        // reading out.
+        // changed a moment ago have their names written beside the row, in a
+        // box of their own (drawTopLine), so that many conditions do not crowd
+        // the reading out.
         int conditions = 0;
         for (int k = int(nodeOf_[InputNode].size()) - 1; k >= 0; --k) {
             Node& node = nodes_[std::size_t(nodeOf_[InputNode][std::size_t(k)])];
@@ -3036,9 +3064,9 @@ private:
         equation_ = QRectF(readingLeft_ - e, e, readingWidth_ + 2 * e, headerHeight_ - 2 * e);
 
         // The board's outline: the top line, and the flows' space down to the
-        // docks where the performers stand, or to the bottom elsewhere. What
-        // the outline leaves out at the lower left, below the docked flow, is
-        // the cut (cutBox()).
+        // performers' docks, or to the bottom elsewhere. The cut (cutBox()) is
+        // the part left out of the outline at the lower left, below the docked
+        // flow.
         outline_ = QPainterPath();
         outline_.setFillRule(Qt::WindingFill);
         cut_ = QRectF();
@@ -3057,7 +3085,7 @@ private:
 
         // The lens: each flow lifted out of the map so that its labels reach
         // lensLabel pixels, as far as the space left of the matrices allows,
-        // centred where the flow stands and kept inside that space.
+        // centred on the flow's place on the map and kept inside that space.
         {
             const QRectF space(pad, contentTop, grid_.vector - grid_.labels - L::lensToMatrices * U - pad, contentBottom - contentTop);
             lenses_.assign(flows_.size(), Lens());
@@ -3073,10 +3101,10 @@ private:
                 QRectF rect(QPointF(), box.size() * zoom);
                 rect.moveCenter(box.center());
                 rect = keptInside(rect, space);
-                // An enlarged flow stays inside the board's outline, out of
-                // the cut: it rises above the cut as far as the space lets
-                // it, then moves right of it, and when neither clears it, it
-                // is drawn smaller above it.
+                // An enlarged flow stays inside the board's outline and out of
+                // the cut: it rises above the cut as far as the space allows,
+                // then moves right of it, and when neither clears it, it is
+                // drawn smaller above it.
                 if (!cut_.isEmpty() && rect.intersects(cut_)) {
                     const double above = cut_.top() - L::lensKeepGap * U;
                     rect.moveBottom(std::max(space.top() + rect.height(), above));
@@ -3099,8 +3127,8 @@ private:
             }
             planTour(des);
         }
-        // Where label boxes cover each other or a place. A rule's lamps and
-        // the names after them count as its labels ("conditions").
+        // Records where label boxes cover each other or a place; a rule's
+        // lamps and the names after them count as its labels ("conditions").
         overlaps_.clear();
         struct Box { QString name; int owner; QRectF box; bool label; };   // owner: the node, or -1
         std::vector<Box> boxes;
@@ -3131,10 +3159,10 @@ private:
         for (const auto& flow : flows_) for (const auto& key : flow.unnamed) overlaps_ << key + QStringLiteral(" conditions without a free place");
     }
 
-    // Packs the flows' boxes into the region: the docked flow at the top
-    // left, the rest largest first, each where it comes to lie highest. The
-    // docked flow's columns end at dockedBottom; elsewhere the region's
-    // bottom holds.
+    // Packs the flows' boxes into the region: the docked flow at the top left,
+    // and the rest largest first, each where it comes to lie highest. The
+    // docked flow's columns end at dockedBottom; elsewhere the boxes end at
+    // the region's bottom.
     static constexpr double packTolerance = .01;   // pixels within which two edges count as equal when packing
     bool pack(const std::vector<QRectF>& boxes, std::vector<QPointF>& at, const QRectF& region, double dockedBottom, double gap, std::vector<int> order) const
     {
@@ -3146,8 +3174,8 @@ private:
             for (const auto& s : skyline) if (s.x0 < x1 - packTolerance && x0 < s.x1 - packTolerance) y = std::max(y, s.y);
             return y;
         };
-        // Under the docked flow the performers stand, so a box that reaches
-        // into its span ends where the docked flow has to end.
+        // The performers are below the docked flow, so a box that reaches into
+        // the docked flow's span ends where the docked flow has to end.
         const auto bottomOver = [&](double x0, double) { return x0 < dockedRight + gap ? std::min(dockedBottom, region.bottom()) : region.bottom(); };
         const auto raise = [&](double x0, double x1, double y) {
             std::vector<Segment> next;
@@ -3263,7 +3291,8 @@ private:
             const double stepPixels = headerFont_ * Look::Header::smallShare;
             text_fit::draw(p, text_fit::fit(settings_.words.step, font(stepPixels, false), stepWordBox_, Qt::AlignRight | Qt::AlignVCenter, 1, stepPixels));
         } else {
-            // The rule base, on the top line while no rule has fired.
+            // The rule base, shown on the top line while it is not writing out
+            // a rule or a refusal.
             terms_.clear();
             const std::vector<Run> runs = equation(des);
             const text_fit::Fit line = fittedLine(runs, readingFont_, readingBox(), Look::Header::smallestText * U);
@@ -3282,20 +3311,23 @@ private:
             }
             const auto refers = termBlocks();
             for (std::size_t k = 0; k < terms_.size() && k < refers.size(); ++k) { terms_[k].block = refers[k].first; terms_[k].kind = refers[k].second; }
-            // A term the equation leaves out (no dispatched place, no fed input) has no place on the line.
+            // A term left out of the equation, because the model lacks
+            // dispatched places or fed inputs, gets a span of 0 and is removed
+            // from the line.
             terms_.erase(std::remove_if(terms_.begin(), terms_.end(), [](const Term& term) { return term.to <= 0; }), terms_.end());
             laid->draw(&p, QPointF());
             equationFits_ = line.fits && !line.shortened;
             equationUnder_ = line.bounds.bottom();
         }
     }
-    // The net: its arcs, places, rules, lamps and column headers, of every
-    // flow or of one (`only`), unlit or lit, in board pixels.
+    // Paints the net: its arcs, places, rules, lamps and column headers, of
+    // every flow or of one (`only`), unlit or lit, in board pixels.
     void paintNet(QPainter& p, const DesMirror& des, bool lit, int only) const
     {
         (void)des;
         using N = Look::Net;
-        // In the lens the unlit net is brighter: it is what the crowd is shown.
+        // In the lens the unlit net is brighter, because the lens is what the
+        // crowd watches.
         const double unlit = only >= 0 ? N::unlitInLens : N::unlit;
         const double U = area_.unit;
         const QColor quiet = only >= 0 ? Ink::quietInLens() : Ink::quiet();
@@ -3311,8 +3343,9 @@ private:
             QPen line(ink, (lit ? N::arcLitWidth : 1.0) * m.line, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
             if (arc.cross || nodes_[std::size_t(arc.rule)].outOfForce) { line.setStyle(Qt::DashLine); line.setDashPattern({N::dash, N::dashGap}); }
             p.setPen(line);
-            // An arc between flows far apart shows only where it leaves and
-            // where it arrives; a firing draws it whole.
+            // An arc between flows that are far apart, and every arc between
+            // flows in the lens, is drawn only where it leaves and where it
+            // arrives; a firing draws it whole.
             const double length = arc.reach.empty() ? 0 : arc.reach.back(), stub = N::stub * U;
             if (arc.cross && (length > N::stubsFrom * stub || only >= 0)) {
                 p.drawPolyline(partial(arc, 0, stub / length)); p.drawPolyline(partial(arc, 1 - stub / length, 1));
@@ -3401,8 +3434,8 @@ private:
             p.setPen(QPen(lit ? Ink::lampEdge() : Ink::conditionEdgeUnlit(), N::ruleLampPen * m.u)); p.setBrush(lit ? Ink::conditionOn() : Ink::paper());
             p.drawEllipse(c, r, r);
             // In an enlarged flow, a rule's lamps are followed by the names of
-            // the conditions they read, in the order of the lamps, in the box
-            // the layout left for them.
+            // the conditions read by the lamps, in the order of the lamps, in
+            // the box reserved for them by the layout.
             if (only < 0 || lamp.names.isEmpty()) continue;
             p.setPen(lit ? Ink::lampEdge() : Ink::counterUnlit());
             text_fit::draw(p, fitted(lamp.names, lampNamePixels(m), lamp.namesBox, Qt::AlignLeft | Qt::AlignTop, 1));
@@ -3415,7 +3448,7 @@ private:
         }
 
     }
-    // One flow's images for the lens, at its zoom, on a worker thread.
+    // Paints one flow's images for the lens, at its zoom, on a worker thread.
     void paintLens(const DesMirror& des, Lens& lens, int f, double ratio) const
     {
         QElapsedTimer clock; clock.start();
@@ -3441,15 +3474,16 @@ private:
         lens.built = true;
         lens.buildMs = milliseconds(clock);
     }
-    // The terms of the rule base in the order the top line writes them; the
-    // tour lights each with its block of the matrices (termBlocks).
+    // The terms of the rule base, in the order of the top line; the tour
+    // lights each term up with its block of the matrices (termBlocks).
     enum EquationTerm : int { TermFv, TermFr, TermFu, TermFd, TermSv, TermSr, TermSu, TermSy, TermCount };
     std::array<std::pair<int, Kind>, TermCount> termBlocks() const
     {
         return {{{grid_.vc, JobNode}, {grid_.rc, ResourceNode}, {grid_.u, InputNode}, {grid_.ud, RuleNode},
                  {grid_.vs, JobNode}, {grid_.rs, ResourceNode}, {grid_.us, InputNode}, {grid_.y, OutputNode}}};
     }
-    // The rule base as runs of text; each term knows its number for the tour.
+    // Returns the rule base as runs of text; each run of a term holds the
+    // term's number for the tour.
     std::vector<Run> equation(const DesMirror& des) const
     {
         const QColor ink = Ink::words(), sign = Ink::sign();
@@ -3486,8 +3520,9 @@ private:
     {
         using V = Look::Level;
         const auto age = [now](qint64 stamp) { return seconds(now - stamp); };
-        // The places the rule in focus marks light when its dots arrive
-        // there, which the lens holds back by the rule's lead (shownSince).
+        // The places marked by the rule in focus light up when its dots arrive
+        // there, and the lens delays that arrival by the rule's lead
+        // (shownSince).
         std::vector<char> held(nodes_.size(), 0);
         double lead = 0;
         if (focus_.kind == FiredFocus && focus_.rule >= 0 && std::size_t(focus_.rule) < nodeOf_[RuleNode].size()) {
@@ -3503,10 +3538,11 @@ private:
             switch (node.kind) {
             case JobNode: {
                 const auto& job = des.jobs()[std::size_t(node.index)];
-                // A job in progress glows once its dot has arrived; a finished
-                // job whose next rule has not taken it blinks. A job the rule
-                // in focus started that ended before the board shows its dot
-                // arriving glows from then on for as long as it ran.
+                // A job in progress glows once its dot has arrived, and a
+                // finished job not yet taken by its next rule blinks. When a
+                // job started by the rule in focus ended before the board
+                // shows its dot arriving, the job glows from that arrival for
+                // as long as it ran.
                 const double glow = V::jobLow + (1 - V::jobLow) * std::sin(t * Pulse::jobLit + double(i));
                 const double since = shown(i, job.lastStarted) - arrives;
                 if (!job.active.empty()) level = scene::Ease::inOut(since / lightRise) * glow;
@@ -3537,7 +3573,7 @@ private:
             }
                 levels_[i] = std::clamp(level, 0.0, 1.0) * (V::beatLow + (1 - V::beatLow) * beat);
         }
-        // Which job's part holds each resource.
+        // The job whose part holds each resource.
         holder_.assign(des.resources().size(), -1);
         badges_.clear();
         QHash<QString, int> resourceIndex;
@@ -3554,8 +3590,8 @@ private:
             }
             if (!held.empty()) badges_.push_back({nodeOf_[JobNode][j], held});
         }
-        // A rule waits when one of its events is there and something else it
-        // needs is not.
+        // A rule waits when one of its events is present and another element
+        // needed by the rule is missing.
         waits_.clear();
         for (std::size_t r = 0; r < des.rules().size(); ++r) {
             const auto& rule = des.rules()[r];
@@ -3585,7 +3621,7 @@ private:
                 if (des.inputs()[j].key == event->key) refused_.push_back({nodeOf_[InputNode][j], since});
         }
     }
-    // Seconds since the newest event the controller logged.
+    // Returns the seconds since the controller's newest logged event.
     static double quietSince(const DesMirror& des, qint64 now)
     {
         return des.events().empty() ? std::numeric_limits<double>::infinity() : seconds(now - des.events().back().at);
@@ -3606,11 +3642,11 @@ private:
         }
     }
 
-    // A rule as a sentence, in the order it was written: its row of F joined
-    // by ⊗, with the dispatcher's grant where it competes with another rule,
-    // an arrow, and its column of S: the jobs it starts, the inputs it feeds
-    // and the outputs it produces, then the resources it frees. Every name on
-    // either side of the rule is read out, whatever kind of place it is.
+    // Returns a rule as a sentence, in the order of the rule's text: its row
+    // of F joined by ⊗, with the dispatcher's grant where the rule competes
+    // with another, an arrow, and its column of S: the started jobs, the fed
+    // inputs and the produced outputs, then the freed resources. Every name on
+    // either side of the rule is written out, whatever kind of place it is.
     Reading sentenceOf(const DesMirror& des, int index) const
     {
         Reading reading;
@@ -3648,8 +3684,8 @@ private:
     // Text from the board's own images, at whole device pixels.
 
     // The reading's sentence as an image of the top line's box, fitted by the
-    // shared text rule at device pixels; split is where its arrow stands, as
-    // a fraction of the image's width.
+    // shared text rule at device pixels; split is the place of its arrow, as a
+    // fraction of the image's width.
     Patch sentence(const Reading& reading, double ratio)
     {
         const QString id = QStringLiteral("s\x1f") + reading.key + QLatin1Char('\x1f') + reading.text + QLatin1Char('\x1f') + QString::number(ratio);
@@ -3695,8 +3731,9 @@ private:
         { QPainter p(&image); p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing); p.setPen(colour); text_fit::draw(p, line); }
         return patches_.insert(id, {image, QSizeF(image.width() / ratio, image.height() / ratio), 1, (X::margin + metrics.ascent()) / ratio}).value();
     }
-    // Text readable over whatever lies behind it: drawn in a dark colour at
-    // eight offsets around its place, then in its colour on top.
+    // Returns an image of text that is legible over any background: the text
+    // is drawn in a dark colour at eight offsets around its place, then in its
+    // colour on top.
     Patch shadowed(const QString& text, double pixels, const QColor& colour, double ratio)
     {
         using X = Look::Text;
@@ -3722,13 +3759,14 @@ private:
         }
         return patches_.insert(id, {image, QSizeF(image.width() / ratio, image.height() / ratio), 1, (pad + 1 + metrics.ascent()) / ratio}).value();
     }
-    // A counter, from one image per digit: its value changes all evening.
+    // Draws a counter from one image per digit, because its value changes all
+    // evening.
     void number(QPainter& p, QPointF at, qint64 value, double pixels, double ratio, bool centred, const QColor& ink)
     {
         const QString digits = QString::number(std::max<qint64>(0, value));
         double total = 0;
-        // A digit's image has Text::margin device pixels on each side, which
-        // the digits overlap.
+        // A digit's image has Text::margin device pixels on each side, and
+        // neighbouring digits overlap by those margins.
         const double overlap = 2 * Look::Text::margin / ratio;
         for (const QChar digit : digits) total += patchOf(QString(digit), pixels, ink, ratio).size.width() - overlap;
         double x = centred ? at.x() - total / 2 : at.x();
@@ -3773,21 +3811,21 @@ private:
     double lensBuildMs_ = 0;
     int lensBuilds_ = 0, focusChanges_ = 0;
     std::shared_ptr<Work> work_ = std::make_shared<Work>();
-    int lensFlow_ = -1;                // the flow the lens shows, which may still be closing after the focus moved on
+    int lensFlow_ = -1;                // the flow shown in the lens; the lens may still be closing on it after the focus moved on
     double lensLevel_ = 0;             // how far the lens is open, 0 to 1, before easing (easeLens)
     qint64 lensOpenedAt_ = 0;          // when the lens last finished opening, on the engine's clock
     std::chrono::steady_clock::time_point lensMoved_;
     qint64 leadMs_ = -1;               // how long after its entry's start the rule in focus fires as shown, or -1
-    QRectF conditionNames_;            // where the top line names conditions that are off or changed
+    QRectF conditionNames_;            // the box on the top line for the names of conditions that are off or changed
     QHash<QString, std::pair<bool, std::chrono::steady_clock::time_point>> conditionSeen_;   // by condition: on, and since when
     QStringList conditionsNamed_;
     QString conditionsId_;             // the names and colours drawn in conditionsImage_
     Patch conditionsImage_;
     bool conditionsFit_ = true;
-    int dropped_ = 0;                  // layouts a newer change overtook
+    int dropped_ = 0;                  // layouts overtaken by a newer change
     double structureMs_ = 0;           // the longest the GUI thread spent on one structure change
     mutable double frameMax_ = 0;      // the longest frame since status was last read
-    std::vector<int> added_;           // nodes the layout on show added
+    std::vector<int> added_;           // nodes added by the layout on show
     QImage fadeFrom_;                  // the unlit image of the layout before
     QRectF fadeArea_;
     std::chrono::steady_clock::time_point adoptedAt_;
@@ -3808,19 +3846,19 @@ private:
     std::vector<std::pair<int, double>> refused_;
     QStringList overlaps_;
     QPainterPath outline_;            // the board's outline: the top line and the flows' space, less the cut
-    QRectF cut_;                       // what the outline leaves out at the lower left, in the board's own coordinates
+    QRectF cut_;                       // the cut left out of the outline at the lower left, in the board's own coordinates
     QRectF equation_;
     QPointF stepAt_;
     QRectF stepWordBox_;
     QImage dim_, lit_;
     QHash<QString, Patch> patches_;
-    QString lastReading_, lastReadingKey_;   // the sentence the top line read out last, and its rule or input; schedule() writes them
+    QString lastReading_, lastReadingKey_;   // the sentence last read out on the top line, and its rule or input; schedule() writes them
     std::vector<Recent> recent_;
     quint64 structure_ = 0;
-    Wanted laidOut_;                   // what the layout on show is for
-    quint64 attrsRevision_ = 0;        // the mirror's attributes revision the layout on show has
+    Wanted laidOut_;                   // the inputs of the layout on show
+    quint64 attrsRevision_ = 0;        // the revision of the mirror's attributes in the layout on show
     int repositions_ = 0;              // attribute changes taken without a layout
-    quint64 mirrorStructure_ = ~quint64(0), mirrorAttrs_ = ~quint64(0);   // the revisions mirrorDrawn_ was read at
+    quint64 mirrorStructure_ = ~quint64(0), mirrorAttrs_ = ~quint64(0);   // the mirror's structure and attribute revisions when mirrorDrawn_ was read
     QString mirrorDrawn_;              // drawnAttrs() of the mirror
     // Until the first layout, the top line's measures at a board unit of 1.
     double unit_ = 1, scale_ = 1, headerHeight_ = Layout::headerHeight, readingFont_ = Layout::readingFont, headerFont_ = Layout::headerFont,
