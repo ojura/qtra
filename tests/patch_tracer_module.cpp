@@ -40,7 +40,7 @@
 //     two fields set RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD and
 //     RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS (include/agent/agent_abi.h)
 //   {"action": "slot", "slot", "caller": the end of a loaded object's path,
-//    "symbol": a symbol that the object calls through its global offset table}
+//    "symbol": a symbol called by the object through its global offset table}
 //     the calls made by that object through that slot of its table, through
 //     patch_bind_slot; a binding at the slot of a test module's own call
 //     reaches only that module's calls
@@ -52,7 +52,7 @@
 //     that the function's original bytes are back after a gateway is removed
 // The module declares the gui executor because the host accepts a bind only
 // on the agent's thread, and its release function takes out every binding
-// that the module holds.
+// held by the module.
 //
 // The module resolves a name itself with resolveFunction
 // (src/agent/elf_object.cpp, compiled in), by the same rule as the host's
@@ -84,9 +84,9 @@
 #include <cstdio>
 #include <string>
 
-// The counting slots. They have C linkage, so the thunks below refer to them by
-// their unmangled names, and hidden visibility, so the thunks reach them by a
-// PC-relative address.
+// The counting slots. Their C linkage lets the thunks below refer to them by
+// their unmangled names, and their hidden visibility lets the thunks reach them
+// by a PC-relative address.
 extern "C" {
 __attribute__((visibility("hidden"))) std::uint64_t tracer_slot_calls[2];
 __attribute__((visibility("hidden"))) RuntimeAgentPatchBinding tracer_slot_binding[2];

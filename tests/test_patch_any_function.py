@@ -77,8 +77,8 @@ class Host:
         environment["GLIBC_TUNABLES"] = "glibc.malloc.tcache_count=0:glibc.malloc.perturb=165"
         self._log = open(self.log, "w")
         # The host runs from a copy of the binary taken once per test process,
-        # so every host started by this process runs the same copy, even when
-        # the build relinks the file during the run.
+        # so every host of that binary started by this process runs the same
+        # copy, even when the build relinks the file during the run.
         self.process = subprocess.Popen([str(host_for_tests(binary)), "--agent-socket", str(self.socket)],
                                         env=environment, stdout=self._log, stderr=self._log)
         deadline = time.monotonic() + 20
@@ -587,8 +587,8 @@ class TrapAndSlotBindings(unittest.TestCase):
         self.assertEqual(len(listed), 1, listed)
         self.assertNotEqual(listed[0]["selected"], listed[0]["original"], listed[0])
         self.assertEqual(listed[0]["selectedBinding"], bound["slots"][0]["bindingId"], listed[0])
-        # The binding returns the function as original and the displaced
-        # destination as previous. While this is the only binding on the slot,
+        # The binding's original is the function, and its previous is the
+        # displaced destination. While this is the only binding on the slot,
         # previous is the function too.
         self.assertEqual(bound["slots"][0]["original"], listed[0]["original"], bound)
         self.assertEqual(bound["slots"][0]["previous"], listed[0]["original"], bound)

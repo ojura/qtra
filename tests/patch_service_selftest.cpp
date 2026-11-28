@@ -343,7 +343,8 @@ struct Worker {
     std::atomic<long> original{0};
     std::atomic<long> replaced{0};
     std::atomic<long> wrong{0};
-    // The thread's id, and whether it blocks every signal, SIGTRAP among them.
+    // The thread's id, and whether the thread blocks every signal, SIGTRAP
+    // among them.
     std::atomic<long> tid{0};
     bool blocksSignals = false;
 };
