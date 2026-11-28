@@ -13,40 +13,49 @@
 
 extern "C" {
 
-// One, and it stays one.
+// The interface between the host and a module is a small C ABI. A snippet may
+// include all of the application's C++ headers, but its entry point and the
+// host's callbacks are plain C structs and functions, and each struct begins
+// with abi_version and struct_size, so each side can check the version and
+// the size of the other side's struct before it reads any further field.
+
+// RUNTIME_AGENT_ABI is 1 (0x0001'0000), and it stays at 1.
 //
-// A version number earns its keep by refusing a module built against a header
-// the host no longer has. Nothing here is in that position: every module in this
-// tree, the snippets, the patch modules and the test fixtures, is compiled by
-// the same cmake run that compiles the host, from this file. There are no
-// releases, nothing is distributed, and nobody holds a module built last week.
-// Bumping it refuses nothing that would otherwise load and costs a full rebuild
-// to get back to where it was.
+// A version number is useful when the host may be given a module compiled
+// against an older copy of this header, because the host can then refuse that
+// module. Every module in this tree (the snippets, the patch modules and the
+// test fixtures) is compiled from this file by the cmake build that compiles
+// the host, and modules are not released or distributed, so the host is not
+// given such a module. Raising the number would only refuse modules that would
+// otherwise load, until a full rebuild.
 //
-// What does catch a stale module is the build id below, which the linker
-// changes on every link without anyone deciding to. That is the check with a
-// population to protect: a module compiled against one build of the application
-// reads its types at offsets the next build may have moved.
+// A stale module is caught by the comparison of interface records described
+// below: a module compiled against one build of the application reads the
+// application's types at the offsets of that build, and the next build may
+// have moved them.
 //
-// So this field exists because the descriptor has it and a loader should read
-// something, not because it is maintained. If the structs below ever change
-// shape, rebuilding is what fixes it, the same as any other header in the tree.
+// The field remains because the descriptor and RuntimeAgentHost have it, and
+// the loader refuses a descriptor whose abi_version differs from this value.
+// When a struct below changes in any way other than an appended field, rebuild
+// the host and every module, as for a change to any other header in the tree.
+// The comparison of interface records leaves this header out, so a host built
+// before the change does not refuse a module compiled after it.
 inline constexpr std::uint32_t RUNTIME_AGENT_ABI = 0x0001'0000u;
 
-// RUNTIME_AGENT_ABI covers this interface. It says nothing about the
-// application's own types, which a module compiled with -fno-access-control
-// reads directly: widget->m_angleDegrees and its neighbours resolve to byte
-// offsets when the module is compiled, and no constant here describes the class
-// they address. A module built from source that moved those members loads into
-// a process built before the move, passes every check above, and writes to
-// whatever now lives at the offsets it remembers.
+// RUNTIME_AGENT_ABI covers only this interface. A module compiled with
+// -fno-access-control reads the members of the application's own classes
+// directly: each member access resolves to a byte offset when the module is
+// compiled, and no constant in this header describes those classes. A module
+// built after a change that moved those members would load into a process
+// built before the change, pass the abi_version check, and write to whatever
+// data is now at the offsets it was compiled with.
 //
 // So every module records the host interface it was compiled against, and the
-// host compares that with its own record before loading it
+// host compares that record with its own before it loads the module
 // (tools/module_interface.py, src/agent/module_interface.h). This header is
-// left out of that comparison: its structures are versioned by struct_size, so
-// a module using a field appended after the oldest host it targets checks
-// struct_size first.
+// left out of that comparison, because its structs are versioned by their
+// struct_size fields: a module that uses a field appended after the oldest
+// host it targets checks struct_size first.
 
 enum RuntimeAgentLogLevel : std::int32_t {
     RUNTIME_AGENT_LOG_DEBUG = 0,
@@ -55,41 +64,44 @@ enum RuntimeAgentLogLevel : std::int32_t {
     RUNTIME_AGENT_LOG_ERROR = 3,
 };
 
-// This is intentionally a small, stable C ABI. A snippet may include all of the
-// application's C++ headers, but its entry point and host callbacks remain easy
-// to validate and version.
-// Proceed even when the build did not establish that replacing the target
-// reaches every call. A module asking for this accepts that some callers may
-// keep running the original, which is a wrong effect it has decided it can
-// live with.
+// A flag for the bind calls: bind the replacement even when the build did not
+// establish that replacing the target reaches every call. A module that passes
+// it accepts a wrong effect: some callers may keep running the original.
+// Coverage is also unknown when the build's coverage manifest is missing,
+// describes another build or does not mention the target, and the flag
+// accepts that case as well (admitsReplacementEffect,
+// src/agent/coverage_manifest.h).
 //
-// It reaches that question and no other. Whether the entry's bytes may be
-// written while the process runs is decided by what the build recorded about
-// which threads reach the target, and nothing here overrides it: consenting to
-// a wrong effect is not the same as consenting to a write nobody established
-// was safe.
+// The flag affects only the coverage check. Whether the entry's bytes may be
+// written while the process runs is decided separately
+// (src/agent/write_admission.h), and the flag does not change that decision:
+// accepting that some callers run the original does not make an unverified
+// write safe.
 inline constexpr std::uint32_t RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE = 1u << 0;
 
 // For patch_bind_trap: the caller states that the function is entered only on
-// the thread the bind is made on, the agent's thread. A trap gateway's INT3
+// the thread that makes the bind, the agent's thread. A trap gateway's INT3
 // ends the process when a thread that blocks SIGTRAP enters the function, so
-// while any thread of the process blocks SIGTRAP the trap bind needs this
-// statement, or a coverage manifest showing every caller runs on that thread.
-// It is the caller's decision, as accepting incomplete coverage is: it also
-// covers threads started after the bind, which the host cannot see then, and
-// when it is wrong the process ends. Ignored by the other bind calls.
+// while any thread of the process blocks SIGTRAP, the trap bind requires this
+// statement or a coverage manifest showing that every caller runs on that
+// thread. The statement is the caller's decision, as accepting incomplete
+// coverage is. It also covers threads started after the bind, and the host
+// does not see those threads when it checks the bind; when the statement is
+// wrong, the process ends. The other bind calls ignore this flag.
 inline constexpr std::uint32_t RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD = 1u << 1;
 
 // For patch_bind_trap: the caller accepts an indirect jump in the function's
-// body. Where it goes is decided when it runs, so a jump through a table could
-// arrive at the first instruction, and each such arrival would trap and enter
-// the replacement as a new call. Without this a body with one is refused.
-// Ignored by the other bind calls.
+// body. The destination of an indirect jump is computed when the jump runs, so
+// a jump through a table could arrive at the first instruction, and each such
+// arrival would trap and enter the replacement as a new call. Without this
+// flag, a body with an indirect jump is refused. The other bind calls ignore
+// this flag.
 inline constexpr std::uint32_t RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS = 1u << 2;
 
-// Named results keep providers and modules from assigning meaning by matching an
-// error message. Bind and unbind use separate names because -1 and -2 describe
-// different facts for the two operations.
+// Providers and modules compare a result with these constants, so they do not
+// have to match the text of an error message to learn what happened. Bind and
+// unbind have separate constants because -1 and -2 mean different things for
+// the two operations.
 inline constexpr std::int32_t RUNTIME_AGENT_PATCH_OK = 0;
 inline constexpr std::int32_t RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE = -1;
 inline constexpr std::int32_t RUNTIME_AGENT_PATCH_BIND_REPLACEMENT_UNREACHABLE = -2;
@@ -98,20 +110,22 @@ inline constexpr std::int32_t RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE = -1;
 inline constexpr std::int32_t RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER = -2;
 inline constexpr std::int32_t RUNTIME_AGENT_PATCH_UNBIND_REFUSED = -3;
 
-// What a module gets back when it binds a replacement.
+// The result of binding a replacement, filled in by the bind calls.
 struct RuntimeAgentPatchBinding {
     std::uint64_t id;
 
-    // The original function, reached without reentering the redirection, so a
-    // replacement may call it. Valid as an indirect branch target under CET.
+    // The original function. A call through this pointer does not enter the
+    // redirection again, so a replacement may call it. Valid as an indirect
+    // branch target under CET.
     void* original;
 
-    // What this binding displaced, which is the original when nothing else was
-    // bound. A replacement that wants to chain calls this.
+    // The destination replaced by this binding: the original when no other
+    // replacement was bound. A replacement that chains to the earlier
+    // replacement calls this.
     void* previous;
 };
 
-// One target of a set, for patch_bind_set.
+// One target and its replacement in the array passed to patch_bind_set.
 struct RuntimeAgentPatchRequest {
     void* target;
     void* replacement;
@@ -127,30 +141,29 @@ struct RuntimeAgentHost {
     std::uint32_t abi_version;
     std::uint32_t struct_size;
 
-    // The fields of this struct fall into two lifetimes, and the split is the
-    // rule to apply to any field added later, not a fact about these two in
-    // particular.
+    // Each field of this struct has one of the two lifetimes below, and a
+    // field added later must be assigned one of them.
     //
     // Process lifetime: agent_context and every function pointer below. The
-    // callbacks are the host's own functions, and agent_context identifies the
-    // calling module for as long as it is loaded, which is forever, since
-    // modules are deliberately never unloaded.
+    // callbacks are the host's own functions. agent_context identifies the
+    // calling module while the module is loaded, and the host does not unload
+    // modules, so agent_context stays valid until the process ends.
     //
-    // Invocation lifetime: invocation_context, and only that. It belongs to the
-    // call in progress and is meaningless once run() or release() returns.
+    // Invocation lifetime: invocation_context only. It belongs to the call in
+    // progress and is invalid once run() or release() returns.
     //
-    // A snippet that installs a callback outliving the invocation, such as a
-    // draw hook or a menu handler, should keep a by-value copy of this struct
-    // with invocation_context set to nullptr, and use that afterwards. Copying
-    // the struct is sanctioned precisely because everything except that one
-    // field is process-lifetime. Rebuilding a partial struct by hand instead is
-    // a mistake worth naming: it leaves callbacks null while struct_size claims
-    // they are present, which turns a missing field into a crash inside the
-    // host instead of a refused load.
+    // A snippet that installs a callback to run after the invocation returns,
+    // such as a draw hook or a menu handler, should keep a copy of this struct
+    // by value with invocation_context set to nullptr, and use the copy
+    // afterwards. The copy is valid because every other field has process
+    // lifetime. Do not fill in a partial struct by hand instead. A partial
+    // struct leaves callbacks null while its struct_size says that they are
+    // present, so code that checks struct_size before a call calls a null
+    // pointer and crashes the host; with a struct_size that left those
+    // callbacks out, the same code would have refused.
     //
-    // Anything invocation-scoped added here in future must be cleared by that
-    // same copy step, and the classification above is the rule for deciding
-    // which of the two a new field is.
+    // A field with invocation lifetime that is added later must be cleared in
+    // that copy as well.
     void* agent_context;
     void* invocation_context;
 
@@ -159,19 +172,22 @@ struct RuntimeAgentHost {
                             const char* event_name_utf8,
                             const char* object_json_utf8);
 
-    // Returns the actual QObject pointer as void*. The caller is responsible for
-    // casting it to the right type and obeying (or deliberately violating) Qt's
-    // thread-affinity and lifetime rules.
+    // Returns, as void*, the registered QObject with this objectName, or the
+    // application object when its objectName matches, and null when the name
+    // matches neither. The caller casts it to the right type, and is
+    // responsible for following (or deliberately breaking) Qt's rules on
+    // thread affinity and object lifetime.
     void* (*find_qobject)(void* agent_context, const char* object_name_utf8);
 
-    // A dynamic symbol of this name (dlsym(RTLD_DEFAULT, ...)), and otherwise
-    // the main program's function of this name in its .symtab when there is
-    // exactly one. A module that names a local function of another object, or
-    // one of several of the same name, resolves it with resolveFunction
-    // (src/agent/elf_object.h), which it can compile in.
+    // Returns the dynamic symbol of this name (dlsym(RTLD_DEFAULT, ...)), and
+    // otherwise the main program's function of this name in its .symtab when
+    // exactly one function there has the name. A module that refers to a
+    // local function of another object, or to one of several functions with
+    // the same name, resolves it with resolveFunction (src/agent/elf_object.h),
+    // and a module can compile resolveFunction into itself.
     void* (*find_symbol)(void* agent_context, const char* symbol_name_utf8);
 
-    // Valid until the invocation returns.
+    // Returns the request's JSON text, valid until the invocation returns.
     const char* (*request_json)(void* invocation_context);
 
     // Both callbacks copy their strings synchronously.
@@ -182,102 +198,119 @@ struct RuntimeAgentHost {
 
     // Byte stash.
     //
-    // The host keeps opaque byte strings under caller-chosen keys and never
-    // interprets them. Its purpose is that a module which overwrites host state
-    // can put the original somewhere outside its own memory, so that code
-    // written later, including a module written after this one misbehaved, can
-    // restore it. A module's own private copy is unreachable to everything
-    // else, which is what makes an undo written after the fact impossible.
+    // The host keeps byte strings under keys chosen by the callers and does
+    // not interpret them. A module that overwrites host state puts the
+    // original here, outside its own memory, so that code written later can
+    // restore it, including a module written after this one misbehaved. A
+    // copy kept in the module's own memory is hard for such code to find:
+    // every symbol of a module except its entry point is local
+    // (include/agent/agent_module.map), so the later code would have to find
+    // the copy by its address.
     //
-    // The namespace is flat and deliberately so: scoping keys to a module would
-    // shut out exactly the later repair module the stash exists to serve. The
-    // convention is "<module-name>/<what>". Entries outlive the module that
-    // wrote them and are only removed by an explicit drop, because deciding
-    // that a restore actually worked needs an observation the module cannot
-    // make. All three copy synchronously and may be called from any thread,
-    // including from outside an invocation.
+    // Keys are not scoped to the module that wrote them, because the stash
+    // exists for a later repair module, and that module has to read this
+    // module's entries.
+    // By convention a key is "<module-name>/<what>". An entry stays after the
+    // module that wrote it is released, until it is dropped explicitly,
+    // because whether a restore worked is judged by observing the application,
+    // outside the module. Every stash callback copies its data synchronously
+    // and may be called from any thread, also outside an invocation.
 
     // Returns 1 if the key was already present, 0 if it was new, and a negative
-    // value on failure: -1 means the key exists and overwrite was 0, and -2
-    // means it exists and belongs to a different snippet.
+    // value on failure: -1 when the key exists and overwrite is 0, and -2 when
+    // the entry belongs to a module with a different descriptor name, for an
+    // invalid argument (an empty key, a negative size, or null bytes with a
+    // positive size), or when agent_context does not identify a loaded module.
     //
-    // Overwriting is opt-in because the dangerous collision is a later
-    // generation saving corrupt data over its predecessor's good copy. Whose
-    // entry it is gets decided by the host, which stamps the depositing
-    // module's descriptor name and compares against it; the name and not the
-    // module id, because a reload gives the same source a new id and a
-    // rule keyed on the id would refuse a generation its own predecessor's
-    // record. Reads are not restricted, so a module written later to repair
-    // this one can still fetch what it saved.
+    // Overwriting has to be requested, because the harmful collision is a
+    // later generation saving corrupt data over its predecessor's good copy.
+    // The host decides who owns an entry: it records the descriptor name of
+    // the module that put the entry there and compares a later writer's name
+    // with it. The host uses the name and not the module id, because a reload
+    // gives the same source a new id, and a rule based on the id would refuse
+    // a generation access to its own predecessor's entry. Reads are not
+    // restricted, so a module written later to repair this one can still read
+    // the entries that this one saved.
     std::int32_t (*stash_put)(void* agent_context,
                               const char* key_utf8,
                               const void* bytes,
                               std::int64_t size,
                               std::int32_t overwrite);
 
-    // Returns the total size of the entry, copying min(size, capacity) bytes.
-    // A capacity of 0 queries the size without copying. Returns -1 when the key
-    // is absent, which an empty entry (0) is distinct from.
+    // Returns the total size of the entry and copies min(size, capacity) bytes.
+    // A capacity of 0 queries the size without copying. Returns -1 when the
+    // key is absent or an argument is invalid, and 0 for an empty entry.
     std::int64_t (*stash_get)(void* agent_context,
                               const char* key_utf8,
                               void* buffer,
                               std::int64_t capacity);
 
-    // Returns 1 if an entry was removed, 0 if the key was absent, and -2 if it
-    // belongs to a different snippet. The same rule as stash_put, because
-    // without it the rule is avoidable by dropping an entry and putting it
-    // back as a new one. The protocol-level stash.drop is not restricted this
-    // way: deciding a restore worked is the driver's judgement, not a
-    // module's.
+    // Returns 1 if an entry was removed, 0 if the key was absent or null, and
+    // -2 if the entry belongs to a module with a different descriptor name or
+    // agent_context does not identify a loaded module. Dropping follows the
+    // ownership rule of stash_put, because otherwise a module could get around
+    // that rule by dropping an entry and putting it back as a new one. The
+    // protocol's stash.drop command is not restricted this way, because the
+    // driver, and not a module, judges whether a restore worked.
     std::int32_t (*stash_drop)(void* agent_context, const char* key_utf8);
 
-    // Writes a JSON array of {key, size, monotonicNs, moduleId, moduleName} as
-    // UTF-8 and returns its total length, following the same convention as
-    // stash_get: a capacity of 0 queries the length. The host stamps each
-    // entry, so provenance does not depend on the depositor reporting it
-    // honestly; moduleName is the writer's descriptor name, which decides who
-    // may overwrite or drop the entry.
+    // Writes a JSON array of {key, size, monotonicNs, moduleId, moduleName,
+    // persisted, restored} as UTF-8 and returns its total length, with the
+    // same convention as stash_get: a capacity of 0 queries the length. The
+    // host records the time and the writing module in each entry itself, so
+    // the record does not depend on the writing module's own account.
+    // moduleName is the writer's descriptor name, and the host compares it
+    // with a later writer's name to decide whether that writer may overwrite
+    // or drop the entry.
     std::int64_t (*stash_list)(void* agent_context, char* buffer, std::int64_t capacity);
 
     // Replacing a function in the host.
     //
-    // A module compiled against the host's headers can produce a function with
-    // the right signature, and this is how it asks for that function to be what
-    // the host reaches. The host installs whatever redirection the target needs
-    // the first time one is bound, so a caller does not have to know how the
-    // entry is arranged or whether anything is there already.
+    // A module compiled against the host's headers can define a function with
+    // the target's signature, and with the calls below it asks the host to
+    // redirect calls of the target to that function. The host installs the
+    // redirection that the target needs when the first replacement is bound,
+    // so a caller does not need to know how the entry is laid out or whether
+    // a redirection is already installed.
     //
-    // Bindings are held as generations. Releasing one out of order is safe: a
-    // binding that is not the selected one leaves the selection alone, and the
-    // selected one falls back to the newest still live. Ownership comes from
-    // agent_context, so a module can only release its own.
+    // The bindings of a target are kept as generations. Releasing them out of
+    // order is safe: releasing a binding that is not selected leaves the
+    // selection as it is, and releasing the selected one selects the newest
+    // binding that is still live. The owner of a binding is the module
+    // identified by agent_context, and a module can release only its own
+    // bindings.
     //
-    // Nothing is ever unloaded, so a bound replacement stays reachable for the
-    // life of the process even after its binding is released.
+    // The host does not unload modules, so the code of a bound replacement
+    // stays mapped until the process ends, also after its binding is released.
 
-    // target is any function of the host. The host redirects its entry through
-    // a prepared area where the build reserved one, and otherwise by moving its
-    // opening instructions; a replacement calls out->original to run the
-    // function as it was, so a printf, a counter or a timer is a replacement
-    // that does its work and calls the original.
+    // target may be any function of the host. The host redirects its entry
+    // through a prepared area where the build reserved one, and otherwise by
+    // moving its opening instructions. A replacement calls out->original to
+    // run the function as it was, so a replacement that adds a printf, a
+    // counter or a timer does its work and then calls the original.
     //
-    // Call from the gui executor: patching runs on the thread the agent answers
-    // requests on, whatever thread the target itself runs on. The host makes
-    // the one write at the entry safe for threads that may be running it.
+    // Call it from the gui executor: patching runs on the agent's thread, the
+    // thread that answers requests, whichever thread runs the target. The host
+    // makes its write at the entry safe for threads that may be executing the
+    // entry at that moment.
     //
     // *out is filled before the replacement is selected, so a replacement may
-    // read its original from it from its first call.
+    // read its original from *out from its first call.
     //
-    // Returns RUNTIME_AGENT_PATCH_OK on success, filling *out.
-    // RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE means the target cannot be
-    // patched, RUNTIME_AGENT_PATCH_BIND_REPLACEMENT_UNREACHABLE means its gateway
-    // cannot reach the replacement, and RUNTIME_AGENT_PATCH_BIND_REFUSED means
-    // the host refused for another reason, including the calling thread. The
-    // reason is published as a patch.bindRefused event.
-    // flags is zero or RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE. Zero means the
-    // host answers to whatever its build recorded about this target, the same
-    // way a request over the socket does, so a module cannot reach a write the
-    // protocol would have refused.
+    // Returns RUNTIME_AGENT_PATCH_OK on success and fills *out.
+    // RUNTIME_AGENT_PATCH_BIND_TARGET_UNPATCHABLE means that the host found no
+    // way to redirect the target: it has no prepared area, and its opening
+    // instructions could not be moved.
+    // RUNTIME_AGENT_PATCH_BIND_REPLACEMENT_UNREACHABLE means that the jump from
+    // the prepared area does not reach the replacement, and
+    // RUNTIME_AGENT_PATCH_BIND_REFUSED means that the host refused for another
+    // reason, such as a call from the wrong thread. The reason is published as
+    // a patch.bindRefused event.
+    //
+    // flags is zero or RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE. With zero, the
+    // host decides by its build's record about this target, as it does for a
+    // request over the socket, so a module is refused every write that the
+    // protocol would refuse.
     std::int32_t (*patch_bind)(void* agent_context,
                                void* target,
                                void* replacement,
@@ -285,31 +318,36 @@ struct RuntimeAgentHost {
                                RuntimeAgentPatchBinding* out);
 
     // Returns RUNTIME_AGENT_PATCH_OK on success.
-    // RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE means the id is unknown or was already
-    // released, RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER means another module owns
-    // it, and RUNTIME_AGENT_PATCH_UNBIND_REFUSED means the host could not finish
-    // the release, including a wrong-thread call or a failed publication.
+    // RUNTIME_AGENT_PATCH_UNBIND_NOT_LIVE means that the id is unknown or was
+    // already released, RUNTIME_AGENT_PATCH_UNBIND_WRONG_OWNER means that
+    // another module owns the binding, and RUNTIME_AGENT_PATCH_UNBIND_REFUSED
+    // means that the host did not finish the release, for example because the
+    // call came from the wrong thread or the publication failed.
     std::int32_t (*patch_unbind)(void* agent_context, std::uint64_t binding_id);
 
     // Keeps a stash entry in the application's stash file as well as in
-    // memory (persist nonzero), or in memory only (zero, which is how every
-    // entry starts). The application names the file (stash.persist); a host
-    // started after a crash with the same file takes the persisted entries back,
-    // so a handover survives the crash. The host writes the file at most every
+    // memory (persist nonzero), or in memory only (zero, the state of every new
+    // entry). The application chooses the file with the stash.persist command.
+    // A host started after a crash and given the same file with restore set
+    // takes the persisted entries back, so a handover survives the crash. The
+    // host writes the file at most once every
     // RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS while persisted entries change, and
-    // when a release completes and when it exits cleanly, so a crash loses at
-    // most the changes of that interval. Returns 0, -1 when the key is not in
-    // the stash, and -2 when the entry belongs to a different snippet.
+    // also when a release completes and when the host exits cleanly, so a
+    // crash loses at most the changes of one interval. Returns 0, -1 when the
+    // key is not in the stash, and -2 when the entry belongs to a module with a
+    // different descriptor name, the key is null, or agent_context does not
+    // identify a loaded module.
     std::int32_t (*stash_persist)(void* agent_context, const char* key_utf8, std::int32_t persist);
 
-    // Several targets bound as one set: every redirect is selected, or none
-    // is. Calls that select their destination before publication see the
-    // previous selection; calls that select it afterwards see the new one.
-    // Two separate calls can be on opposite sides of that point. Used when a
-    // change has to reach a function and the callers that inlined it together.
-    // out has count elements and is filled before any
-    // replacement is selected; on a refusal *failed_index names the request
-    // that was refused. Returns the codes patch_bind does.
+    // Binds several targets as one set: the host selects all of the set's
+    // redirections together, or leaves every selection as it was. A call that
+    // reads its destination before the publication goes to the previous
+    // selection, and a call that reads it afterwards goes to the new one, so
+    // two separate calls can fall on opposite sides of that point. A set is
+    // for a change that has to reach a function and the callers that inlined
+    // it at the same time. out has count elements and is filled before any
+    // replacement is selected. On a refusal, *failed_index is the index of the
+    // refused request. Returns the same codes as patch_bind.
     std::int32_t (*patch_bind_set)(void* agent_context,
                                    const RuntimeAgentPatchRequest* requests,
                                    std::uint32_t count,
@@ -317,39 +355,47 @@ struct RuntimeAgentHost {
                                    RuntimeAgentPatchBinding* out,
                                    std::uint32_t* failed_index);
 
-    // Checks every binding before changing any selection. Hosts with
-    // patch_unbind_set_report also restore selections and permissions on an
-    // ordinary slot write failure. A release including raw GOT-slot writes
-    // does not promise one publication point across those writes and gateways.
-    // Refusals are published as patch.unbindRefused.
-    // Returns the codes patch_unbind does.
+    // Releases a set of bindings. The host checks every binding before it
+    // changes any selection. A host that has patch_unbind_set_report also
+    // restores the selections and the page permissions when an ordinary write
+    // to a GOT slot fails. When the set includes slot bindings, the writes to
+    // their slots and the changes to the gateways' selections do not take
+    // effect at one common point. Refusals are published as
+    // patch.unbindRefused events. Returns the same codes as patch_unbind.
     std::int32_t (*patch_unbind_set)(void* agent_context,
                                      const std::uint64_t* binding_ids,
                                      std::uint32_t count);
 
-    // The executor this invocation runs under ("gui", "render", or any name an
-    // application registered), as UTF-8, valid for the invocation. The host
-    // decides it, and a module that must refuse one executor (a module that
-    // builds widgets refuses "render") reads it here instead of inferring it
-    // from what is drawing. Null outside an invocation.
+    // Returns the name of this invocation's executor ("gui", "render", or a
+    // name registered by an application) as UTF-8, valid during the
+    // invocation, and null outside an invocation. The host chooses
+    // the executor. A module that must refuse an executor (a module that
+    // builds widgets refuses "render") reads the name here and does not have
+    // to guess the executor from what is being drawn.
     const char* (*invocation_executor)(void* invocation_context);
 
-    // Protocol commands a module adds or wraps. command_install puts a
-    // handler on top of the command `name`: on a command the host or another
-    // module already has, it is asked first and may hand the request on to
-    // the handler below it (command_continue); on a name nothing has, it adds
-    // the command, reading the parameters parameters_json lists (a JSON array
-    // of names; null for none). The handler is called on the agent's thread
-    // with the request's parameters as JSON, and answers before it returns,
-    // through command_answer or command_continue; a handler that returns
-    // without either is answered for with command_unanswered. help with
-    // {"detail": true} lists every command with its layers and their owners.
-    // Returns 0 and the layer's id, -1 for a missing argument, -2 when called
-    // off the agent's thread or outside a module, -3 when parameters_json is
-    // not an array of names, -4 when a name nothing has is given no
-    // parameters_json and so cannot be a new command (pass "[]" for one that
-    // reads nothing). command_remove takes a layer away (0, or -1 for an id
-    // that is not this module's); a module removes its layers in its release.
+    // A module can add protocol commands or wrap existing ones.
+    // command_install puts a handler on top of the command `name`. When the
+    // host or another module already provides that command, the new handler
+    // is asked first and may pass the request on to the handler below it
+    // (command_continue), and parameters_json is ignored. Otherwise
+    // command_install adds a new command, and parameters_json must be a JSON
+    // array with the names of the command's parameters ("[]" for a command
+    // without parameters). The handler is called on the agent's thread with
+    // the request's parameters as JSON, and answers before it returns, through
+    // command_answer or command_continue; when a handler returns without
+    // doing either, the host answers the request with the error
+    // command_unanswered. help with {"detail": true} lists every command with
+    // its layers and their owners.
+    //
+    // command_install returns 0 and stores the layer's id in *layer_id. It
+    // returns -1 for a missing argument, -2 when it is called off the agent's
+    // thread or outside a module, -3 when parameters_json is not an array of
+    // parameter names, and -4 when the command is new and parameters_json is
+    // null. command_remove removes a layer and returns 0, or -1 for an id that
+    // does not belong to one of this module's layers and for a call off the
+    // agent's thread or outside a module. A module removes its layers in its
+    // release.
     std::int32_t (*command_install)(void* agent_context,
                                     const char* name_utf8,
                                     const char* parameters_json_utf8,
@@ -359,61 +405,66 @@ struct RuntimeAgentHost {
                                     void* user,
                                     std::uint64_t* layer_id);
     std::int32_t (*command_remove)(void* agent_context, std::uint64_t layer_id);
-    // Answers the request a handler was given: with result_json (an object,
-    // or null for none) when error_code is null, or as a failure with
-    // error_code and error_message.
+    // Answers the request passed to a handler: with result_json (an object,
+    // or null for an answer without a result) when error_code is null, and
+    // otherwise as a failure with error_code and error_message.
     void (*command_answer)(void* request_context,
                            const char* result_json_utf8,
                            const char* error_code_utf8,
                            const char* error_message_utf8);
-    // Hands the request to the handler below this layer, with the parameters
-    // given (null keeps the request's own).
+    // Passes the request to the handler below this layer, with the given
+    // parameters (null keeps the request's own parameters).
     void (*command_continue)(void* request_context, const char* parameters_json_utf8);
 
-    // Redirects one slot of the global offset table: every call the loaded
-    // object whose path ends in caller_utf8 makes to symbol_utf8 through that
-    // slot goes to replacement. One aligned store and no code written, so the
-    // rules about a function's first instructions do not apply; it reaches the
-    // calls of that one object, not every caller of the function. out is filled
-    // before the slot names the replacement: out->original is what the loader
-    // put in the slot, the function itself, and out->previous what this
-    // binding displaced, as for patch_bind. Released with patch_unbind, in any
-    // order; listed in patch.entries with kind
-    // "slot". symbol_utf8 spelled "&name" (or "&0x<address>") asks instead for
-    // the data word of that object holding the function's address, which code
-    // reads and calls through ("&name@0x<offset>" names one of several;
-    // src/agent/got_site.h). Returns the codes patch_bind does.
+    // Redirects one slot of the global offset table. The loaded object whose
+    // path ends in caller_utf8 calls symbol_utf8 through that slot, and after
+    // the bind those calls go to replacement. The redirection is one aligned
+    // store and writes no code, so the rules about a function's first
+    // instructions do not apply; it reaches the calls of that one object, not
+    // every caller of the function. out is filled before the slot holds the
+    // replacement's address: out->original is the slot's value as the loader
+    // wrote it, the function itself, and out->previous is the destination
+    // replaced by this binding, as for patch_bind. A slot binding is released
+    // with patch_unbind, in any order, and listed in patch.entries with kind
+    // "slot". When symbol_utf8 has the form "&name" (or "&0x<address>"), the
+    // call redirects a data word of that object instead: a word that holds the
+    // function's address, and code loads the address from that word to make
+    // the call ("&name@0x<offset>" selects one of several such words;
+    // src/agent/got_site.h). Returns the same codes as patch_bind.
     std::int32_t (*patch_bind_slot)(void* agent_context,
                                     const char* caller_utf8,
                                     const char* symbol_utf8,
                                     void* replacement,
                                     RuntimeAgentPatchBinding* out);
 
-    // Redirects a function by one INT3 over its first instruction, where the
-    // jump redirect refuses it: a one-byte first instruction, an indirect jump
-    // in its body (with RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS), a branch
-    // into the bytes a jump would take, except a jump to the first instruction
-    // itself, which is refused. Every call then
-    // goes through the kernel (a SIGTRAP the host handles), a few
-    // microseconds, so it suits a counter or a printf and not a function on
+    // Redirects a function by writing one INT3 over its first instruction. It
+    // is for functions whose entry is refused by the jump redirection: a
+    // function with a one-byte first instruction, with an indirect jump in its
+    // body (with RUNTIME_AGENT_PATCH_ACCEPT_INDIRECT_JUMPS), or with a branch
+    // into the bytes that a jump would overwrite. A jump back to the first
+    // instruction itself is refused here as well. Every call then goes through
+    // the kernel (the host handles the SIGTRAP) and costs a few microseconds,
+    // so a trap suits a counter or a printf but not a function that runs on
     // every frame. A thread that blocks SIGTRAP and enters the function ends
-    // the process, so while any thread blocks it the bind is refused, listing
-    // those threads, unless flags has
+    // the process, so while any thread blocks SIGTRAP the bind is refused,
+    // with a list of those threads, unless flags has
     // RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD or the build's
-    // coverage manifest shows every caller runs on the agent's thread; it is
-    // refused while a tracer is attached. flags and the codes are patch_bind's
-    // otherwise; released with patch_unbind; listed in patch.entries with kind
-    // "trap" and what the install rested on.
+    // coverage manifest shows that every caller runs on the agent's thread.
+    // The bind is also refused while a tracer is attached. Otherwise flags and
+    // the result codes are those of patch_bind. A trap binding is released
+    // with patch_unbind and listed in patch.entries with kind "trap" and the
+    // evidence for its install.
     std::int32_t (*patch_bind_trap)(void* agent_context,
                                     void* target,
                                     void* replacement,
                                     std::uint32_t flags,
                                     RuntimeAgentPatchBinding* out);
 
-    // Releases a checked set that may mix entry, trap and slot bindings. The
-    // report gives the IDs actually released, even if recovery failed, and
-    // the reason for a refusal. Presence of this callback (check struct_size
-    // first) identifies hosts that restore mixed sets on ordinary failure.
+    // Releases a set that may mix entry, trap and slot bindings, after the
+    // host has checked every binding in it. The report gives the IDs that were
+    // actually released, also when recovery failed, and the reason for a
+    // refusal. A host that has this callback (check struct_size first)
+    // restores a mixed set when an ordinary write fails.
     std::int32_t (*patch_unbind_set_report)(void* agent_context,
                                            const std::uint64_t* binding_ids,
                                            std::uint32_t count,
@@ -426,10 +477,15 @@ inline constexpr int RUNTIME_AGENT_STASH_WRITE_INTERVAL_MS = 250;
 
 using RuntimeAgentSnippetRun = void (*)(const RuntimeAgentHost* host);
 
-// Optional cooperative replacement. Both callbacks run on the host GUI thread,
-// between paints. They transfer a retained runtime; they must not block, emit
-// signals synchronously into user code, or run a nested event loop. The host
-// checks the compiled runtime identity and every outgoing owner before select.
+// Optional: lets the next generation of a module take over the runtime
+// retained by the installed generation, through the snippet.replace command.
+// The host calls these functions on the GUI thread, between paints:
+// active_runtime on both generations, between_frames on the outgoing one and
+// select on the incoming one. They hand over a retained runtime, and they must
+// not block, emit signals synchronously into user code, or run a nested event
+// loop. Before it calls select, the host checks that both generations were
+// compiled with the same runtime_identity and that each outgoing module is
+// still the installed generation.
 struct RuntimeAgentReplacement {
     const char* runtime_identity;
     void* (*active_runtime)() noexcept;
@@ -443,46 +499,54 @@ struct RuntimeAgentSnippet {
     const char* name_utf8;
     RuntimeAgentSnippetRun run;
 
-    // Optional: undo whatever run() installed. It receives a host the same way
-    // run() does and reports through complete_json/fail, so a failed release is
-    // an error a program can act on, not a payload nobody checked.
+    // Optional: undoes the changes made by run(). It receives a host as run()
+    // does and reports through complete_json or fail, so a failed release
+    // reaches the caller as an error that a program can act on.
     //
-    // A null release means this module declares it has nothing to undo, and is
-    // the only way to declare that: a descriptor whose version does not match is
-    // refused at load and never read as releaseless. It is a real answer, not
-    // a placeholder: a one-shot probe genuinely installs nothing.
+    // A null release declares that the module does not need a release, and it
+    // is the only way to declare that. A descriptor whose abi_version does not
+    // match, or whose struct_size does not cover executor_utf8, is refused at
+    // load, so a missing release field is not read as a null release. A
+    // one-shot probe leaves the host as it found it once run() returns, and a
+    // null release is the correct declaration for it.
     //
-    // It does not mean the module is safe. Nothing can distinguish "nothing to
-    // release" from "the author forgot", so the defences at install time still
-    // matter.
+    // A null release does not make the module safe. The host does not check
+    // whether a module with a null release installed something, so a module
+    // whose author forgot its release looks the same as a module that does
+    // not need one, and the checks at install time still apply.
     //
     // Release must not report completion before its effects are applied. A
-    // caller sequencing a handover, releasing the old generation and then
-    // installing the new one, relies on completion meaning done; a release that defers
-    // its real work and completes early hands the next install the state it was
-    // supposed to have cleaned up.
+    // caller that performs a handover releases the old generation and then
+    // installs the new one, and relies on completion meaning that the release
+    // is done; a release that defers its work and completes early leaves the
+    // next install with state that should have been cleaned up.
     //
-    // Release should be safe to call when nothing is installed, and leaves the
-    // module resident and runnable again afterwards.
+    // Release should be safe to call when the module's changes are not in
+    // place, such as before the first run() or after an earlier release. The
+    // module stays loaded after a release, and run() may be called again.
     RuntimeAgentSnippetRun release;
 
-    // Optional: the executor run and release need, "gui", "render" or
+    // Optional: the executor required by run and release, "gui", "render" or
     // "object". The host runs and releases the module there when a request
-    // names no executor, refuses a request that names another, and reports it
-    // in module.list as declaredExecutor. A module that builds widgets
-    // declares "gui". Null declares none, and the request decides. The
-    // descriptor's struct_size covers this field, as it covers every field
-    // the host reads; a shorter descriptor is refused at load.
+    // does not specify an executor, refuses a request that specifies another
+    // one, and reports the declared executor in module.list as
+    // declaredExecutor. A module that builds widgets declares "gui". Null
+    // declares no executor, and the request chooses one. The descriptor's
+    // struct_size must cover this field, and the host refuses a shorter
+    // descriptor at load.
     const char* executor_utf8;
 
-    // Read only when struct_size covers it. Ordinary snippets keep run and
-    // release independent of coordinated replacement.
+    // Optional: the coordinated replacement described at
+    // RuntimeAgentReplacement. The host reads it only when struct_size covers
+    // it. An ordinary snippet leaves it null, and its run and release work
+    // without coordinated replacement.
     const RuntimeAgentReplacement* replacement = nullptr;
 };
 
 using RuntimeAgentSnippetInit = const RuntimeAgentSnippet* (*)();
 
-// Every runtime-compiled snippet exports this exact symbol.
+// Every snippet module exports this symbol, and the host looks it up by this
+// exact name when it loads the module.
 RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init();
 
 } // extern "C"
