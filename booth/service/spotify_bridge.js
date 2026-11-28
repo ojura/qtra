@@ -1,7 +1,7 @@
 (async () => {
   // A page that already has a bridge of this version keeps it, so a change to
-  // this file takes effect in a running Spotify only after bridgeVersion
-  // changes.
+  // this file reaches a page that is already bridged when bridgeVersion
+  // changes or when the page loads again.
   const bridgeVersion = 18;
   if (window.__laricsDJ?.version === bridgeVersion) return {ready: true};
   if (!/spotify\.com$/.test(location.hostname) && !location.hostname.includes('xpui')) {
@@ -50,8 +50,9 @@
   // player (such as open.spotify.com) is a browser controller.
   const browserController = /spotify\.com$/.test(location.hostname) && !location.hostname.includes('xpui');
   // The desktop client does not have a Harmony controller, and its PlayerAPI
-  // controls the client's own player. A transport command there is sent only
-  // while that local player is the active device (localTarget).
+  // controls the client's own player. setPaused and skip, the transport
+  // commands that check the occurrence, send a command there only while that
+  // local player is the active device (localTarget).
   const desktopTransport = !browserController && !harmony;
 
   const number = (...values) => values.find(value => typeof value === 'number' && Number.isFinite(value));
@@ -394,9 +395,10 @@
         searchJob = null;
         throw error;
       }
-      // beginSearch only changes the route and returns; it does not start a
-      // wait, a click or a playback call in the page. The client can observe
-      // the player or send an explicit command before its next poll.
+      // beginSearch records the search and changes the route when the page
+      // shows another one, and then it returns; it does not start a wait, a
+      // click or a playback call in the page. The client can observe the
+      // player or send an explicit command before its next poll.
       return {searchId, state: 'pending'};
     },
     pollSearch(searchId) {

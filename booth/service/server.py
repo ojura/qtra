@@ -703,14 +703,14 @@ class Party:
     # sung from a timing file prepared and loaded by an agent (the karaoke
     # sheet), and not from the lyrics that come with the track. A track is
     # external when the DJ declared it (the karaoke command external) or when
-    # the loaded timing file belongs to it. Such a track may enter the Spotify
-    # queue or start only when the timing file for that exact recording is
-    # loaded and the stage reports that it shows its karaoke. _dispatch sends
-    # a pending request for such a track only when _karaoke_entry reports it
-    # ready, and next, skip, resume and a playback command that unpauses go
-    # through _require_karaoke. The state publishes the same facts as
-    # externalKaraoke (_karaoke_gate), and the stage reads them for its
-    # transport conditions.
+    # the loaded timing file belongs to it. The service sends such a track to
+    # the Spotify queue, and lets its own commands start it, only when the
+    # timing file for that exact recording is loaded and the stage reports
+    # that it shows its karaoke. _dispatch sends a pending request for such a
+    # track only when _karaoke_entry reports it ready, and next, skip, resume
+    # and a playback command that unpauses go through _require_karaoke. The
+    # state publishes the same facts as externalKaraoke (_karaoke_gate), and
+    # the stage reads them for its transport conditions.
     def _karaoke_entry(self, item):
         """Report whether the track `item` (an occurrence, or a request's URI)
         may start, and which of its preparations are missing."""
@@ -1755,7 +1755,7 @@ class Party:
             else:
                 # When the request's exact occurrence (its UID) is still in the
                 # queue, the request is not the current track, even when the
-                # current track has the same URI and no UID.
+                # current track has the same URI and does not have a UID.
                 is_current = (bool(uri) and pending['uri'] == uri and not restoring
                               and not (uid and uid in by_uid))
             if is_current:
@@ -2085,8 +2085,8 @@ def check_handover(path):
 
 def build(args, state):
     """Build one generation's service objects, from the previous generation's
-    state when there is one. When that state cannot be restored, the
-    generation starts without it."""
+    state when there is one. When restoring that state fails, the generation
+    starts without it."""
     audio = DedicationAudio(args.data)
     client = SpotifyClient(args.spotify_debug_port, args.spotify_controller)
     try:
