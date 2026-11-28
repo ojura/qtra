@@ -1361,7 +1361,7 @@ delivery robot, its bubble and its record, the robot is drawn smaller, down to
 the size that fits in the free height above or below the text and under the
 header, but not below scale 0.65 (`smallestDelivery`). When the deck lies
 under the act's text, the delivered record lands beside the text, on the side
-it comes from, so its flight does not cross the text; on the tram it lands on
+where its flight begins, so the flight does not cross the text; on the tram it lands on
 the roof. A name tag keeps clear of the act's text, as its robot does: the tag
 treats the text like another tag and moves to its robot's other side. It
 passes the props by depth together with its robot, because the tag stays
@@ -1387,11 +1387,11 @@ python3 -m unittest discover -s booth/tests -p test_stage.py -k shared_scene_cro
 python3 -m unittest discover -s booth/tests -p test_stage.py -k shared_scene_transparency -v
 python3 -m unittest discover -s booth/tests -p test_stage.py -k book_caption_band -v
 python3 -m unittest discover -s booth/tests -p test_dance.py -k shared_scene_budget -v
-python3 -m unittest discover -s booth/tests -p test_dance.py -k shared_scene_rejects -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k shared_scene_keeps_its_owners -v
 python3 -m unittest discover -s booth/tests -p test_dance.py -k acts_place -v
 python3 -m unittest discover -s booth/tests -p test_dance.py -k fleet_tags -v
 python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_layouts -v
-python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_leaves -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k registries_leave -v
 python3 -m unittest discover -s booth/tests -p test_dance.py -k keep_clear -v
 python3 -m unittest discover -s booth/tests -p test_dance.py -k covers_the_stages_panels -v
 python3 -m unittest discover -s booth/tests -p test_stage.py -k fleet_robots_move_out -v
@@ -1634,7 +1634,7 @@ when it is asked for:
 ```sh
 cmake --build build/release --target test_party_dance_layout_shift
 python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_layouts -v
-python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_leaves -v
+python3 -m unittest discover -s booth/tests -p test_dance.py -k registries_leave -v
 ```
 
 The two identity cases run that dance beside a stage of the normal identity.
