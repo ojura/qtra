@@ -39,20 +39,20 @@ struct KnownSite {
     std::size_t length = 0;
 };
 
-// The sites are kept in blocks of a fixed size, linked in the order they were
-// made. The first block is static, so the first 64 sites are stored without an
+// The sites are kept in blocks of a fixed size, linked in order of creation.
+// The first block is static, so the first 64 sites are stored without an
 // allocation, and the number of sites is limited only by memory.
 //
 // The handler reads the sites without a lock, because it can interrupt the
 // patching thread while that thread holds `installing`. Reading them at any
 // moment is safe: a site, and the block holding it, are filled in and linked
-// before knownSiteCount covers them, and the count is stored with
-// release order and loaded first in the handler with acquire order, so the
-// handler sees every site below the count, and every block link on its way to
-// such a site. The blocks are not freed or moved, and a counted site's entry,
-// word and copy do not change, because a thread may trap at an entry an
-// instant before its byte is put back and still has to find where to resume.
-// The handler does only lock-free atomic loads and one fetch_add, and both are
+// before knownSiteCount covers them, and the count is stored with release
+// order and loaded first in the handler with acquire order, so the handler
+// sees every site below the count, and every block link on its way to such a
+// site. The blocks are not freed or moved, and a counted site's entry, word
+// and copy do not change, because a thread may trap at an entry an instant
+// before its byte is put back and still has to find where to resume. The
+// handler does only lock-free atomic loads and one fetch_add, and both are
 // safe in a signal handler.
 //
 // The handler finds a site by scanning every site made in the process, and a
@@ -482,8 +482,8 @@ bool installTrapGateway(void* const entry, const TrapEvidence& evidence, TrapGat
     }
     record.indirectJumpsAccepted = sweep.indirectJumps;
     // A gateway put here before and then removed keeps its copy and its word
-    // in its known site, where the handler looks them up, so a new install at
-    // the same entry reuses them.
+    // in its known site, and the handler looks them up there, so a new install
+    // at the same entry reuses them.
     if (KnownSite* const used = knownSite(reinterpret_cast<std::uintptr_t>(at))) {
         gateway.entry = at;
         gateway.original = used->copy.load();

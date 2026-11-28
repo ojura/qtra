@@ -34,18 +34,19 @@
 //
 // The gateways' SIGTRAP handler is installed by the first install and stays
 // installed. When the trapping address is a gateway's entry, the handler sets
-// the thread's instruction pointer to the destination selected by the
-// gateway's word (or by a set publication in progress,
-// selection_publication.h), the replacement or the copy of the original, and
-// leaves every other register as the call left it, so the replacement is
-// entered as the function would have been. Any other SIGTRAP goes to the
-// handler that was installed before the gateways' handler, or is ignored when
-// that was the action, or gets the default action. When other code installs
-// its own SIGTRAP handler later, that handler receives every gateway's trap,
-// and when it lets the trapped thread continue, the thread resumes after the
-// INT3, inside the first instruction. sigtrapAction() reads whether the gateways' handler is still
-// the process's action for SIGTRAP, and the listing and the host's hello
-// report it, so a reader sees a replaced handler before a trap reaches it.
+// the thread's instruction pointer to the gateway's selected destination, the
+// replacement or the copy of the original, and leaves every other register as
+// the call left it, so the replacement is entered as the function would have
+// been. During a set publication the destination comes from the banks
+// (selection_publication.h). Any other SIGTRAP goes to the handler that was
+// installed before the gateways' handler, or is ignored when that was the
+// action, or gets the default action. When other code installs its own
+// SIGTRAP handler later, that handler receives every gateway's trap, and when
+// it lets the trapped thread continue, the thread resumes after the INT3,
+// inside the first instruction. sigtrapAction() reads whether the gateways'
+// handler is still the process's action for SIGTRAP, and the listing and the
+// host's hello report it, so a reader sees a replaced handler before a trap
+// reaches it.
 //
 // The handler does not run on a thread that blocks SIGTRAP. The INT3 raises a
 // synchronous SIGTRAP, and the kernel sends it with force_sig (x86's
@@ -60,8 +61,8 @@
 // installTrapGateway applies this rule when it writes the INT3: while any
 // thread of the process blocks SIGTRAP, it installs the gateway only with
 // evidence of which threads enter the function. The evidence is either the
-// caller's statement that the function is entered only on the thread the bind
-// is made on (TrapEvidence::onlyBindingThread), or the build's coverage
+// caller's statement that the function is entered only on the thread that
+// makes the bind (TrapEvidence::onlyBindingThread), or the build's coverage
 // manifest showing that every caller runs on that thread, and the install
 // then checks that this thread does not block SIGTRAP. Without the evidence
 // the install is refused, and the refusal lists the threads that block
@@ -69,9 +70,9 @@
 // gateway is installed, and the listing gives that as the basis. The install
 // does not see a thread that starts later and blocks SIGTRAP: only the
 // caller's statement or the manifest covers such a thread, and when that
-// evidence is wrong the process ends. The hazard comes from the byte and not from a
-// binding: a gateway whose bindings are all released still traps, into the
-// original, until its byte is put back.
+// evidence is wrong the process ends. The hazard comes from the byte and not
+// from a binding: a gateway whose bindings are all released still traps, into
+// the original, until its byte is put back.
 //
 // The install is refused while a tracer is attached to the process. The
 // kernel reports every trap to the tracer before the process sees it, and
@@ -116,11 +117,11 @@ struct TrapGateway {
 // written: which threads enter the function, and whether the caller accepts
 // an indirect jump in its body.
 struct TrapEvidence {
-    // The caller's statement: the function is entered only on the thread the
-    // bind is made on (RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD).
+    // The caller's statement: the function is entered only on the thread that
+    // makes the bind (RUNTIME_AGENT_PATCH_ENTERED_ONLY_ON_BINDING_THREAD).
     bool onlyBindingThread = false;
     // Set when the build's coverage manifest shows that every caller runs on
-    // the thread the bind is made on (authorizesLiveTextWrite).
+    // the thread that makes the bind (authorizesLiveTextWrite).
     // manifestEvidence holds the manifest's record of it.
     bool callersOnBindingThreadByManifest = false;
     std::string manifestEvidence;

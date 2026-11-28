@@ -10,8 +10,8 @@ namespace runtime_agent {
 
 GotRegistry& GotRegistry::instance()
 {
-    // Not destroyed (got_registry.h): slots in loaded objects hold the
-    // replacements whose originals this registry keeps, and the slots outlive
+    // Not destroyed (got_registry.h): slots in loaded objects hold
+    // replacements, this registry keeps their originals, and the slots outlive
     // every caller that asked for a redirect.
     static GotRegistry* const registry = new GotRegistry();
     return *registry;

@@ -174,10 +174,10 @@ struct FunctionSymbol {
 // A request for a function by name.
 struct FunctionQuery {
     std::string name;
-    // The object to look in, given by an address inside it, a dlopen handle,
-    // or its load path. When all three are empty, the lookup
-    // searches the dynamic symbols of the whole process and then the main
-    // program's .symtab.
+    // The object to search, given by an address inside it, a dlopen handle,
+    // or its load path. When all three are empty, the lookup searches the
+    // dynamic symbols of the whole process and then the main program's
+    // .symtab.
     const void* inObject = nullptr;
     void* handle = nullptr;
     std::string path;

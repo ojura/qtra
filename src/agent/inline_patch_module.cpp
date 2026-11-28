@@ -6,9 +6,9 @@
 // For a change, every function of the set that holds a copy of the target is
 // compiled again from the host's own translation unit, with the change in the
 // target's body, and linked into this module. For a delivery, the functions
-// that differ between the unit as the host was built from it and the unit in
-// the tree are compiled from the tree and linked into this module, with
-// adapters for functions of the host's version that were removed in the tree.
+// that differ between the host's version of the unit and the tree's version
+// are compiled from the tree and linked into this module, with adapters for
+// functions of the host's version that were removed in the tree.
 // This file is the code shared by every such module. A generated table, given
 // to the compiler with -include, lists the contents of each module:
 //
@@ -62,7 +62,8 @@
 //                               after the set and its words are bound. It
 //                               repeats, for the tree's version, the work of a
 //                               function that ran only when the host started
-//                               (it registers a command, or rebuilds a table).
+//                               (such as registering a command or rebuilding
+//                               a table).
 //                               It returns null when done, and otherwise the
 //                               reason; the set and its words are then unbound
 //                               again, and the function itself undoes its

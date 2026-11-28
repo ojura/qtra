@@ -133,8 +133,8 @@ DynamicTables tablesOf(const dl_phdr_info& object)
     return tables;
 }
 
-// The address range of an object's executable segments, where its resolver
-// stubs are.
+// The address range of an object's executable segments. The object's
+// resolver stubs are inside this range.
 struct Span {
     ElfW(Addr) lowest = ~ElfW(Addr){0};
     ElfW(Addr) highest = 0;

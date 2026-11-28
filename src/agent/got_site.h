@@ -52,9 +52,9 @@ enum class CallKind {
 
     // A data word relocated by the loader to hold the function's address.
     // Code reads the word and calls through it. Examples are the global offset
-    // table entry of a function that the object defines (an
-    // R_X86_64_RELATIVE relocation, without a symbol), and a table or vtable
-    // slot initialized with the address. A caller asks for these words as
+    // table entry of a function defined in the object (an R_X86_64_RELATIVE
+    // relocation, without a symbol), and a table or vtable slot initialized
+    // with the address. A caller asks for these words as
     // "&name" (resolveGotSlots).
     AddressWord,
 };
@@ -65,10 +65,9 @@ enum class CallKind {
 // refer to the same object.
 //
 // A name alone does not identify an object. The names of two objects can end
-// with the same characters, and a suffix does not say which of them the
-// caller meant. The loader tells loaded objects apart by their load address,
-// so a resolve returns the load address, and a later call gives it in place
-// of the name.
+// with the same characters, and a suffix alone does not identify one of them.
+// The loader tells loaded objects apart by their load address, so a resolve
+// returns the load address, and a later call gives it in place of the name.
 struct CallerIdentity {
     // The loader's name for the object. Empty for the main executable.
     std::string name;
@@ -146,7 +145,7 @@ struct SlotWriteResult {
     }
 };
 
-// The objects to look in.
+// The objects to search.
 //
 // An empty name means the main executable; dl_iterate_phdr reports the main
 // executable with an empty name too. A non-empty name has to be a suffix of
@@ -335,7 +334,7 @@ using SlotProtectFunction = int (*)(void* address, std::size_t length, int prote
 
 // One store of a release, for a slot registered in GotRegistry. The registry
 // records the release only when the write succeeded, or when recovery left
-// after in the slot (leftReleased).
+// the slot holding after (leftReleased).
 struct SlotReleaseWrite {
     void** slot;
     void* before;
