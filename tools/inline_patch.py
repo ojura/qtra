@@ -1,48 +1,51 @@
 #!/usr/bin/env python3
 """Put a printf, a counter or a timer into a function of the running host that
-the compiler inlined, and take it out again.
+was inlined by the compiler, and take it out again.
 
 The change goes into the target's body. Every function that holds a copy of
-the target (tools/inline_set.py works out which) is compiled again from the
-host's own translation unit, through the build oracle's exact compile context
-(compile_snippet.derive_unit_command), with the change in the body; the
-rebuilt functions are linked into one module by the oracle's module build
-(compile_snippet.compile_module, which records the interface a host admits a
-module by), and the set's entry members are bound to their rebuilt versions
-together (patch_bind_set). Everything about the host, its process, its
-executable and where its coverage manifest and inline graph are, is read from
-the host the client is connected to. agentctl patch --inline is its command
-line.
+the target (computed by tools/inline_set.py) is compiled again from the host's
+own translation unit, with the build oracle's exact compile context
+(compile_snippet.derive_unit_command) and with the change in the body. The
+oracle's module build (compile_snippet.compile_module) links the rebuilt
+functions into one module and records the module's interface, and a host
+admits the module by that record. The set's entry members are then bound to
+their rebuilt versions together (patch_bind_set). Every fact about the host
+(its process, its executable, and the location of its coverage manifest and
+inline graph) is read from the host connected to the client. agentctl patch
+--inline is the command line of this module.
 
-What a rebuilt function refers to:
+The references of a rebuilt function go to these places:
 
-  - the other members, and code only the module has (clones the compiler made,
-    functions the host has no out-of-line copy of): the module's own copies;
-  - every other function and every object the host has an instance of
+  - the other members, and code that exists only in the module (clones made by
+    the compiler, functions without an out-of-line copy in the host): the
+    module's own copies;
+  - every other function and every object with an instance in the host
     (globals, file-local statics, function-local statics, guard variables,
-    vtables, typeinfo): the host's own, at the address the host has it, so a
-    rebuilt function reads and writes the host's state and never a copy of it;
+    vtables, typeinfo): the host's own instance, at its address in the host,
+    so a rebuilt function reads and writes the host's state and never a copy
+    of it;
   - functions and objects of the libraries: resolved by the dynamic loader, as
     the host's own references are;
-  - constants the compiler made (string literals, tables): the module's copies,
-    which nothing can tell apart from the host's.
+  - constants made by the compiler (string literals, tables): the module's
+    copies, with the same contents as the host's.
 
-Before anything is linked, the unit is also compiled unchanged with the build's
-own options, and every member's code from it is compared, instruction by
-instruction and name by name, with the host's copy; a member that differs is
-refused, because then the source or the context is not what the host was built
-from and a rebuilt copy would not be that function's own code.
+Before anything is linked, the unit is also compiled unchanged with the
+build's own options, and each member's code from that compile is compared
+with the host's copy, instruction by instruction and name by name. A member
+that differs is refused: the difference shows that the source or the context
+differs from the ones used to build the host, so a rebuilt copy would not be
+that function's own code.
 
-To reach the host's functions and data at fixed addresses with the instructions
-the compiler wrote, which address most of them by a 32-bit distance, the module
-is linked to be loaded just below the host's executable in this process, and
-refuses to bind if it was loaded anywhere else. A replacement is built for one
-process.
+The compiler addresses most of the host's functions and data by a 32-bit
+distance. So that the rebuilt instructions reach them at their fixed
+addresses, the module is linked to be loaded just below the host's executable
+in this process, and it refuses to bind when it was loaded anywhere else. A
+replacement is therefore built for one process.
 
-A name the rebuilt code uses that this does not bind is refused when the module
-is built, with the name and what binding it would take: a file-local
-thread_local of the host, and a host object reached through a relocation this
-does not rewrite.
+When the rebuilt code uses a name that this module does not bind, building the
+module fails with the name and the binding it would need. Today these names
+are a file-local thread_local of the host, and a host object reached through
+a kind of relocation not rewritten here.
 """
 
 from __future__ import annotations
@@ -56,8 +59,9 @@ import subprocess
 import sys
 from typing import Any, Iterable
 
-# Run as a script, this file is also the module inline_patch, so a module that
-# imports inline_patch gets this one, with the same classes.
+# When this file runs as a script, it registers itself as the module
+# inline_patch, so a module that imports inline_patch gets this module and its
+# classes, not a second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("inline_patch", sys.modules[__name__])
 
@@ -85,26 +89,29 @@ from inline_set import (  # noqa: E402
 
 MODULE_SOURCE = ROOT / "src" / "agent" / "inline_patch_module.cpp"
 
-# Room left for the module below the host's executable. The module is linked
-# for the address this far below; the reach of a 32-bit distance (2 GiB) is
-# what limits it.
+# The room left for the module below the host's executable: the module is
+# linked for the address this far below the executable. The reach of a 32-bit
+# distance (2 GiB) limits this value.
 MODULE_RESERVE = 64 << 20
 
-# Options added to the unit's own when rebuilding it. Each changes where the
-# code goes or what it assumes about others, never what it computes:
-#   -ffunction-sections, -fdata-sections  every function and object in its own
-#                                          section, so each can be taken alone;
-#   -fno-ipa-ra   the rebuilt code assumes of the host functions it calls only
-#                 what the calling convention says, because the host's copies
-#                 were compiled separately and may use other registers;
-#   -fno-ipa-icf  no two functions are folded into one;
-#   -g0           no debug information in the assembly.
+# Options added to the unit's own when rebuilding it. Each option changes the
+# placement of the code or its assumptions about other code, and leaves the
+# results of the code unchanged:
+#   -ffunction-sections, -fdata-sections  put every function and object in a
+#                                          section of its own, so each can be
+#                                          taken alone;
+#   -fno-ipa-ra   makes the rebuilt code rely only on the calling convention
+#                 when it calls host functions, because the host's copies were
+#                 compiled separately and may use other registers;
+#   -fno-ipa-icf  keeps the compiler from folding two functions into one;
+#   -g0           leaves debug information out of the assembly.
 REBUILD_OPTIONS = ["-ffunction-sections", "-fdata-sections", "-fno-ipa-ra", "-fno-ipa-icf",
                    "-g0"]
 
 
 class PatchRefused(RuntimeError):
-    """The set, or a name its rebuilt code uses, is out of reach, with why."""
+    """Raised when the set, or a name used by its rebuilt code, is out of
+    reach; `reasons` says why."""
 
     def __init__(self, reasons: list[dict[str, str]]) -> None:
         self.reasons = reasons
@@ -113,12 +120,12 @@ class PatchRefused(RuntimeError):
 
 @dataclasses.dataclass(frozen=True)
 class Change:
-    """What goes in at the start of the target's body.
+    """The change put at the start of the target's body.
 
     printf  prints message, a printf format, with args, C++ expressions in the
-            target's scope (its parameters, for instance), and the function the
-            copy that ran is in;
-    counter counts the calls per function holding a copy;
+            target's scope (its parameters, for instance), and the function
+            that contains the copy that ran;
+    counter counts the calls in each function that holds a copy;
     timer   measures the time from entry to every return.
     """
     kind: str
@@ -130,9 +137,10 @@ class Change:
             raise ValueError(f"unknown change {self.kind!r}")
 
     def statement(self, probe: int, target: str) -> str:
-        """The statement put at the start of target's body. A body that belongs
-        to a class template is shared by every instantiation in the unit, so
-        the statement is kept to the instantiation target names."""
+        """Return the statement to put at the start of the target's body. A
+        body that belongs to a class template is shared by every instantiation
+        in the unit, so the statement is limited to the instantiation
+        identified by `target`."""
         if self.kind == "printf":
             arguments = "".join(f", ({arg})" for arg in self.args)
             text = (f"if (!__builtin_is_constant_evaluated()) __qtra_probe_printf({probe}u, "
@@ -178,7 +186,7 @@ def demangle(name: str) -> str:
 
 
 def split_signature(text: str) -> tuple[str, str]:
-    """A demangled function name split before its parameter list."""
+    """Split a demangled function name before its parameter list."""
     depth = 0
     for index in range(len(text) - 1, -1, -1):
         char = text[index]
@@ -192,7 +200,7 @@ def split_signature(text: str) -> tuple[str, str]:
 
 
 def split_scope(qualified: str) -> tuple[str | None, str]:
-    """The scope and the last component of a qualified name."""
+    """Return the scope and the last component of a qualified name."""
     depth = 0
     last = None
     for index, char in enumerate(qualified):
@@ -208,10 +216,11 @@ def split_scope(qualified: str) -> tuple[str | None, str]:
 
 
 def instantiation_of(target: str) -> tuple[str, str | None]:
-    """For a member of a class template instantiation: the name the class's
-    own body knows the class by, and the instantiation spelled out in full,
-    for a test of which instantiation the body is compiled for. (name, None)
-    when the body is not shared, or the scope cannot be spelled in source."""
+    """For a member of a class template instantiation, return the class's
+    name as written inside its own body, and the instantiation spelled out in
+    full, for a compile-time test that identifies the instantiation being
+    compiled. Return ("", None) when the body is not shared, or when the scope
+    cannot be spelled in source."""
     head, _ = split_signature(demangle(target))
     scope, _ = split_scope(head)
     if scope is None or "<" not in scope or "(" in scope or "{" in scope or "'" in scope:
@@ -222,7 +231,7 @@ def instantiation_of(target: str) -> tuple[str, str | None]:
 
 
 def unqualified_name(name: str) -> str:
-    """The function's own name as its definition spells it."""
+    """Return the function's own name as written in its definition."""
     head, _ = split_signature(demangle(name))
     _, own = split_scope(head)
     if own.startswith("operator"):
@@ -242,8 +251,9 @@ def _same_file(a: str, b: str) -> bool:
 
 
 def _scan_to_body(text: str, start: int) -> int | None:
-    """The offset of the '{' opening the body of the function whose parameter
-    list starts at or after start, or None for a declaration without one."""
+    """Return the offset of the '{' that opens the body of the function whose
+    parameter list starts at or after `start`, or None for a declaration
+    without a body."""
     index = text.find("(", start)
     if index < 0:
         return None
@@ -289,9 +299,10 @@ def _scan_to_body(text: str, start: int) -> int | None:
 
 
 def insert_change(unit: str, location: list[Any], name: str, statement: str) -> str:
-    """The preprocessed unit with statement at the start of the body of the
-    function defined at location (its file, line and column as the compiler
-    recorded them). Raises LookupError when the unit has no such body."""
+    """Return the preprocessed unit with `statement` at the start of the body
+    of the function defined at `location` (its file, line and column as
+    recorded by the compiler). Raise LookupError when the unit does not contain
+    that body."""
     file, line, _column = location
     lines = unit.splitlines(keepends=True)
     offsets = []
@@ -309,8 +320,9 @@ def insert_change(unit: str, location: list[Any], name: str, statement: str) -> 
             current_line = int(marker.group(1))
             continue
         if current_file is not None and current_line == line and _same_file(current_file, file):
-            # The name, then the body after its parameter list. Macros expanded
-            # on this line move columns, so the name is searched for.
+            # Find the name, then the body after its parameter list. Macros
+            # expanded on this line move the columns, so the name is searched
+            # for instead of being taken from the recorded column.
             pattern = (r"\boperator\b" if own == "operator"
                        else r"(?<![\w~])" + re.escape(own) + r"\b")
             for match in re.finditer(pattern, text):
@@ -334,17 +346,17 @@ BINDING_DIRECTIVES = {".globl", ".global", ".weak", ".hidden", ".local", ".prote
 DATA_DIRECTIVES = {".quad", ".long", ".4byte", ".8byte", ".value", ".word", ".short",
                    ".2byte", ".byte", ".uleb128", ".sleb128", ".dc.a", ".int"}
 BRANCHES = re.compile(r"^(call|jmp|j[a-z]+)[a-z]?$")
-# Words the assembler reads as prefixes of the instruction that follows on the
-# same line ("lock xaddl", "rep stosq", "notrack jmp *%rax"). They belong to
-# the mnemonic; the extractor does not read them as operands that refer to a
+# Words read by the assembler as prefixes of the instruction that follows on
+# the same line ("lock xaddl", "rep stosq", "notrack jmp *%rax"). They belong
+# to the mnemonic; the extractor does not read them as operands that refer to a
 # symbol.
 INSTRUCTION_PREFIXES = {"lock", "rep", "repe", "repz", "repne", "repnz", "notrack", "bnd", "data16",
                         "addr32", "rex64", "xacquire", "xrelease"}
 TLS_RELOCATIONS = {"@tlsgd", "@tlsld", "@dtpoff", "@gottpoff", "@tpoff", "@dtpmod",
                    "@tlsdesc", "@indntpoff", "@ntpoff"}
-# Names the compiler gives copies and constants it made itself. Another
-# compilation can give the same name to something else, so they are never
-# looked for in the host.
+# Names given by the compiler to its own copies and constants. Another
+# compilation can give the same name to something else, so these names are
+# never looked up in the host.
 COMPILER_MADE = re.compile(r"(\.(part|isra|constprop|cold|lto_priv|localalias)(\.\d+)?$)"
                            r"|^CSWTCH\.\d+$|^DW\.ref\.|^__qtra_")
 TEXT_FAMILIES = (".text.", ".text.unlikely.", ".text.hot.", ".text.startup.",
@@ -447,7 +459,8 @@ class Binding:
 
 
 def kind_of(symbol: str, local: bool, is_function: bool) -> str:
-    """What sort of name this is, for saying what it was bound to."""
+    """Return the kind of a name (vtable, typeinfo, function and so on), for
+    the report of its binding."""
     if symbol.startswith("_ZTV"):
         return "vtable"
     if symbol.startswith(("_ZTI", "_ZTS")):
@@ -464,8 +477,9 @@ def kind_of(symbol: str, local: bool, is_function: bool) -> str:
 
 
 class Extractor:
-    """Takes the members out of one rebuilt unit, with everything they need that
-    the host does not have, and binds the rest to the host."""
+    """Take the members out of one rebuilt unit, together with the code and
+    data needed by them and missing from the host, and bind their other
+    references to the host."""
 
     def __init__(self, unit: AssemblyUnit, image: HostImage, source: str,
                  members: dict[str, str], module_base: int, host_base: int,
@@ -473,19 +487,21 @@ class Extractor:
                  own_names: Iterable[str] = ()) -> None:
         self.unit = unit
         self.image = image
-        self.source = source            # the basename the host's FILE symbol has
+        self.source = source            # the basename in the host's FILE symbol
         self.members = members          # host name -> module symbol, for every member
-        # Whether a member's address, taken outside a branch, is the module's
-        # copy: for a delivery, whose members are other code than the host's.
-        # A change keeps the host's, so the function's address stays its own.
+        # Whether a member's address, taken outside a branch, refers to the
+        # module's copy. It does for a delivery, because a delivery's members
+        # are different code from the host's. A change keeps the host's
+        # address, so the function's address stays its own.
         self.member_addresses = member_addresses
-        # Names the unit defines that other objects of the module reach, by the
-        # hidden alias each gets (an own object for the module's table, a
-        # tree-only function an adapter calls).
+        # Names defined by the unit and reached by other objects of the module,
+        # each through the hidden alias it gets (an object of the module's own
+        # for the module's table, or a function that exists only in the tree
+        # and is called by an adapter).
         self.exported = exported if exported is not None else {}
-        # Objects the host has that the rebuilt code takes as the module's own
-        # nonetheless: for a delivery, a read-only object whose initial content
-        # the tree changed.
+        # Objects that exist in the host but are taken as the module's own by
+        # the rebuilt code: for a delivery, a read-only object with initial
+        # content changed in the tree.
         self.own_names = set(own_names)
         self.module_base = module_base
         self.host_base = host_base
@@ -497,12 +513,12 @@ class Extractor:
         self.refusals: list[dict[str, str]] = []
         self.pending: list[int] = []
 
-    # What a name refers to -------------------------------------------------
+    # The target of each name ----------------------------------------------
 
     def host_symbol(self, symbol: str) -> HostSymbol | None:
-        """The host's instance of what symbol names in this unit: by name for a
-        name with external linkage, and among the locals of this unit's object
-        for one without."""
+        """Return the host's instance of the entity that `symbol` refers to in
+        this unit: found by name for a name with external linkage, and among
+        the local symbols of this unit's object for a name without it."""
         if COMPILER_MADE.search(symbol) or symbol.startswith(".L"):
             return None
         if self.unit.defines(symbol) and not self.unit.is_global(symbol):
@@ -525,7 +541,8 @@ class Extractor:
         return re.sub(r"[^\w]", "_", symbol)
 
     def resolve(self, symbol: str, relocation: str, branch: bool) -> str | None:
-        """The name to write for symbol, or None to leave it."""
+        """Return the name to write in place of `symbol`, or None to leave
+        `symbol` as it is."""
         if symbol in self.members and (branch or self.member_addresses):
             self._record(symbol, "member", "module")
             return self.members[symbol]
@@ -661,14 +678,15 @@ class Extractor:
         return head + gap + "".join(result)
 
     def run(self) -> None:
-        """Takes what the taken chunks need, until they need nothing more:
-        rewriting a line resolves every name in it."""
+        """Take every chunk needed by the taken chunks, until the pending list
+        is empty: rewriting a line resolves every name in it, and resolving a
+        name defined in the unit takes that name's chunks."""
         while self.pending:
             for line in self.unit.chunks[self.pending.pop(0)].lines:
                 self.rewrite(line)
 
     def assembly(self) -> str:
-        """The taken chunks, rewritten, in their order in the unit."""
+        """Return the taken chunks, rewritten, in their order in the unit."""
         output = [f'\t.file\t"{self.source}"']
         ranges = []
         names: dict[str, str] = {}
@@ -678,8 +696,9 @@ class Extractor:
             owner = next((f for f in self.functions
                           if chunk.section in {family + f for family in TEXT_FAMILIES}), None)
             directive = self.unit.section_directive(chunk.section)
-            # A copy is local to the module, so it leaves its group: another
-            # unit's copy is a different function the linker must not drop.
+            # A copy is local to the module, so it leaves its COMDAT group:
+            # another unit's copy is a different function, and the linker must
+            # keep both.
             if owner is not None:
                 directive = re.sub(r'"(\w*)G(\w*)"', r'"\1\2"', directive)
                 directive = re.sub(r",[^,]+,comdat\s*$", "", directive)
@@ -730,9 +749,9 @@ class Extractor:
             for owner, name in names.items():
                 output.append(f"{name}:")
                 output.append(f'\t.string\t"{owner}"')
-        # An alias the unit defines with .set (GCC's D1 and C1 for the D2 and
+        # An alias defined by the unit with .set (GCC's D1 and C1 for the D2 and
         # C2 bodies, a .localalias) is defined again when its target's code is
-        # taken, because the taken code may refer to it by the alias.
+        # taken, because the taken code may refer to the target by the alias.
         for alias, target in sorted(self.unit.aliases.items()):
             if alias in self.exported or self.unit.defined_in.get(target) not in self.taken:
                 continue
@@ -756,8 +775,9 @@ class Extractor:
         return "\n".join(output) + "\n"
 
     def _own_global(self, symbol: str) -> bool:
-        """A copy of data the host has no instance of keeps its binding, hidden,
-        so the copies of several units, and of the module's own code, are one."""
+        """Return whether `symbol` is data without an instance in the host. Such
+        data keeps its global binding, hidden, so that the copies of several
+        units, and of the module's own code, are one object."""
         return (symbol not in self.functions and self.unit.is_global(symbol)
                 and self.unit.types.get(symbol) == "@object")
 
@@ -770,15 +790,15 @@ INSTRUCTION = re.compile(r"^\s*([0-9a-f]+):\t(\S+)[ \t]*([^#\t]*?)[ \t]*"
                          r"(?:#\s*([0-9a-f]+) <([^>]+)>)?"
                          r"(?:\t([0-9a-f]+): (R_X86_64_\w+)\t(\S+))?\s*$")
 BRANCH_TARGET = re.compile(r"^([0-9a-f]+) <([^>]+)>$")
-# Padding the assembler puts between blocks to align them: the nop forms,
-# with the prefixes objdump prints before a long one ("data16 cs nopw"). How
-# much it takes depends on where the function starts, which differs between
-# an object's section and the linked host, so padding is left out of a
-# comparison. A prefix before anything else ("data16 lea", the start of a
-# thread-local access) is an instruction like any other.
+# Padding inserted by the assembler between blocks to align them: the nop
+# forms, with the prefixes printed by objdump before a long one ("data16 cs
+# nopw"). The amount of padding depends on where the function starts, and that
+# differs between an object's section and the linked host, so padding is left
+# out of a comparison. A prefix before any other instruction ("data16 lea", the
+# start of a thread-local access) is compared like any other instruction.
 PADDING_PREFIXES = {"data16", "cs", "ds", "es", "ss", "fs", "gs"}
-# With -ffunction-sections and -fdata-sections a relocation against a local
-# names the section, and the section is named after the symbol.
+# With -ffunction-sections and -fdata-sections, a relocation against a local
+# symbol refers to its section, and the section is named after the symbol.
 SECTION_PREFIXES = (".text.unlikely.", ".text.hot.", ".text.startup.", ".text.",
                     ".data.rel.ro.local.", ".data.rel.ro.", ".data.rel.local.", ".data.rel.",
                     ".data.", ".bss.", ".rodata.", ".tbss.", ".tdata.")
@@ -798,8 +818,8 @@ def _is_padding(mnemonic: str, operands: str) -> bool:
 
 
 def _code_lines(text: str) -> list[tuple[re.Match[str], int | None]]:
-    """objdump's instruction lines without the padding between blocks, each
-    with the address of the instruction after it in the listing."""
+    """Return objdump's instruction lines without the padding between blocks,
+    each with the address of the next instruction in the listing."""
     matched = [match for match in (INSTRUCTION.match(line) for line in text.splitlines()) if match]
     lines = []
     for index, match in enumerate(matched):
@@ -811,14 +831,16 @@ def _code_lines(text: str) -> list[tuple[re.Match[str], int | None]]:
 
 
 def _named(text: str) -> tuple[str, int]:
-    """A symbol and an offset from objdump's <name+0x10> or <name@plt>."""
+    """Return the symbol and the offset in objdump's <name+0x10> or
+    <name@plt>."""
     name, _, offset = text.partition("+")
     return name.split("@")[0], int(offset, 16) if offset else 0
 
 
 def _relocated(image: HostImage, symbol: str) -> str | None:
-    """The name a relocation in a rebuilt object refers to, as the host names
-    it, or None for a place without a name of its own (a merged constant)."""
+    """Return the name referred to by a relocation in a rebuilt object, in the
+    form used by the host, or None for a place without a name of its own (a
+    merged constant)."""
     name = re.split(r"[+-]0x", symbol)[0]
     if not name.startswith("."):
         return name
@@ -840,10 +862,10 @@ _GOT_TARGETS: dict[str, dict[int, set[str]]] = {}
 
 
 def got_targets(image: HostImage) -> dict[int, set[str]]:
-    """What each word of the executable's dynamic relocations holds once
-    relocated, by the word's address: the names of the function or object at a
-    relative relocation's addend, or the symbol an absolute or GOT relocation
-    names."""
+    """Return, by the word's address, the contents of each word of the
+    executable's dynamic relocations after relocation: the names of the
+    function or object at a relative relocation's addend, or the symbol of an
+    absolute or GOT relocation."""
     key = str(image.binary)
     if key in _GOT_TARGETS:
         return _GOT_TARGETS[key]
@@ -864,11 +886,12 @@ def got_targets(image: HostImage) -> dict[int, set[str]]:
 
 @dataclasses.dataclass
 class Listing:
-    """One function's instructions as _parse reads them: each instruction;
-    where each points, where objdump prints an address (linked code); for a
-    reference to a constant the compiler made, which no name tells apart (a
-    string, a number, a jump table), the label or section the relocation names
-    and the offset into it; and which instruction is at each address."""
+    """One function's instructions as read by _parse: each instruction; the
+    address pointed at by each, where objdump prints one (linked code); for a
+    reference to a constant made by the compiler (a string, a number, a jump
+    table), the label or section in the relocation and the offset into it,
+    because such a constant does not have a distinguishing name; and the
+    instruction at each address."""
     instructions: list[Instruction]
     pointed: list[int | None]
     constants: list[tuple[str, int] | None]
@@ -881,21 +904,23 @@ def _parse(image: HostImage, text: str) -> tuple[list[Instruction], list[int | N
 
 
 def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> Listing:
-    """objdump's instructions as (mnemonic, operands, what they refer to and
-    at which offset into it, the relocation), with the addresses taken out, so
-    code linked at two addresses compares equal; and beside each the address
-    it points at, where objdump prints one for linked code.
+    """Return objdump's instructions as (mnemonic, operands, the referenced
+    name and the offset into it, the relocation), with the addresses taken
+    out, so code linked at two addresses compares equal; and beside each
+    instruction the address pointed at by it, where objdump prints one for
+    linked code.
 
-    A relocation's offset is where its result points relative to its symbol:
-    the addend, and for one relative to the instruction pointer the bytes from
-    the relocated field to the instruction's end. So an object's reference to
-    obj+8 and the host's to the address of obj+8 have the same offset."""
+    A relocation's offset is the position of its result relative to its
+    symbol: the addend, plus, for a relocation relative to the instruction
+    pointer, the bytes from the relocated field to the end of the
+    instruction. An object's reference to obj+8 and the host's reference to
+    the address of obj+8 therefore have the same offset."""
     result: list[Instruction] = []
     pointed: list[int | None] = []
     constants: list[tuple[str, int] | None] = []
     lines = _code_lines(text)
-    # A branch to an instruction of the same listing is compared by which
-    # instruction it reaches, since padding moves the bytes between them.
+    # A branch to an instruction of the same listing is compared by the index
+    # of its target instruction, because padding moves the bytes between them.
     index_at = {int(match.group(1), 16): index for index, (match, _following) in enumerate(lines)}
     for match, following in lines:
         line = match.group(0)
@@ -913,8 +938,8 @@ def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> List
         elif comment:
             named, offset = _named(comment)
             if named == "_GLOBAL_OFFSET_TABLE_" and address_comment.search(line):
-                # A word of the executable's own table, which names no symbol:
-                # what it holds is the relocation's (got_targets).
+                # A word of the executable's own GOT, without a symbol name of
+                # its own: its contents come from the relocation (got_targets).
                 named, offset = "GOT@" + address_comment.search(line).group(1), 0
             reference = (named, offset)
         operands = re.sub(r"-?0x[0-9a-f]+\(%rip\)", "X(%rip)", operands)
@@ -925,20 +950,22 @@ def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> List
             if reloc in PC_RELATIVE and reloc_at and following is not None:
                 addend += following - int(reloc_at, 16)
             elif reloc in PC_RELATIVE and "$" not in operands:
-                # The listing's last instruction, whose end objdump does not
-                # print: with no immediate after it, the 32-bit field ends it.
+                # The listing's last instruction: objdump does not print its
+                # end, and without an immediate after the 32-bit field, the
+                # field ends the instruction.
                 addend += 4
             label = re.split(r"[+-]0x", reloc_symbol)[0]
             # A complete cold function and a split-out cold part both use an
             # unlikely section. The symbol table, not the section prefix,
-            # identifies the function and the offset the relocation reaches.
+            # identifies the function and the offset reached by the relocation.
             if obj is not None and label.startswith(".text."):
                 named = obj.named_at(label, addend)
                 if named is not None:
                     name, addend = named
             if name is not None and re.fullmatch(r"CSWTCH\.\d+", name):
-                # A lookup table the compiler made from a switch: numbered per
-                # unit, so compared by its bytes like any constant it made.
+                # A lookup table made by the compiler from a switch (CSWTCH.<n>)
+                # is numbered per unit, so it is compared by its bytes, like any
+                # constant made by the compiler.
                 name = None
             reference = (name or "*", addend if name else None)
             constant = None if name else (label, addend)
@@ -948,9 +975,9 @@ def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> List
         if mnemonic in ("mov", "lea") and "X(%rip)" in operands and (
                 mnemonic == "lea" or ((reloc or "").endswith("GOTPCRELX")
                                       and any(s.kind != "NOTYPE" for s in image.lookup(reference[0])))):
-            # The linker turns a load of an address from the GOT into lea
-            # where the executable defines the symbol; one a library defines
-            # stays a load from the GOT, in the host as in the object.
+            # The linker turns a load of an address from the GOT into lea when
+            # the executable defines the symbol. A load of a symbol defined by
+            # a library stays a load from the GOT, in the host as in the object.
             mnemonic = "address of"
         result.append((mnemonic, operands, reference, reloc or ""))
         pointed.append(points)
@@ -959,24 +986,26 @@ def _listing(image: HostImage, text: str, obj: ObjectFile | None = None) -> List
 
 
 # ---------------------------------------------------------------------------
-# The constants a function refers to: strings, numbers, jump tables.
+# Constants referenced by a function: strings, numbers, jump tables.
 
 @dataclasses.dataclass
 class ObjectFile:
-    """What an object file holds for the constants its code refers to."""
+    """The parts of an object file needed to read the constants referenced by
+    its code."""
     data: bytes
     sections: list
     flags: dict[int, str]
     labels: dict[str, tuple[int, int]]
     relocations: dict[int, dict[int, tuple[str, str, int]]]
-    # The named objects and functions of each section, by where they start:
-    # (start, size, name). A relocation against a section, which a compiler
-    # writes for a local object, reaches the one covering its offset.
+    # The named objects and functions of each section, by start: (start, size,
+    # name). A compiler writes a relocation against a section for a local
+    # object, and such a relocation reaches the named entry that covers its
+    # offset.
     named: dict[int, list[tuple[int, int, str]]] = dataclasses.field(default_factory=dict)
 
     def named_at(self, label: str, offset: int) -> tuple[str, int] | None:
-        """The named object a reference to label+offset reaches, and the
-        offset into it, or None."""
+        """Return the named object reached by a reference to label+offset, and
+        the offset into it, or None."""
         if label not in self.labels:
             return None
         index, value = self.labels[label]
@@ -992,8 +1021,9 @@ _HOST_FILES: dict[str, bytes] = {}
 
 
 def object_file(path: pathlib.Path) -> ObjectFile:
-    """An object file's sections, their flags, its labels (local ones such as
-    .LC5 included) and its relocations by section and offset, read once."""
+    """Return an object file's sections, their flags, its labels (local ones
+    such as .LC5 included) and its relocations by section and offset. Each
+    file is read once."""
     key = str(path)
     if key in _OBJECTS:
         return _OBJECTS[key]
@@ -1033,12 +1063,16 @@ def object_file(path: pathlib.Path) -> ObjectFile:
 
 
 def object_constant(obj: ObjectFile, label: str, offset: int) -> tuple[str, Any] | None:
-    """What a reference to label+offset reaches in an object: ("table",
-    [(section, offset) each entry reaches]) for a jump table, whose entries
-    are relocations relative to the table against code; ("string", bytes up to
-    and with its NUL) in a section of strings; else ("bytes", the bytes: a
-    merged constant's entry, or the rest of its section). None when the label
-    is not the object's."""
+    """Return the target of a reference to label+offset in an object:
+    ("table", [(section, offset) reached by each entry]) for a jump table,
+    whose entries are relocations relative to the table against code;
+    ("string", the bytes up to and with the terminator) in a section of
+    strings; ("bytes", the bytes from the reference to the end of its entry)
+    in a section of merged constants, and empty bytes in a section without
+    file contents; and ("data", the bytes up to the next named object of the
+    section, the relocated fields) for other data, with each relocated field
+    zeroed in the bytes. Return None when the label does not belong to the
+    object."""
     if label not in obj.labels:
         return None
     index, value = obj.labels[label]
@@ -1055,23 +1089,24 @@ def object_constant(obj: ObjectFile, label: str, offset: int) -> tuple[str, Any]
             entries.append((target, addend - (position - at)))
             position += 4
         return ("table", entries)
-    if section.type == 8:   # no bytes in the file: zero-filled
+    if section.type == 8:   # SHT_NOBITS: zero-filled, without bytes in the file
         return ("bytes", b"")
     start = section.offset + at
     end = section.offset + section.size
     flags = obj.flags.get(index, "")
     if "S" in flags:
-        # Up to and with its terminator, a zero character of the section's
-        # character width (2 for the UTF-16 text of a QStringLiteral).
+        # The string runs up to and with its terminator, a zero character of
+        # the section's character width (2 for the UTF-16 text of a
+        # QStringLiteral).
         return ("string", _terminated(obj.data[start:end], max(section.entry_size, 1)))
     if "M" in flags and section.entry_size:
-        # From where the reference points to the end of its entry: an access
-        # into the second half of a 16-byte constant reads only that half,
-        # and the linker may merge entries differently around it.
+        # The bytes run from the referenced position to the end of its entry:
+        # an access into the second half of a 16-byte constant reads only that
+        # half, and the linker may merge entries differently around it.
         return ("bytes", obj.data[start:start + section.entry_size - at % section.entry_size])
-    # Other data, which no name of its own bounds: up to the next named object
-    # of the section, with each relocated field taken out of the bytes and
-    # compared by what it reaches.
+    # Other data does not have a name that bounds it, so the bytes run up to
+    # the next named object of the section. Each relocated field is zeroed in
+    # the bytes and compared by its target.
     following = [first for first, _size, name in obj.named.get(index, []) if first > at and not name.startswith(".L")]
     stop = section.offset + min(following) if following else end
     raw = bytearray(obj.data[start:stop])
@@ -1085,9 +1120,10 @@ def object_constant(obj: ObjectFile, label: str, offset: int) -> tuple[str, Any]
 
 
 def host_relocations(image: HostImage) -> dict[int, tuple[str, Any]]:
-    """The executable's dynamic relocations by the word they relocate: a
-    relative one by the address it adds the load base to, an absolute or GOT
-    one by the symbol it names."""
+    """Return the executable's dynamic relocations, keyed by the relocated
+    word: a relative relocation as ("address", its link-time target address),
+    and an absolute or GOT relocation as ("symbol", the name of its
+    symbol)."""
     key = "relocations:" + str(image.binary)
     if key not in _GOT_TARGETS:
         found: dict[int, tuple[str, Any]] = {}
@@ -1104,10 +1140,10 @@ def host_relocations(image: HostImage) -> dict[int, tuple[str, Any]]:
 
 def same_data(image: HostImage, obj: ObjectFile, at: int, raw: bytes,
               fields: list[tuple[int, int, str, str, int]]) -> bool:
-    """Whether the host's file holds, at the link-time address at, the data an
-    object holds: the same bytes outside the relocated fields, and each field
-    relocated to the same place (the object's target, a named object or a
-    constant, at the address the host's relocation gives)."""
+    """Return whether the host's file contains, at the link-time address `at`,
+    the same data as the object: the same bytes outside the relocated fields,
+    and each field relocated to the same place (the object's target, a named
+    object or a constant, at the address given by the host's relocation)."""
     held = host_bytes(image, at, len(raw))
     if held is None:
         return False
@@ -1119,7 +1155,7 @@ def same_data(image: HostImage, obj: ObjectFile, at: int, raw: bytes,
     relocations = host_relocations(image)
     for offset, width, kind, target, addend in fields:
         if width != 8 or kind != "R_X86_64_64":
-            return False      # a relative field in data: not read here
+            return False      # this function does not read a relative field in data
         found = relocations.get(at + offset)
         if found is None:
             return False
@@ -1140,14 +1176,14 @@ def same_data(image: HostImage, obj: ObjectFile, at: int, raw: bytes,
 
 
 def _string_width(obj: ObjectFile, label: tuple[str, int]) -> int:
-    """The character width of the strings a label's section holds."""
+    """Return the character width of the strings in a label's section."""
     index = obj.labels.get(label[0], (None, 0))[0]
     return max(obj.sections[index].entry_size, 1) if index is not None else 1
 
 
 def host_bytes(image: HostImage, address: int, length: int) -> bytes | None:
-    """length bytes the executable's file holds at a link-time address, or
-    None where no section of the file holds them."""
+    """Return `length` bytes of the executable's file at a link-time address,
+    or None when the address is outside every section with file contents."""
     import elf_file  # noqa: PLC0415
     key = str(image.binary)
     if key not in _HOST_FILES:
@@ -1161,7 +1197,8 @@ def host_bytes(image: HostImage, address: int, length: int) -> bytes | None:
 
 
 def _terminated(data: bytes, width: int) -> bytes:
-    """data up to and with its first zero character of width bytes."""
+    """Return `data` up to and with its first zero character of `width`
+    bytes."""
     for at in range(0, len(data) - width + 1, width):
         if data[at:at + width] == bytes(width):
             return data[:at + width]
@@ -1174,36 +1211,39 @@ def host_string(image: HostImage, address: int, width: int = 1) -> bytes | None:
 
 
 def _instructions(image: HostImage, text: str) -> list[Instruction]:
-    """_parse's instructions alone, which is what two objects are compared
-    by."""
+    """Return only the instructions from _parse; two objects are compared by
+    these."""
     return _parse(image, text)[0]
 
 
 def text_section(name: str) -> str:
-    """The section -ffunction-sections puts a function's code in: a cold part
-    (name.cold) in .text.unlikely.<name>."""
+    """Return the section that holds a function's code under
+    -ffunction-sections: .text.<name>, or .text.unlikely.<name> for a cold part
+    (name.cold)."""
     return f".text.unlikely.{name[:-5]}" if name.endswith(".cold") else f".text.{name}"
 
 
 def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
                  object_path: pathlib.Path | None = None) -> str | None:
-    """How an object's code (objdump -d -r of its section) differs from the
-    host's (objdump -d of the linked range), or None when every instruction
-    is the same and refers to the same place.
+    """Return how an object's code (objdump -d -r of its section) differs from
+    the host's code (objdump -d of the linked range), or None when every
+    instruction is the same and refers to the same place.
 
-    A reference is the same when the host's instruction points at the address
-    the object's relocation resolves to in the host (its symbol's address plus
-    the relocation's offset), wherever the host has that symbol. Where it does
-    not have it (a library's symbol, reached through the GOT), the names and
-    offsets are compared. A host instruction that reads a word of its own GOT
-    is the same as the object's GOT relocation when the word holds that
-    symbol. A branch inside the function reaches the same instruction.
+    A reference is the same when the host's instruction points at the target
+    of the object's relocation in the host (its symbol's address plus the
+    relocation's offset), wherever the host has that symbol. Where the host
+    does not have the symbol (a library's symbol, reached through the GOT),
+    the names and offsets are compared. A host instruction that reads a word
+    of its own GOT is the same as the object's GOT relocation when the word
+    holds that symbol. A branch inside the function must reach the same
+    instruction.
 
-    A constant the compiler made, which no name tells apart, is compared by
-    what it is, read from the object (object_path) and from the executable's
-    file: a string or a number by its bytes, wherever each build put it; a
-    jump table by which instruction each entry reaches, as a local branch is.
-    Without object_path such a reference is not compared."""
+    A constant made by the compiler does not have a distinguishing name, so it
+    is compared by its contents, read from the object (object_path) and from
+    the executable's file: a string or a number by its bytes, wherever each
+    build put it, and a jump table by the instruction reached by each entry,
+    as a local branch is. Without object_path, such a reference is not
+    compared."""
     obj = object_file(object_path) if object_path is not None else None
     mine = _listing(image, object_text, obj)
     host = _listing(image, host_text)
@@ -1211,12 +1251,14 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
     if not ours:
         return f"the rebuilt object has no {what}"
     if any(item[3] in ("R_X86_64_TLSGD", "R_X86_64_TLSLD") for item in ours):
-        # The linker rewrites these sequences into fewer instructions.
+        # The linker rewrites these TLS sequences into fewer instructions, so
+        # they are not compared.
         return None
 
     def same_place(a: str, b: str) -> bool:
-        # objdump names an address by one of the names it has, such as one of
-        # a destructor's variants.
+        # objdump labels an address with one of its names, such as one of a
+        # destructor's variants, so two names are the same place when their
+        # symbols share an address.
         return bool({s.address for s in image.lookup(a)} & {s.address for s in image.lookup(b)})
 
     def same_constant(index: int) -> bool:
@@ -1226,8 +1268,8 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
         at = pointed[index]
         if constant is None or at is None:
             return False
-        # A local object the relocation reaches through its section: the same
-        # when the host points at that object's address plus the offset.
+        # A local object reached by the relocation through its section is the
+        # same when the host points at that object's address plus the offset.
         named = obj.named_at(*constant)
         if named is not None and image.lookup(named[0]):
             return at in {s.address + named[1] for s in image.lookup(named[0])}
@@ -1290,11 +1332,11 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
 
 def compare_objects(image: HostImage, base_text: str, tree_text: str, base_object: pathlib.Path,
                     tree_object: pathlib.Path, base_section: str, tree_section: str) -> str | None:
-    """How one function compiled in two objects differs (the delivery's base
-    and tree), or None: every instruction the same with the same references
-    and offsets, and every constant the compiler made the same by what it is,
-    a string or a number by its bytes and a jump table by which instruction
-    each entry reaches."""
+    """Return how one function compiled in two objects (the delivery's base
+    and tree) differs, or None when every instruction is the same with the
+    same references and offsets, and every constant made by the compiler has
+    the same contents: a string or a number the same bytes, and a jump table
+    entries that reach the same instructions."""
     base_file, tree_file = object_file(base_object), object_file(tree_object)
     base, tree = _listing(image, base_text, base_file), _listing(image, tree_text, tree_file)
     if base.instructions != tree.instructions:
@@ -1337,13 +1379,14 @@ def compare_objects(image: HostImage, base_text: str, tree_text: str, base_objec
 
 def reproduction_difference(image: HostImage, member: HostSymbol,
                             unit_object: pathlib.Path, section: str | None = None) -> str | None:
-    """How the code unit_object has for member differs from the host's copy of
-    it, or None when every instruction is the same and refers to the same
-    place (compare_code). unit_object was compiled with the build's own context
-    from the unchanged unit, so a difference means the source or the context is
-    not what the host was built from. section is where the object has the code,
-    by default the one -ffunction-sections names after the function; an alias
-    (a destructor's D1 of its D2) is in its target's."""
+    """Return how the code for `member` in `unit_object` differs from the
+    host's copy of it, or None when every instruction is the same and refers
+    to the same place (compare_code). unit_object was compiled with the
+    build's own context from the unchanged unit, so a difference means that
+    the source or the context differs from the ones used to build the host.
+    `section` is the object's section that holds the code. By default it is
+    the section that -ffunction-sections named after the function, and an
+    alias (a destructor's D1 of its D2) is in its target's section."""
     section = section or text_section(member.name)
     built = subprocess.run(["objdump", "-d", "-r", "-w", "--no-show-raw-insn", "-j", section,
                             str(unit_object)], capture_output=True, text=True, check=False)
@@ -1358,8 +1401,8 @@ def reproduction_difference(image: HostImage, member: HostSymbol,
 # Where the module goes.
 
 def host_layout(pid: int) -> tuple[int, int, list[tuple[int, int]]]:
-    """The executable's lowest and highest mapped address in the process, and
-    every mapping."""
+    """Return the executable's lowest and highest mapped address in the
+    process, and every mapping of the process."""
     exe = pathlib.Path(f"/proc/{pid}/exe")
     running = exe.stat()
     device = os.major(running.st_dev), os.minor(running.st_dev)
@@ -1379,7 +1422,8 @@ def host_layout(pid: int) -> tuple[int, int, list[tuple[int, int]]]:
 
 
 def choose_module_base(pid: int) -> tuple[int, int]:
-    """The host's base and an address below it with MODULE_RESERVE free."""
+    """Return the host's base and an address below it with MODULE_RESERVE
+    bytes free."""
     low, high, mappings = host_layout(pid)
     candidate = (low - MODULE_RESERVE - (1 << 20)) & ~0xFFFF
     while candidate > 0 and high - candidate < (1 << 31) - (1 << 24):
@@ -1424,8 +1468,9 @@ class Plan:
 
 
 def run_command(command: list[str], cwd: pathlib.Path) -> None:
-    """Runs a build step (a preprocessor, compiler or assembler run) as
-    background work (cpu_weight), and raises with its errors when it fails."""
+    """Run a build step (a preprocessor, compiler or assembler run) as
+    background work (cpu_weight), and raise BuildOracleError with its errors
+    when it fails."""
     result = run_in_background(command, cwd=cwd, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise BuildOracleError(f"{shlex.join(command[:3])} ... failed:\n{result.stderr[-4000:]}")
@@ -1433,12 +1478,12 @@ def run_command(command: list[str], cwd: pathlib.Path) -> None:
 
 def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Path,
                 build_dir: pathlib.Path, check_entries: bool = True) -> Plan:
-    """Works out the set for target in the host client is connected to,
-    rebuilds it with the change from the build in build_dir and links the
-    module, without changing the host. The core first says whether it would
-    redirect every entry member (patch.check), so a set it would refuse is
-    refused before anything is compiled; check_entries false leaves that to
-    binding."""
+    """Compute the set for `target` in the host connected to `client`, rebuild
+    it with the change from the build in `build_dir`, and link the module,
+    without changing the host. The core first reports whether it would
+    redirect every entry member (patch.check), so a set refused by the core is
+    refused before anything is compiled. With check_entries false, that check
+    is left to binding."""
     image, graph, _manifest, hello = host_evidence(client)
     pid = int(hello["pid"])
     exe = pathlib.Path(f"/proc/{pid}/exe")
@@ -1463,8 +1508,8 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
 
     sources: list[pathlib.Path] = []
     units: list[dict[str, Any]] = []
-    # Local members that a changed unit inlined into every caller, so they
-    # are built and bound with no body of their own.
+    # Local members inlined into every caller by a changed unit: they are
+    # built and bound without a body of their own.
     inlined_everywhere: set[str] = set()
     bindings: dict[str, Binding] = {}
     inlined_into: dict[str, list[str]] = {}
@@ -1478,8 +1523,9 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
         run_command(derive_unit_command(entry, "preprocess", preprocessed), entry.directory)
         text = preprocessed.read_text(errors="surrogateescape")
         holders = [m for m in found.members if m.object == output]
-        # The unit as it is, compiled the way the build compiled it, beside the
-        # changed one, to show the context still produces the host's code.
+        # The unit is also compiled unchanged, the way the build compiled it,
+        # beside the changed one, to show that the context still produces the
+        # host's code.
         unchanged = stem.with_suffix(".unchanged.o")
         reproduce = subprocess.Popen(
             background_command(derive_unit_command(entry, "compile", unchanged, source=preprocessed,
@@ -1527,12 +1573,12 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
         for member in holders:
             if extractor.take_member(member.name):
                 continue
-            # A local member that the set rebuilds is reached only through its
-            # callers, which are members of the same unit and rebuilt with it.
-            # When the changed unit inlines it into every one of them, as GCC
-            # may stop making an .isra or .constprop clone once the change
-            # makes the target bigger, those callers hold it and it needs no
-            # body of its own.
+            # A local member rebuilt by the set is reached only through its
+            # callers, and those callers are members of the same unit and are
+            # rebuilt with it. When the changed unit inlines the member into
+            # every one of them (GCC may stop making an .isra or .constprop
+            # clone once the change makes the target bigger), those callers
+            # hold its code, and it does not need a body of its own.
             if member.role == "rebuilt" and member.symbol.local:
                 inlined_everywhere.add(member.name)
                 continue
@@ -1547,9 +1593,10 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
         sources.append(extracted)
         for binding in extractor.bindings.values():
             bindings.setdefault(binding.symbol, binding)
-        # What the rebuilt unit inlined into each member: the target, or a
-        # function that held a copy of it, shows the change is in the member's
-        # own code; a member without one calls the module's copy of the target.
+        # Record, for each member, the functions inlined into it by the rebuilt
+        # unit. When the target, or a function that held a copy of it, is among
+        # them, the change is in the member's own code; a member without such
+        # a function calls the module's copy of the target.
         carriers = {target, *found.dropped}
         for dump in sorted(workdir.glob(f"unit{unit_index}.unit{unit_index}.changed.*ipa-clones")):
             for line in dump.read_text(errors="replace").splitlines():
@@ -1591,9 +1638,10 @@ def build_patch(client: Any, *, target: str, change: Change, workdir: pathlib.Pa
 
     module = workdir / f"inline_patch_{os.getpid()}_{pid}.so"
     assert context is not None
-    # The rebuilt code goes to the linker as objects, so the oracle's module
-    # build, which records the interface a host admits a module by, reads the
-    # headers of the shared part only.
+    # The rebuilt code goes to the linker as objects, so the interface record
+    # written by the oracle's module build covers only the headers of the shell
+    # source (src/agent/inline_patch_module.cpp). A host admits the module by
+    # that record.
     objects = []
     for extracted in sources:
         built = extracted.with_suffix(".o")
@@ -1631,10 +1679,11 @@ def check_module_layout(module: pathlib.Path, base: int, host_base: int) -> None
 
 def run_module(client: Any, module_id: str, request: dict[str, Any],
                timeout: float = 30) -> dict[str, Any]:
-    """Runs the request on the module under the executor agentctl's rule gives
-    it (run_generation): the one its descriptor declares, the executor of its
-    own last run, or none named, and the host decides. The client has to be
-    subscribed to operation events."""
+    """Run the request on the module under the executor chosen by agentctl's
+    rule (run_generation): the executor declared in its descriptor, else the
+    executor of its own last run. When neither exists, the request does not
+    name an executor, and the host decides. The client has to be subscribed to
+    operation events."""
     from agentctl import loaded_snippet_modules, run_generation  # noqa: PLC0415
     module = next((m for m in loaded_snippet_modules(client) if str(m.get("id")) == str(module_id)), None)
     ran = run_generation(client, module_id, module, None, None, request, timeout)
@@ -1645,8 +1694,8 @@ def run_module(client: Any, module_id: str, request: dict[str, Any],
 
 
 def bind(client: Any, plan: Plan) -> tuple[str, dict[str, Any]]:
-    """Loads the module and binds the set; returns the module id and what the
-    module reports."""
+    """Load the module and bind the set; return the module id and the module's
+    report."""
     loaded = client.request("snippet.load", {"path": str(plan.module)})
     module_id = str(loaded["moduleId"])
     return module_id, run_module(client, module_id, {"action": "bind"})
@@ -1661,7 +1710,7 @@ def status(client: Any, module_id: str) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    # Its command line is agentctl's.
+    # agentctl provides the command line for this module.
     print("inline_patch.py is a library. The command is: python3 tools/agentctl.py patch "
           "--inline <symbol> (--printf FORMAT [--arg EXPR]... | --counter | --timer)",
           file=sys.stderr)
