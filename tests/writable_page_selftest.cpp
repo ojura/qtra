@@ -1,14 +1,17 @@
-// What a write that copies everything and cannot restore the permission leaves.
+// This test checks the state left by a write that copies the whole gateway and
+// then fails to restore the page's permission.
 //
-// Its own process, because it installs a gateway and gateways are permanent.
-// There is one prepared entry here, so a test that consumes it cannot share a
-// process with tests that need that entry as the compiler left it.
+// The test runs in a process of its own, because it installs a gateway and
+// gateways are permanent. There is one prepared entry here, so a test that
+// uses it up must not share a process with tests that need that entry as the
+// compiler left it.
 //
 // The write has one outcome that changes bytes without finishing: the whole
-// gateway is copied and the mapping cannot be made executable again. Nothing
-// copies part of an instruction stream. So the entry holds a complete, working
-// gateway, and what is wrong is a page that should not be writable, which is
-// reported and needs no code write and nothing stopped to repair.
+// gateway is copied and the page's permission is not restored. The write does
+// not copy part of an instruction stream in any outcome. So the entry holds a
+// complete, working gateway, and the only fault is a page that should not be
+// writable. That fault is reported, and repairing it needs neither a code
+// write nor a stop of the other threads.
 
 #include "agent/entry_hotpatch.h"
 #include "agent/patch_area.h"
@@ -45,9 +48,8 @@ bool approximatelyEqual(const float a, const float b)
     return std::fabs(a - b) < 0.0001F;
 }
 
-// Allows the mapping to be made writable and refuses to put it back, which is
-// the order that leaves the bytes changed after the caller has been told the
-// write failed.
+// Allows the mapping to be made writable and refuses to put it back. In that
+// order, the bytes are changed and the caller is told that the write failed.
 int failRestoreProtect(void* address, std::size_t length, int protection)
 {
     if ((protection & PROT_WRITE) != 0) {
@@ -76,15 +78,16 @@ CubeStepOutput replacementStep(const CubeStepInput* input) noexcept
     return output;
 }
 
-// A policy that makes the site unusable for exactly as long as it holds
-// execution.
+// A quiescence policy that makes the site unusable for exactly as long as it
+// holds execution.
 //
-// Installing checks the site twice: once with everything parked, in the form
-// that answers without allocating, and again afterwards to say why when the
-// first said no. Between those two the lease is released, so the site can
-// become usable again in between, and then the second check has nothing to
-// report. That is the state this stages, by scribbling on the prepared area
-// while the lease exists and putting it back when the lease goes.
+// Installing checks the site twice: once with every thread parked, in the form
+// that answers without allocating, and again afterwards to give the reason
+// when the first check refused. The lease is released between the two checks,
+// so the site can become usable again in between, and the second check then
+// finds the site usable. This policy creates that state: it writes over the
+// prepared area while the lease exists and puts the bytes back when the lease
+// goes.
 class BreaksTheSiteWhileParked : public runtime_agent::Quiescer {
 public:
     class Lease : public runtime_agent::QuiescenceLease {
@@ -158,11 +161,11 @@ int main()
 
     std::string error;
 
-    // First, the refusal that has nothing lasting to report.
+    // First, the refusal whose cause does not last.
     //
-    // This runs before the install below because it writes nothing: the site is
-    // usable again by the time it returns, and the entry is as the compiler left
-    // it, which is what the rest of this needs.
+    // This runs before the install below because it does not leave a change
+    // behind: the site is usable again by the time it returns, and the entry
+    // is as the compiler left it, as the rest of this test needs.
     {
         BreaksTheSiteWhileParked awkward(site.patchAddress);
         const runtime_agent::LiveTextWriteAdmission staged(
@@ -194,12 +197,13 @@ int main()
               && installed.installedUnder->provider() == std::string(quiet.name()),
           "and what admitted the write kept with it");
 
-    // The original still runs, because the slot names the continuation.
+    // The original still runs, because the slot holds the continuation's
+    // address.
     const CubeStepOutput throughGateway = cube_step_builtin(&input);
     check(approximatelyEqual(throughGateway.angle_degrees, before.angle_degrees),
           "the original still runs through it");
 
-    // And it works as a gateway: selecting a replacement is a store.
+    // The gateway also works: selecting a replacement is a single store.
     runtime_agent::PatchBinding binding;
     check(faulted.bind(reinterpret_cast<void*>(&replacementStep), 1, binding, error),
           error.empty() ? "a replacement can be selected through it" : error.c_str());
@@ -213,8 +217,8 @@ int main()
     check(approximatelyEqual(restored.angle_degrees, before.angle_degrees),
           "and puts the original back");
 
-    // A later caller finds the same entry, still saying the same thing about
-    // its page.
+    // A later caller finds the same entry, and the entry still reports the
+    // same state of its page.
     runtime_agent::PatchManager& successor = registry.forEntry(site.entry);
     check(&successor == &faulted, "asking for this entry again gives the same manager");
     check(successor.status().mappingLeftWritable

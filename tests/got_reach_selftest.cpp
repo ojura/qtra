@@ -1,19 +1,20 @@
-// Reaching a function in a library this build does not produce, and owning the
-// redirect once it is reached.
+// This test reaches a function in a library not produced by this build, and
+// keeps the redirect under the registry's control once the function is
+// reached.
 //
-// The entry patcher needs space reserved at a function's entry, which means
-// building the object that defines it. Qt's libraries are not ours to build, so
-// nothing that needs preparation reaches them.
+// The entry patcher needs space reserved at a function's entry, and reserving
+// it means building the object that defines the function. This build does not
+// build Qt's libraries, so a mechanism that needs that preparation does not
+// reach them.
 //
 // A call from one object into another loads its destination from a slot in the
-// caller's own table, and the relocation that fills it belongs to the caller. So
-// this redirects what Qt calls without Qt being involved, without a byte of
-// anybody's code changing, and without stopping anything.
+// caller's own table, and the relocation that fills the slot belongs to the
+// caller. So this test redirects Qt's calls without involving Qt, without
+// changing a byte of anybody's code, and without stopping a thread.
 //
-// What it does not do, and the reason this is a narrower claim than replacing
-// an entry: it redirects the calls one object makes. Calls made inside the
-// library that defines the function, or from a third object, still reach the
-// original.
+// The claim is narrower than replacing an entry: the test redirects the calls
+// made by one object. Calls made inside the library that defines the function,
+// or from a third object, still reach the original.
 
 #include "agent/got_registry.h"
 #include "agent/got_site.h"
@@ -54,18 +55,18 @@ void check(const bool condition, const char* what)
 
 int replacementCalls = 0;
 
-// What the slot held before it was redirected, which is what a replacement is
-// given to chain to.
+// The slot's value from before the redirect. A replacement is given this value
+// to chain to.
 using Allocator = void* (*)(std::size_t);
 Allocator originalAllocator = nullptr;
 
-// Forwards to what was captured from the slot, and not to malloc by name.
+// Forwards to the function captured from the slot, not to malloc by name.
 //
-// Those need not be the same function. Something may have interposed on the
-// allocator this object calls, or it may be resolved in a different namespace,
-// so calling by name would forward to whatever this executable resolves and
-// quietly test something else. Chaining through what the slot held is the thing
-// the backend promises a replacement can do.
+// Those need not be the same function. Another library may have interposed on
+// the allocator called by this object, or the allocator may be resolved in a
+// different namespace, so a call by name would forward to the executable's own
+// resolution and test something else. The backend promises that a replacement
+// can chain through the slot's original value.
 extern "C" void* countingMalloc(const std::size_t bytes)
 {
     ++replacementCalls;
@@ -80,17 +81,17 @@ extern "C" void* alsoCountingMalloc(const std::size_t bytes)
     return originalAllocator != nullptr ? originalAllocator(bytes) : nullptr;
 }
 
-// Deliberately without the marker an indirect branch may land on, which the
-// rest of this file has because it is built with branch protection.
+// Built on purpose without the landing pad for indirect branches. The rest of
+// this file is built with branch protection and has landing pads.
 extern "C" __attribute__((nocf_check)) void* unmarkedMalloc(const std::size_t bytes)
 {
     return originalAllocator != nullptr ? originalAllocator(bytes) : nullptr;
 }
 
 // A function reached only through stored addresses: the two words of
-// word_table, which the loader relocates to hold its address in a
-// position-independent executable. Called through the table, so the calls
-// read the words each time.
+// word_table. In a position-independent executable, the loader relocates both
+// words to hold the function's address. The function is called through the
+// table, so the calls read the words each time.
 __attribute__((noinline)) int wordTarget(const int x)
 {
     return x + 1;
@@ -103,7 +104,8 @@ __attribute__((noinline)) int otherWordTarget(const int x)
 
 int (*volatile wordTable[2])(int) = {&wordTarget, &wordTarget};
 
-// What a replacement on a packed word chains to, by the binding it was given.
+// A replacement on a packed word chains to this function, taken from its
+// binding.
 using WordFunction = int (*)(int);
 WordFunction packedOriginal = nullptr;
 WordFunction stackedOriginal = nullptr;
@@ -138,9 +140,9 @@ extern "C" std::size_t countingStrlen(const char* text)
     return length;
 }
 
-// Lets the page be made writable and refuses to put it back, which is the order
-// that leaves the slot naming the replacement after the caller has been told the
-// write did not finish.
+// Lets the page be made writable and refuses to put it back. In that order,
+// the slot holds the replacement's address after the caller has been told that
+// the write did not finish.
 int failRestoreProtect(void* address, std::size_t length, int protection)
 {
     if ((protection & PROT_WRITE) != 0) {
@@ -152,10 +154,10 @@ int failRestoreProtect(void* address, std::size_t length, int protection)
 
 // Refuses to make the page writable while refusingWrites is set.
 //
-// A registry keeps its permission call for life, so the switch lives here: the
-// binding is made while this behaves, and the release is attempted while it does
-// not, which is the order that leaves a slot naming a replacement the registry
-// has been asked to let go of.
+// A registry keeps its permission call for life, so the switch is here: the
+// binding is made while this call works, and the release is attempted while it
+// refuses. In that order, the slot still holds the replacement's address after
+// the registry was asked to release the replacement.
 std::atomic<bool> refusingWrites{false};
 
 int switchableProtect(void* address, std::size_t length, int protection)
@@ -179,18 +181,19 @@ int main()
 
     std::printf("a call Qt makes, redirected without rebuilding Qt\n");
 
-    // Warmed before anything is resolved. A slot the loader has not bound yet
-    // holds its resolver stub, and resolving refuses that, so asking first
-    // would skip this test for a reason that has nothing to do with whether the
-    // mechanism works.
+    // The allocator is called before anything is resolved. A slot not yet
+    // bound by the loader holds its resolver stub, and resolving refuses that
+    // stub, so resolving first would skip this test for a reason unrelated to
+    // whether the mechanism works.
     QByteArray warm = QByteArray("warm the allocator").toBase64();
     check(!warm.isEmpty(), "QtCore works before anything is touched");
 
     runtime_agent::GotSite site;
     if (!runtime_agent::resolveGotSlot(qtCore, "malloc", site, error)) {
-        // Skipping is only right where this Qt does not call malloc through a
-        // slot at all. Any other failure is this failing, and treating them
-        // alike is how a test reports success for never having run.
+        // A skip is right only where this Qt does not call malloc through a
+        // slot at all. Any other failure is a failure of this test, because
+        // treating the two alike would let a test report success without
+        // having run.
         std::string listing;
         const std::vector<runtime_agent::CallableSymbol> callable =
             runtime_agent::callableSymbols(qtCore, listing);
@@ -211,8 +214,8 @@ int main()
           "the slot belongs to QtCore, named as the loader knows it");
     check(site.caller.known(), "and the resolve handed back an identity to quote later");
 
-    // Built before the redirect, so encoding it afterwards is the only thing
-    // being measured and nothing counts the setup.
+    // The input is built before the redirect, so the count measures only the
+    // encoding afterwards and does not include the setup.
     const QByteArray input(4096, 'x');
     const int before = replacementCalls;
 
@@ -227,14 +230,15 @@ int main()
     }
     check(bound.original == site.resolved, "the binding names what the loader put there");
 
-    // What this executable allocates goes through its own table, which nothing
-    // touched, so it must still reach the real one. This is the limitation
-    // stated as a measurement: the redirect belongs to one caller, and anyone
-    // reporting it as replacing a function for the process would be wrong.
+    // This executable's allocations go through its own table, and the test did
+    // not change that table, so they must still reach the real malloc. This
+    // measures the limitation: the redirect belongs to one caller, and a
+    // report that it replaced the function for the whole process would be
+    // wrong.
     //
-    // The size is volatile and the allocation is written to, because a compiler
-    // is entitled to delete an allocation whose result nobody uses, and this
-    // would then pass without a call having happened.
+    // The size is volatile and the allocation is written to, because a
+    // compiler may delete an allocation whose result is not used, and the
+    // check would then pass without a call.
     volatile std::size_t wanted = 64;
     auto* mine = static_cast<char*>(std::malloc(wanted));
     check(mine != nullptr, "this executable can still allocate");
@@ -265,8 +269,8 @@ int main()
     std::printf("a second binding on the same slot, released out of order\n");
     {
         // Resolving again now reads the replacement. The registry captured the
-        // original on the first bind and does not look again, which is what
-        // stops the replacement becoming the thing a restore puts back.
+        // original on the first bind and does not read the slot again, so a
+        // restore puts back the original and not the replacement.
         runtime_agent::GotSite second;
         check(runtime_agent::resolveGotSlot(qtCore, "malloc", second, error),
               "the slot resolves again while it is redirected");
@@ -290,8 +294,8 @@ int main()
         check(secondReplacementCalls > secondBefore && replacementCalls == firstBefore,
               "and reaches the newest binding only");
 
-        // Releasing the one underneath, which is not selected, must change
-        // nothing about what the slot names.
+        // The binding underneath is not selected, so releasing it must leave
+        // the slot's value as it is.
         const bool buriedReleased = registry.unbind(bound.id, 1, error);
         check(buriedReleased,
               buriedReleased ? "the buried binding releases" : error.c_str());
@@ -346,14 +350,14 @@ int main()
 
     std::printf("a redirect spanning a bound slot and an unbound one\n");
     {
-        // Three of this process's libraries end in "caller.so". Two reach malloc
-        // through a slot the loader filled in before anything ran; the third
-        // reaches it by a call nothing here has made, so its slot still holds
-        // the resolver stub.
+        // Three of this process's libraries have names that end in
+        // "caller.so". Two reach malloc through a slot filled in by the loader
+        // before anything ran. The third reaches malloc through a call not
+        // made yet in this process, so its slot still holds the resolver stub.
         //
-        // Answering with the two would be a partial redirect reported as a whole
-        // one, and the third would reach the original as soon as something calls
-        // it.
+        // An answer with only the two would report a partial redirect as a
+        // whole one, and the third library would reach the original as soon as
+        // something calls it.
         std::vector<runtime_agent::GotSite> spanning;
         std::string spanError;
         const bool resolved = runtime_agent::resolveGotSlots(
@@ -415,12 +419,14 @@ int main()
 
     std::printf("a store that lands and a permission that does not come back\n");
     {
-        // The slot names the replacement and the page is still writable. A
-        // caller told only that the write failed would report the call as not
-        // redirected while it is, so the two are told apart.
+        // The slot holds the replacement's address and the page is still
+        // writable. A caller told only that the write failed would report the
+        // call as not redirected while it is redirected, so the result tells
+        // the two apart.
         //
-        // Its own registry, because this one deliberately cannot put the
-        // permission back and the shared one must not be left that way.
+        // The case uses a registry of its own, because this registry's
+        // permission call fails on purpose when it puts the permission back,
+        // and the shared registry must not be left that way.
         runtime_agent::GotRegistry awkward(&failRestoreProtect);
         runtime_agent::GotSite site3;
         std::string protectError;
@@ -445,8 +451,8 @@ int main()
                       && (nowIs & PROT_WRITE) != 0,
                   "which the kernel agrees with");
 
-            // Put back with a working permission call, so nothing after this
-            // runs with a writable table.
+            // Restored with a working permission call, so the rest of the test
+            // does not run with a writable table.
             check(runtime_agent::restoreGotSlot(site3).complete(),
                   "and a working restore puts both the value and the page back");
             check(runtime_agent::pageProtectionOf(site3.slot, nowIs, readError)
@@ -460,9 +466,10 @@ int main()
 
     std::printf("a release that cannot be published leaves the binding live\n");
     {
-        // The slot has to name the replacement for the release to need a store
-        // at all, so it is bound with a working permission call and released
-        // through a registry that cannot make the page writable.
+        // The slot has to hold the replacement's address for the release to
+        // need a store at all, so the slot is bound with a working permission
+        // call and released through a registry whose permission call refuses
+        // to make the page writable.
         runtime_agent::GotSite site4;
         std::string why;
         if (runtime_agent::resolveGotSlot(qtCore, "malloc", site4, why)
@@ -490,8 +497,8 @@ int main()
             check(after.selectedBinding == held.id,
                   "under the binding that still owns it");
 
-            // The point of not committing the release: it can be asked for
-            // again once the permission call works.
+            // The release is not committed, so it can be asked for again once
+            // the permission call works.
             refusingWrites.store(false, std::memory_order_release);
             why.clear();
             check(stubborn.unbind(held.id, 11, why),
@@ -507,10 +514,11 @@ int main()
 
     std::printf("naming a caller that could be more than one\n");
     {
-        // Two objects are loaded whose names end in the same characters, and
-        // both call malloc through a slot. Asking by that suffix has to say it
-        // cannot choose, because taking the first would be a choice nobody
-        // made and the caller could not see that there had been one.
+        // Two loaded objects have names that end in the same characters, and
+        // both call malloc through a slot. A query by that suffix has to
+        // report that it is ambiguous, because taking the first object would
+        // make a choice for the caller, and the caller could not see that a
+        // choice was made.
         const runtime_agent::CallerQuery ambiguous =
             runtime_agent::CallerQuery::byName("no_plt_caller.so");
 
@@ -531,8 +539,8 @@ int main()
             check(!(many[0].caller == many[1].caller),
                   "the two are told apart by where they are loaded, not by name");
 
-            // Naming one exactly gets that one, which is what an identity from
-            // an earlier resolve is for.
+            // A query with one object's exact name gets that object, and an
+            // identity from an earlier resolve is used for such a query.
             const runtime_agent::CallerQuery exact =
                 runtime_agent::CallerQuery::exactly(many.front().caller);
             runtime_agent::GotSite named;
@@ -605,8 +613,9 @@ int main()
                   && wordTable[0](1) == 2,
               "released, both words hold the function's address again");
 
-        // A word something other than the loader wrote is refused at the first
-        // binding on it, which would otherwise take that value as the original.
+        // A word written by something other than the loader is refused at the
+        // first binding on it; otherwise the binding would take that value as
+        // the original.
         wordTable[1] = &otherWordTarget;
         std::vector<runtime_agent::GotSite> again;
         runtime_agent::GotBinding refused;
@@ -625,8 +634,9 @@ int main()
               "left as it was");
         wordTable[1] = &wordTarget;
 
-        // Named by the dynamic symbol: wordTarget has none, so the name is
-        // refused with the way to give its address.
+        // A request by dynamic symbol: wordTarget does not have a dynamic
+        // symbol, so the name is refused, and the refusal says how to give its
+        // address.
         check(!runtime_agent::resolveGotSlots(main, "&_Z10wordTargeti", again, wordError)
                   && wordError.find("&0x<address>") != std::string::npos,
               "a function without a dynamic symbol is asked for by its address");
@@ -635,7 +645,8 @@ int main()
     std::printf("the words holding a function's address in an object whose relocations are packed\n");
     {
         // librelr_words.so, linked with -z pack-relative-relocs, keeps its two
-        // words in DT_RELR, with no addend in the relocation: the file holds it.
+        // words in DT_RELR. The relocation does not contain an addend; the
+        // addend is in the file.
         const runtime_agent::CallerQuery packed = runtime_agent::CallerQuery::byName("librelr_words.so");
         char spelled[64];
         std::snprintf(spelled, sizeof spelled, "&0x%lx",
@@ -663,8 +674,9 @@ int main()
             check(bound && relrWordsCall(index, 1) == 1008,
                   bound ? "a packed word is redirected" : why.c_str());
 
-            // The word now holds the replacement, and is found again by what
-            // the file holds there, so a second binding stacks on it.
+            // The word now holds the replacement, and the word is found again
+            // by the file's value at that place, so a second binding stacks on
+            // it.
             runtime_agent::GotSite again;
             runtime_agent::GotBinding second;
             const bool stacked = runtime_agent::resolveGotSlot(packed, named, again, why)

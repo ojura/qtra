@@ -349,8 +349,8 @@ int main(int argc, char** argv)
         CHECK(readers.access().writerEpoch != 0);
 
         // Break the second index lookup by changing the handle on the record
-        // listed last. Staging must destroy the copy it already made without
-        // consuming any installed loader reference or changing the selection.
+        // listed last. Staging must destroy the copy made so far without
+        // dropping any installed loader reference or changing the selection.
         const auto last = history->list().last().toObject().value(QStringLiteral("id")).toString().toULongLong();
         auto* inconsistent = history->module(last);
         CHECK(inconsistent);
@@ -431,7 +431,8 @@ int main(int argc, char** argv)
         }
         CHECK(calls == 2);
         // New writes do not update the old records. The records stay alive
-        // for immutable legacy callback attribution, not as a rollback copy.
+        // because old callbacks still use them to identify their module; they
+        // are not a copy kept for rollback.
         CHECK(before->lastAttemptedExecutor == QStringLiteral("changed after refusal"));
         checkSaved(*after, id, handles[0], original, &prefix, target.get(), target.get());
         target.reset();
