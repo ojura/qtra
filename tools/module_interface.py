@@ -932,14 +932,14 @@ def same_code(installed: Path, built: Path) -> dict:
     # to load it is the host's decision.
     for data, which in ((a, "the installed file"), (b, "the built file")):
         try:
-            elf_file.sections(data)
+            for section in elf_file.sections(data):
+                elf_file.section_contents(data, section)
         except (elf_file.ElfError, struct.error, ValueError, IndexError) as error:
             return {"same": False, "identical": False, "differs": [f"{which} is not an ELF object: {error}"],
                     "deciding": [f"{which} is not an ELF object: {error}"]}
     differs: list[str] = []
     mapped = lambda data: {s.name: s for s in elf_file.sections(data) if s.flags & elf_file.SHF_ALLOC}
-    def contents(data: bytes, section: elf_file.Section) -> bytes:
-        return b"" if section.type == elf_file.SHT_NOBITS else data[section.offset:section.offset + section.size]
+    contents = elf_file.section_contents
     def shape(section: elf_file.Section) -> tuple:
         return section.type, section.flags, section.address, section.size
     ma, mb = mapped(a), mapped(b)
