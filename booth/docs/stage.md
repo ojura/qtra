@@ -670,146 +670,166 @@ the dance suite checks the scene's text in each act, the tram's sign included.
 python3 -m unittest discover -s booth/tests -p test_stage.py -v
 ```
 
-The integration test owns an Xvfb display, qtra process, and HTTP fixture, and
-checks their display, PID and private service port before input. It rejects host
-display mode and supplies the service URL before stage construction. It
-exercises atomic state replacement, caption dwell and deduplication, recovery
-from invalid JSON, real named-action changes, native search and request widgets,
-multiline chat and dedications, query restoration, failed-send retries, stale
-search replies, fixed Magic box bounds, real Enter/Shift+Enter/Escape keyboard behavior,
-incoming replies, recall failure/racing edits/idempotent recovery, explicit
-descriptive search and stale resolution, scoped cursor dimensions, compact footer
-bounds, and complete stage release. The idle-return test waits for the actual
-two-minute quiet interval and checks that an incoming DJ reply resets it.
-Every private host runs with glibc filling freed memory with a pattern, and with
-its per-thread cache, which skips that fill, turned off. A stage or dance
-generation whose teardown touches a destroyed object then crashes the host in
-the test that releases it, instead of corrupting the heap without a sign;
-`test_stage_release_during_a_chat_scroll_keeps_the_host_alive` releases the
-stage while a chat scroll is running.
-The keyboard checks use `xdotool`
-on the test's private X display. Set
-`PARTY_STAGE_CAPTURE` to an absolute PNG path to inspect the private window; the
-same run also writes `native-ux-search.png` and `native-ux-empty.png` beside it.
-It also writes `native-artwork-queue.png` from the cover/control fixture. The
-private tests cover stale artwork, cache/response bounds, separate durable/read
-marks, explicit attributed playback, no retry after uncertain dispatch, and a
-delayed canonical HTTP reply racing a newer state file.
-The follow-up fixtures also read actual XFixes cursor pixels through a stationary
-click/busy/disabled transition, exercise Ctrl+P/Ctrl+K, reject stale exact-draft
-intent cues, expire unchanged LLM leases and cancel stale result thumbnails.
-`python3 -m unittest discover -s booth/tests -p test_window_toggle.py -v` runs the
-separate private Ctrl+Tab/F11 lifecycle fixture.
+The integration test starts its own Xvfb display, qtra process and HTTP
+fixture, and checks their display, PID and private service port before it
+sends input. It refuses the host's display mode, and it passes the service URL
+before the stage is constructed. It tests the atomic replacement of the state
+file, how long captions stay and that each shows once, the recovery from
+invalid JSON, changes to the real scene actions, the native search and request
+widgets, multiline chat and dedications, the restoring of a query, retries
+after a failed send, stale search replies, the fixed bounds of the Magic box,
+the real keyboard behaviour of Enter, Shift+Enter and Escape, incoming replies,
+a recall that fails, a recall that races an edit and an idempotent recovery,
+the explicit descriptive search and its stale results, the cursor's sizes in
+its scope, the bounds of the compact footer, and the complete release of the
+stage. The idle-return test waits for the actual quiet interval of two minutes
+and checks that an incoming DJ reply restarts it.
+Every private host runs with glibc filling freed memory with a pattern, and
+with glibc's per-thread cache turned off, because that cache skips the fill.
+A stage or dance generation whose teardown touches a destroyed object then
+crashes the host in the test that releases it, instead of corrupting the heap
+unnoticed; `test_stage_release_during_a_chat_scroll_keeps_the_host_alive`
+releases the stage while a chat scroll is running.
+The keyboard checks use `xdotool` on the test's private X display. Set
+`PARTY_STAGE_CAPTURE` to an absolute PNG path to inspect the private window;
+the same run also writes `native-ux-search.png` and `native-ux-empty.png`
+beside that file, and `native-artwork-queue.png` from the fixture for covers
+and controls. The private tests cover stale artwork, the bounds of the cache and
+of responses, the separation of durable work marks from read marks, explicit
+playback commands marked with their source, that an uncertain dispatch is not
+retried, and a delayed HTTP reply from the service that races a newer state
+file. Other fixtures read the actual cursor pixels through XFixes while the
+pointer stays still over a click, a busy state and a disabled state, exercise
+Ctrl+P and Ctrl+K, check that a stale intent bound to an exact draft is
+rejected, let unchanged LLM leases expire, and cancel stale result thumbnails.
+`python3 -m unittest discover -s booth/tests -p test_window_toggle.py -v` runs
+the separate private fixture for the life cycle of the Ctrl+Tab and F11
+bindings.
 
 ## Procedural dance act
 
 `booth/stage/dance.cpp` is an independent GUI module that submits its actors
-to the shared scene compositor. It follows the free main pane's bounds; the
-permanent guest panel and captions keep their screen-space layout. The fleet
-and dancers share scene depth. The first act combines
-a faceted disco ball, a perspective neon floor, slowly sweeping lights and up to
-24 larger confetti pieces drifting over the whole stage. The second act uses flowing ribbons and orbiting records.
-The third adds six larger conga robots led by a smiling vinyl record in a party
-hat; speaker bodies, antennae, arms and legs dance along a winding floor trail.
-The fourth is a stadium wave with eight large speaker-robots and occasional
-four-second OPA/BIS scorecards with soft fades. Fewer floor tiles and mirror-ball
-facets keep the large silhouettes readable on a 15-inch laptop.
+to the shared scene compositor. It follows the bounds of the free main pane,
+while the guest panel, open at all times, and the captions keep their layout in
+screen space. The fleet and the dancers share the scene's depth. The first act
+combines a faceted disco ball, a neon floor in perspective, slowly sweeping
+lights and up to 24 larger pieces of confetti drifting over the whole stage.
+The second act has flowing ribbons and orbiting records. The third adds six
+larger conga robots, led by a smiling vinyl record in a party hat; their
+speaker bodies, antennae, arms and legs dance along a winding trail on the
+floor. The fourth is a stadium wave of eight large robots with speaker bodies,
+with occasional four-second OPA and BIS scorecards that fade in and out
+softly. The floor has fewer tiles and the mirror ball fewer facets, so the
+large silhouettes stay readable on a 15-inch laptop.
 
-The fifth is a circular **kolo**: eight large robots share hand positions around
-a closed ring, step together and rotate with depth ordering. The sixth is a blue
-tram with six dancing robot passengers, a moving city backdrop, turning wheels
-and the destination display **SLJEDEĆA: REFREN**. Both are procedural drawings in
-the same bounded scene; they require no image downloads or extra audio source.
+The fifth is a circular **kolo**: eight large robots hold hands in a closed
+ring, step together and turn, drawn in the order of their depth. The sixth is
+a blue tram with six dancing robot passengers, a moving city backdrop, turning
+wheels and the destination display **SLJEDEĆA: REFREN**. Both are procedural
+drawings in the same bounded scene, and they do not need image downloads or
+another audio source.
 
-Actual `nowPlaying` occurrence, URI, title and artist select the song artwork.
-The props are listed once, in `booth/plugins/song-themes.json`: each with its
-id, the Croatian name `/motiv` takes, whether it is held or worn, and the title
-words that pick it. A title holding every word of one group picks that prop, the
-first in the file's order winning; unmatched songs take the props marked
-`rotation` in turn. The stage modules embed the file when they are built and the
-party service reads it, so a new or renamed prop is a change to that file and a
-rebuild of the two modules. Prop colors change with each new song; progress
-updates, searches and queue edits leave the currently playing song's art alone.
-The song key and revision survive a module reload. Native status exposes
-`theme`, `automaticTheme`, `themeSource`, `songKey` and `songRevision` for the DJ
-to coordinate captions. `themeSource` is `automatic` or `cue`.
+The song artwork is chosen from the actual `nowPlaying` occurrence, URI, title
+and artist. The props are listed once, in `booth/plugins/song-themes.json`,
+each with its id, the Croatian name accepted by `/motiv`, whether it is held or
+worn, and the title words that pick it. A title that contains every word of one
+group picks that group's prop, and when several groups match, the first in the
+file's order wins. Songs without a match take the props marked `rotation` in
+turn. The build embeds the file in the stage modules and the party service
+reads it, so adding or renaming a prop takes a change to that file and a
+rebuild of the two modules. The props' colours change with each new song;
+progress updates, searches and queue edits leave the art of the song playing
+as it is. The song key and revision survive a module reload. The native status
+includes `theme`, `automaticTheme`, `themeSource`, `songKey` and
+`songRevision`, so the DJ can coordinate captions with the art. `themeSource`
+is `automatic` or `cue`.
 
 Status lists the props as `propThemes`, each held or worn. A worn prop, the
-headphones, is drawn around the carrier's head box: a cup over each side of the
-head and the band above it. A held prop is drawn upward from a grip at its base,
-and its extent is measured from its own drawing each frame. It keeps clear of
-its carrier's head and body, of everything the act publishes as a keep-clear
-region (its other performers, its scenery and its text, see below) and of the
-props placed before it. Each frame the dance decides who stands where (its
-cast), the regions, and then every prop's place, before it draws anything; the
-drawing, the regions and the placement read the same cast. A held prop is tried
-beside the body on the carrying hand's side, then on the other side, then raised
-above the head on either side, at each of the scales from 1.35 down to 0.45; the
-first free place wins. The side and pose it had last frame are tried first, so a
-prop changes hands only when its place is taken. Where nothing is free, the
-place with the least overlap wins and its collisions are named. The carriers are
-the disco and streamers fans, the stadium's two front-row fans in the middle and
-conga robots 0 and 3; the tram's passengers carry nothing. The fans and robots
-that toast hold a cocktail whatever the song's theme. Status reports every
-placement of the last frame under `props`: the carrier, theme, `carry`, side,
-pose, scale, grip, the prop, head and body boxes in pixels and the regions it
-collides with, with `clear` for a held prop and `fits` for a worn one, and the
-regions under `keepClear`. A worn prop goes where its carrier's head goes, so
-it is judged by its fit, and whatever crosses it is still named. The dance test
-draws every theme on every act and checks each held prop against its carrier,
-every region and every other prop, and each worn prop's fit.
+headphones, is drawn around the box of its carrier's head: a cup over each
+side of the head and the band above it. A held prop is drawn upward from a
+grip at its base, and its extent is measured from its own drawing in each
+frame. It keeps clear of its carrier's head and body, of every keep-clear
+region published by the act (its other performers, its scenery and its text,
+see below), and of the props placed before it. In each frame, before it draws
+anything, the dance decides where each performer is (its cast), then the
+regions, and then the place of every prop; the drawing, the regions and the
+placement all read the same cast. A held prop is tried beside the body on the
+side of the carrying hand, then on the other side, then raised above the head
+on either side, at each of the scales from 1.35 down to 0.45, and the first
+free place wins. The side and the pose from the previous frame are tried first,
+so a prop changes hands only when its place is taken. When every place
+overlaps something, the place with the least overlap wins, and the status lists
+its collisions. The carriers are the fans of the disco and the streamers acts,
+the stadium's two fans in the middle of the front row, and conga robots 0 and
+3; the tram's passengers do not carry a prop. The fans and robots that toast
+hold a cocktail whatever the song's theme. Status reports every placement of
+the last frame under `props`: the carrier, the theme, `carry`, the side, the
+pose, the scale, the grip, the boxes of the prop, the head and the body in
+pixels, and the regions that overlap the prop, with `clear` for a held prop
+and `fits` for a worn one; it lists the regions under `keepClear`. A worn prop
+goes where its carrier's head goes, so the status judges it by its fit, and it
+still lists every region that crosses the prop. The dance test draws every
+theme on every act, and checks each held prop against its carrier, every region
+and every other prop, and each worn prop's fit.
 
-An optional `scene.songVisual` selects an existing prop without rebuilding:
-`{"trackUid":"the-current-occurrence-uid","theme":"compass"}`, naming one of
-the props' ids. The UID must match the actual current
-occurrence; a prepared cue for another queued occurrence waits without changing
-the current art. Clear with `null` or omit the field to restore automatic art.
-Unknown themes also fall back to automatic art in the renderer. Cue changes leave
-the song revision and act clock intact. An unreadable state file retains the last
-accepted art, including through a module reload. A valid state with no current
-track shows the remembered automatic motif until a matching occurrence returns.
+The optional `scene.songVisual` selects an existing prop without a rebuild:
+`{"trackUid":"the-current-occurrence-uid","theme":"compass"}`, with `theme`
+set to the id of one of the props. The UID must match the actual current
+occurrence; a cue prepared for another queued occurrence waits and leaves the
+current art as it is. Set the field to `null`, or leave it out, to return to
+the automatic art. The renderer also uses the automatic art for an unknown
+theme. A change of the cue leaves the song revision and the act's clock as
+they are. When the state file cannot be read, the dance keeps the last accepted
+art, also through a module reload. A valid state without a current track shows
+the remembered automatic motif until a matching occurrence comes back.
 
-The visuals are reusable starting material, with runtime selection and extension
-procedures in [the visual plugin seed](../plugins/visuals.md).
+The visuals are reusable starting material, and
+[the visual plugin seed](../plugins/visuals.md) describes how to select and
+extend them at run time.
 
-The launcher loads it with `stateFile` and `agentSocket`. One asynchronous local
-socket subscribes to the existing `audio.beat` events; the module never opens an
-audio device or controls playback. Beat strength gently lifts the geometry's
-brightness, with a 0.55-second decay. The act is drawn for every frame the cube
-renders, about 60 per second, and stops while the window is hidden. No
-full-screen flashes or blur passes are used. Status reports frames, received
-beats, connection state and paint time.
+The launcher loads the dance with `stateFile` and `agentSocket`. One
+asynchronous local socket subscribes to the existing `audio.beat` events; the
+module does not open an audio device or control playback. The beat's strength
+gently raises the brightness of the geometry, with a decay of 0.55 seconds. The
+act is drawn for every frame rendered by the cube, about 60 per second, and
+stops while the window is hidden. The act does not use full-screen flashes or
+blur passes. Status reports the frames, the beats received, the connection's
+state and the paint time.
 
-Disco, streamers, conga and stadium retain the current song's large held motif
-and the party toast. Kolo keeps both hands linked; the tram shows passengers
-dancing inside its windows.
+Disco, streamers, conga and stadium keep the current song's large held motif
+and the party toast. In the kolo, the robots keep both hands linked; the tram
+shows its passengers dancing inside its windows.
 
-`act:"auto"` advances the six forms every **60 seconds**, independently of the
-service's slower background scene changes. The order is `disco`, `streamers`,
-`conga`, `stadium`, `kolo`, `tram`. `act` with any of those names holds that form
-until automatic mode is selected again. `startAct` selects the first form while
-keeping automatic mode, for example `{"act":"auto","startAct":"kolo"}`.
-Optional `formSeconds` accepts a whole number from 1 to 600 for deliberate cadence
-changes. `clockSeconds` sets the acts' clock, a number from 0 to 1000000, so a
-test can reach a moment of an act, such as the stadium card showing from 1 to 5
-seconds of every 22. Rotation continues with an unchanged or temporarily
-unreadable state file. Status exposes `availableActs`, `formation`,
+`act:"auto"` moves through the six forms every **60 seconds**, independent of
+the service's slower changes of the background scene. The order is `disco`,
+`streamers`, `conga`, `stadium`, `kolo`, `tram`. `act` set to one of those
+forms holds it until automatic mode is selected again. `startAct` selects the
+first form and keeps automatic mode, for example
+`{"act":"auto","startAct":"kolo"}`. The optional `formSeconds` accepts a whole
+number from 1 to 600, to change the interval deliberately. `clockSeconds` sets
+the acts' clock to a number from 0 to 1000000, so a test can reach a chosen
+moment of an act; the stadium card, for example, shows from second 1 to second
+5 of every 22. The rotation goes on when the state file is unchanged or cannot
+be read for a while. Status includes `availableActs`, `formation`,
 `formIntervalMs`, `nextActAt` and `clockSeconds`.
-Releasing or hot-reloading this module removes only
-its scene owner, timers and event connection; the audio and request-panel modules stay
-running. Use the GUI executor. The current choice survives a module reload in
-the dance's handover entry, together with the remaining form interval.
+Releasing or hot-reloading this module removes only its scene owner, its timers
+and its event connection; the audio module and the stage with its request
+panel keep running. The module runs on the GUI executor. The dance's handover
+entry keeps the current choice across a module reload, together with the time
+left in the current form.
 
-Run `python3 -m unittest discover -s booth/tests -p test_dance.py -v` for the
-private-display lifecycle, synthetic audio-event and occurrence-cue regressions,
-plus the new kolo/tram rendering, independent clock, manual hold and reload cases.
-These tests own their display, host, HTTP fixture and synthetic beat socket.
-The photograph case reads the composited screen with ImageMagick's `import`,
-because a window grab paints the front layer itself, and checks that confetti
-cover a grey photograph without darkening it.
+`python3 -m unittest discover -s booth/tests -p test_dance.py -v` runs the
+regression tests for the module's life cycle on a private display, for
+synthetic audio events and for occurrence cues, and the cases for the kolo and
+tram drawings, the independent clock, the manual hold and the reload. These
+tests start their own display, host, HTTP fixture and socket of synthetic
+beats. The photograph case reads the composited screen with ImageMagick's
+`import`, because a grab of the window paints the front layer itself, and
+checks that the confetti cover a grey photograph without darkening it.
 For [visual previews](../plugins/visuals.md#build-and-preview-silently), use
-`booth/tests/capture_booth.py`. It runs the manifest with the audio visual; the
-isolated dance fixture omits that module and shows the demo cube.
+`booth/tests/capture_booth.py`. It runs the manifest with the audio visual,
+while the isolated dance fixture leaves that module out and shows the demo
+cube.
 
 ## Shared scene depth
 
