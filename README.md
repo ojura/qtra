@@ -854,142 +854,147 @@ python3 tools/agentctl.py snippet \
   build/release/agent_snippet_kangaroo_planet.so --executor render --request '{}'
 ```
 
-Each face becomes an Australian landscape that keeps the hue the widget gave
-it: pink salt lakes on the magenta face, eucalypt woodland on the green one,
-Mitchell grass plains on the yellow one, coastal heath on the blue one, red
-dunes and spinifex on the red one, and a white salt crust on the cyan one. Every
-face has a billabong and grass that the mob grazes down and that grows back,
-all but the salt crust have gum trees, and the grassland has a kangaroo road
-sign. The kangaroos hop, graze on five legs
-with the tail and forepaws planted, drink, lick their forearms, box, and thump
-the ground when something startles them, after which the whole mob bolts. One
-mother carries a joey that looks out of her pouch when she is settled. Another
-has a joey at foot that dives into her pouch at an alarm and climbs out again
-when things are calm.
+Each face becomes an Australian landscape and keeps its original hue: pink salt
+lakes on the magenta face, eucalypt woodland on the green one, Mitchell grass
+plains on the yellow one, coastal heath on the blue one, red dunes and spinifex
+on the red one, and a white salt crust on the cyan one. Every face has a
+billabong and grass; the mob grazes the grass down, and it grows back. Every
+face except the salt crust has gum trees, and the grassland has a kangaroo road
+sign. The kangaroos hop, graze on five legs with the tail and forepaws planted,
+drink, lick their forearms, box, and thump the ground when something startles
+them, and then the whole mob bolts. One mother carries a joey that looks out of
+her pouch when she is settled. Another has a joey at foot that dives into her
+pouch at an alarm and climbs out again when the mob is calm.
 
-The motion is not scripted. It is the physics of a uniform solid cube turning on
-a fixed axle:
+The motion is computed from the physics of a uniform solid cube that turns on a
+fixed axle:
 
 - Gravity is the cube's own, computed exactly in `snippets/cube_gravity.h`. It
   points at the centre only along the lines through face centres, edges and
-  corners, and everywhere else tilts toward the nearest face centre. Measured
-  against gravity a face is a bowl: walking from its centre to an edge climbs
-  as far as 0.28 half-sides of height would at the centre's gravity. The
-  kangaroos lean into that slope, the water lies at the centres, and the grass
-  and the trees grow along the local "up", which leans near an edge.
-- The kangaroos are simulated in the cube's own frame, which turns. A body in it
-  feels a centrifugal push away from the axle, a Coriolis force sideways to its
-  motion, and, while the spin rate changes, an Euler force as the ground turns
-  under it. Hops curve, and the hop planner aims off to allow for it.
-- The billabongs are level surfaces of gravity plus the centrifugal term. The
-  one level that holds the planet's water is solved for every time the spin
-  changes, so when the spin rises the water runs off the faces nearest the axle
-  and onto the faces furthest from it, until on a fast planet it lies in long
-  lakes across the parts of each face furthest from the axle. Water stands only
-  where the ground holds it down with at least a quarter of the surface
-  gravity: the lowest potential on a spinning planet is where that hold is
-  weakest, and water allowed to collect wherever it was merely positive stood
-  up in walls.
+  corners, and everywhere else it tilts toward the nearest face centre.
+  Measured against gravity, a face is a bowl: walking from its centre to an
+  edge gains as much potential energy as climbing 0.28 half-sides at the
+  centre's gravity. The kangaroos lean into that slope, and the water collects
+  at the centres. The grass and the trees grow along the local "up", and near
+  an edge "up" leans toward the edge.
+- The kangaroos are simulated in the cube's own rotating frame. A body in that
+  frame feels a centrifugal push away from the axle, a Coriolis force sideways
+  to its motion, and, while the spin rate changes, an Euler force as the ground
+  turns under it. Hops therefore curve, and the hop planner aims to one side to
+  allow for the curve.
+- The billabongs lie on equipotential surfaces of gravity plus the centrifugal
+  term. The snippet solves for the level that holds the planet's water whenever
+  the spin changes, so as the spin rises, the water runs off the faces nearest
+  the axle and onto the faces furthest from it, and on a fast planet it lies in
+  long lakes across the parts of each face furthest from the axle. Water
+  collects only where the ground holds it down with at least a quarter of the
+  surface gravity, because the lowest potential on a spinning planet is where
+  that hold is weakest: water that collected wherever the hold was merely
+  positive would form walls.
 
-Spin the cube up with `Ctrl++` and the planet loses its hold on the mob, corners
-first. With the default gravity of 14 at a face centre:
+When you spin the cube up with `Ctrl++`, the planet's gravity stops holding the
+mob, at the corners first. With the default gravity of 14 at a face centre:
 
 | spin | presses from 75 deg/s | what happens |
 | --- | --- | --- |
 | 75 deg/s | 0 | near the face centres gravity already tilts by up to 24 degrees |
-| 101 deg/s | 1 | the jolt startles the mob, which stampedes |
+| 101 deg/s | 1 | the jolt startles the mob, and it stampedes |
 | 137 deg/s | 2 | the corners furthest from the axle can no longer hold anything |
 | 185 deg/s | 3 | 15% of the surface cannot hold anything, and the kangaroos hunker down instead of hopping |
 | 249 deg/s | 4 | 60% of the surface cannot hold anything, and the mob is thrown into space |
 
-A kangaroo thrown off tumbles away and a few seconds later is dropped back over
-the face that holds best, from as high up as the planet will still pull it
-down. Slow the cube down and the mob is back within seconds.
+A kangaroo that is thrown off tumbles away, and a few seconds later the snippet
+drops it over the face that holds best, from as high up as the planet will
+still pull it down. When you slow the cube down, the mob returns within
+seconds.
 
-The planet answers the mob. Every push-off and landing changes a kangaroo's
-angular momentum about the axle, and the planet takes the opposite change,
-because the axle is fixed and that component is conserved between them. The
-snippet binds its own step function with `patch_bind`, since the step function
-owns the angle, and adds the spin the mob handed over; the cube's motor then
-pulls the rate back to its setting over a few seconds. A stampede turns the
-planet by up to about 10 deg/s. `inertia` sets how heavy the planet is against
-the mob. Its default of 40 already exaggerates how little a real planet would
-notice; small values make it lively.
+The mob's motion changes the planet's spin. Every push-off and landing changes
+a kangaroo's angular momentum about the axle, and the planet takes the opposite
+change, because the axle is fixed and that component is conserved between
+them. The snippet binds its own step function with `patch_bind`, because the
+step function owns the angle, and adds the spin transferred from the mob; the
+cube's motor then returns the rate to its setting over a few seconds. A
+stampede changes the planet's spin by up to about 10 deg/s. `inertia` sets the
+planet's moment of inertia about its axle. Its default of 40 already makes the
+planet react far more than a real planet would; smaller values make it react
+even more.
 
-The planet turns on its own axle at the cube's set rate, plus a share of
-whatever a step function bound before it does to that rate. The binding calls
-the step function it displaced and keeps that function's tint and scale, so the
-beat visualizer still pulses the planet's size and colour with the music. Of
-its kicks to the rate, `spinShare` passes on a share, 0.5 by default, through a
-lag of 0.06 seconds, so a beat arrives as a surge and not as a jolt. A jolt is
-what startles the mob: the alarm goes on how sudden a change is, and an animal
-in the air is thrown by it. Under a song at 3.7 beats a second with the cube
-set to 162 deg/s, the default speeds the planet up by about 40 deg/s with a
-surge of about 10 on each beat, and in two simulated minutes 4 kangaroos are
-flung and 2 alarms go off. Passing the kicks on whole and at once, the planet
-reaches 291 deg/s, 54 are flung and an alarm goes off every eight seconds,
-which is as often as the mob allows itself one. `{"spinShare": 0}` keeps the
-planet at the set rate, and `1` passes everything on, still softened. The same
-share applies to a patch that changes the rate, such as the wobble, which
-halves it.
+The planet turns on its own axle at the cube's set rate, plus a share of the
+rate change made by a step function bound before it. The binding calls that
+earlier step function and keeps its tint and scale, so the beat
+visualizer still pulses the planet's size and colour with the music.
+`spinShare`, 0.5 by default, is the fraction of that function's rate changes
+passed on to the planet, and each change is passed on through a lag of 0.06
+seconds, so a beat arrives as a surge instead of a jolt. A jolt startles the mob: the
+alarm depends on how sudden a change is, and a jolt throws an animal that is in
+the air. With a song at 3.7 beats a second and the cube set to 162 deg/s, the
+default share speeds the planet up by about 40 deg/s, with a surge of about
+10 deg/s on each beat, and in two simulated minutes 4 kangaroos are flung and 2
+alarms go off. When the kicks are passed on whole and without the lag, the
+planet reaches 291 deg/s, 54 kangaroos are flung, and an alarm goes off every
+eight seconds, the minimum interval between the mob's alarms.
+`{"spinShare": 0}` keeps the planet at the set rate, and `1` passes on all of
+the change, still smoothed by the lag. The same share applies to a patch that
+changes the rate; the wobble patch, for example, halves it.
 
-It uses three seams, each for what it owns:
+The snippet uses three mechanisms, each for one part of the state:
 
-| seam | what it is used for |
+| mechanism | use |
 | --- | --- |
-| the widget's vertex buffer | the planet draws all six faces itself, so the widget's cube is displaced and claimed like the other mesh replacements, and they refuse each other |
+| the widget's vertex buffer | the planet draws all six faces itself, so it displaces and claims the widget's cube like the other mesh replacements, and the planet and the other mesh replacements refuse each other |
 | `frameRendered` | the scene, drawn while the context is current |
-| a host patch binding | the angle, which is where the mob's pushes become spin |
+| a host patch binding | the angle; the mob's pushes change the spin through it |
 
-Two rules carry over to any snippet that simulates something in the turning
-cube's frame:
+Two rules apply to any snippet that simulates something in the turning cube's
+frame:
 
-- **Read the rate from the turn, not from the angle.** The drawn angle moves
-  without anything turning when the cube is reset, when `angleDegrees` is set
-  or when a snippet nudges it, and the step function returns its angle modulo
-  360, so one tick of every revolution reads as a turn of almost -360 degrees.
-  Read as a rate, either one gives a single frame a spin of thousands of
+- **Read the rate from the turn, not from the angle.** The drawn angle changes
+  without any rotation when the cube is reset, when `angleDegrees` is set, or
+  when a snippet nudges it, and the step function returns its angle modulo 360,
+  so one tick in every revolution looks like a turn of almost -360 degrees. If
+  either change is read as a rate, a single frame gets a spin of thousands of
   degrees a second, and the centrifugal term at that rate throws everything off
-  the planet within the frame. The snippet takes the rate from its own step
-  function's record of each turn, unwrapped. It falls back to the drawn angle,
-  ignoring one-frame jumps, only when a binding made later stops calling it.
-- **Measure momentum at the rate the velocity was measured against.** While the
-  spin changes, the Euler force shoves anything in the air. That shove is a
-  change of frame, not a push. Measuring an airborne body's momentum at one rate
-  at both ends of a step reads the shove as momentum gained and bills the planet
-  for it, and the bill speeds up a planet that is already speeding up, so the
-  loop runs away. An early version of this snippet did exactly that and reached
-  67,000 deg/s. `kangaroo_sim.h` uses the rate at each end of the step.
+  the planet within that frame. The snippet takes the rate from its own step
+  function's record of each turn, unwrapped. It uses the drawn angle, ignoring
+  one-frame jumps, only when a binding made later stops calling it.
+- **Measure momentum against the same rate as the velocity.** While the spin
+  changes, the Euler force accelerates every body in the air. That acceleration
+  is an effect of the rotating frame and not a real push. If an airborne body's
+  momentum is measured at one rate at both ends of a step, the frame's effect
+  appears as momentum gained, and the planet takes the opposite change. That
+  change speeds up a planet that is already speeding up, so the feedback loop
+  diverges. `kangaroo_sim.h` uses the rate at each end of the step.
 
-Installing the planet also docks a control panel beside the cube, and adds a
-Kangaroo panel entry (`Ctrl+Shift+D`, `actionKangarooPanel`) to the Cube menu
-that shows and hides it. The panel goes when the planet does.
+Installing the planet also docks a control panel beside the cube and adds a
+Kangaroo panel entry (`Ctrl+Shift+D`, `actionKangarooPanel`) to the Cube menu;
+the entry shows and hides the panel. The panel is removed together with the
+planet.
 
-| part | what it does |
+| part | function |
 | --- | --- |
-| Planet | what the planet is turning at and where that comes from (the cube's setting, the share of the visualizer's change, the mob's push), a button that calms the spin to 75 deg/s, and sliders for `spinShare` and the planet's weight |
-| Camera | Ride with the planet, which turns the camera with the planet so it holds still on screen, and Reset the camera. Dragging the cube orbits the camera, the wheel zooms, and a double click resets it |
-| Mob | thump an alarm, start a bout, bring back the lost, and throw any kangaroo at a chosen speed; a throw at a kangaroo in mid-hop waits for it to land. A table lists every kangaroo with what it is doing, which face it is on, and its hops, flings and wins, and a line below counts flings, returns, bouts, alarms and how much of the water is on the ground |
-| Scene | the number of kangaroos, gravity, water and seed, applied together by Rebuild the scene; and the equipotential lines and both kinds of events |
-| Take the planet off | puts the cube back, the same as unchecking its menu entry |
+| Planet | the planet's spin rate and its sources (the cube's setting, the share of the visualizer's change, the mob's push), a button that resets the spin to 75 deg/s, and sliders for `spinShare` and the planet's weight |
+| Camera | Ride with the planet turns the camera with the planet so that the planet is still on screen, and Reset the camera resets it. Dragging the cube orbits the camera, the wheel zooms, and a double click resets the camera |
+| Mob | buttons to thump an alarm, start a bout, bring back the lost kangaroos, and throw any kangaroo at a chosen speed; a throw at a kangaroo in mid-hop waits until it lands. A table lists every kangaroo with its activity, its face, and its hops, flings and wins, and a line below it counts flings, returns, bouts, alarms and the share of the water on the ground |
+| Scene | settings for the number of kangaroos, gravity, water and seed, applied together by Rebuild the scene, and switches for the equipotential lines and both kinds of events |
+| Take the planet off | restores the cube, the same as unchecking its menu entry |
 
-The widget has no camera of its own: `paintGL()` and every overlay build their
-view from the same fixed distance. What they all share is the widget's
-projection matrix, so the camera is folded into that: the snippet writes
-projection × camera × the widget's own translation undone. The widget's draw
-and every overlay then see the scene from wherever the camera is, without any
-of them knowing. Riding with the planet adds the inverse of the planet's
-rotation to the camera, so the picture holds still while the planet still
-spins under the physics; the sun stays fixed in space, so day and night still
-sweep across the faces. The step function writes the camera for the angle it
-is about to hand the widget, so a riding camera stays exactly with the planet,
-and the frame hook writes it again in case the window was resized, since
-`resizeGL()` rewrites the projection. Taking the planet off puts the widget's
-own projection back. The camera is in `snippets/projection_camera.h`, which the
-tesseract uses too.
+The widget does not have a camera of its own: `paintGL()` and every overlay
+build their view from the same fixed distance. They all use the widget's
+projection matrix, so the snippet puts the camera into that matrix: it writes
+projection × camera × the inverse of the widget's own translation. The
+widget's draw call and every overlay then show the scene from the camera's
+position, without any change to their code. Riding with the planet adds the
+inverse of the planet's rotation to the camera, so the picture is still while
+the planet keeps spinning in the simulation; the sun stays fixed in space, so
+day and night still move across the faces. The step function writes the
+camera for the angle that the step function returns, so a camera that rides
+with the planet follows it exactly. The frame hook writes the camera again in
+case the window was resized, because `resizeGL()` rewrites the projection.
+Removing the planet restores the widget's own projection. The camera code is in
+`snippets/projection_camera.h`, and the tesseract uses it too.
 
 Every control has an object name beginning with `kangaroo`, so the semantic API
-can work the panel too: `object.invoke` with `click` presses a button, and
+can operate the panel too: `object.invoke` with `click` presses a button, and
 `object.set` on `value` moves a slider or a spin box.
 
 ```bash
@@ -1003,19 +1008,19 @@ Requests:
 
 | request | effect |
 | --- | --- |
-| `{}` | install, or report what the mob is doing |
-| `{"status": true}` | every kangaroo with its position, activity and tallies, the water on each face, and the planet's spin |
+| `{}` | install, or report the mob's activity |
+| `{"status": true}` | reports every kangaroo with its position, activity and tallies, the water on each face, and the planet's spin |
 | `{"alarm": true}` | the biggest adult thumps an alarm and the mob bolts |
 | `{"box": true}` | the two nearest males start a bout |
-| `{"throw": "Big Red"}` | throws that kangaroo off the ground; `throwSpeed` sets how hard, default 4.5 |
+| `{"throw": "Big Red"}` | throws that kangaroo off the ground; `throwSpeed` sets the speed, default 4.5 |
 | `{"mob": 6, "gravity": 14, "water": 0.05, "seed": 1}` | rebuilds the scene with that many kangaroos (1 to 12), that gravity at a face centre, that depth of water at a face centre at rest, and that seed |
-| `{"inertia": 40}` | the planet's moment of inertia about its axle |
-| `{"spinShare": 0.5}` | how much of what a step function bound before this one does to the cube's rate reaches the planet, from 0 to 1 |
+| `{"inertia": 40}` | sets the planet's moment of inertia about its axle |
+| `{"spinShare": 0.5}` | sets the fraction, from 0 to 1, of the rate changes made by a step function bound before this one that is passed on to the planet |
 | `{"contours": false}` | hides the equipotential lines drawn on the ground |
 | `{"events": false}`, `{"hopEvents": true}` | stops the events below, or adds one per hop |
-| `{"recall": true}` | drops every kangaroo lost in space back onto the planet, if a face can hold them |
-| `{"syncCamera": true}` | the camera rides with the planet; `false` frees it again without the picture jumping |
-| `{"orbit": [30, -10]}`, `{"distance": 8}`, `{"resetCamera": true}` | turns the camera by degrees across and up, sets its distance from the planet's centre, or puts it back |
+| `{"recall": true}` | returns every kangaroo lost in space to the planet, if a face can hold them |
+| `{"syncCamera": true}` | makes the camera ride with the planet; `false` releases it without a jump in the picture |
+| `{"orbit": [30, -10]}`, `{"distance": 8}`, `{"resetCamera": true}` | turns the camera by degrees across and up, sets its distance from the planet's centre, or resets it |
 | `{"restore": true}`, `{"toggle": true}` | as for the other scene snippets |
 
 The events are `kangaroo.flung`, `kangaroo.returned`, `kangaroo.alarm`,
@@ -1027,11 +1032,11 @@ when `hopEvents` is on:
 python3 tools/agentctl.py --timeout 12 events --prefix kangaroo.
 ```
 
-The kangaroos are not meshes. `kangaroo_rig.h` turns a pose (crouch, leg swing,
-body pitch, tail, head and arms) into about thirty-five rounded cones, and the
-fragment shader ray marches their smooth union inside each animal's bounding
-box and writes the depth of the surface it finds, so they hide and are hidden
-correctly.
+The kangaroos are drawn without meshes. `kangaroo_rig.h` turns a pose (crouch,
+leg swing, body pitch, tail, head and arms) into about thirty-five rounded
+cones, and the fragment shader ray-marches their smooth union inside each
+animal's bounding box and writes the depth of the first surface hit by the
+ray, so the kangaroos occlude other geometry and are occluded by it correctly.
 
 The physics, the rig and the mob need only the standard library
 (`cube_gravity.h`, `kangaroo_math.h`, `kangaroo_rig.h`, `kangaroo_sim.h`), so
@@ -1040,13 +1045,14 @@ gravity with numerical integration over the solid, with finite differences of
 the potential, with Poisson's and Laplace's equations, with the cube's symmetry
 and with the point-mass limit; checks that flight conserves the Jacobi
 integral and that the water keeps its volume under spin; and runs the mob for
-simulated minutes, including with the planet's answer fed back into it under
-spin-ups and beat-like kicks, which is the loop that once ran away.
+simulated minutes, also with the planet's response fed back into the mob under
+spin-ups and beat-like kicks. That feedback loop diverges when momentum is
+measured at a single rate.
 
 ### A tesseract
 
 `agent_snippet_tesseract` turns the cube into a tesseract, the
-four-dimensional cube, and turns it through the fourth dimension:
+four-dimensional cube, and rotates it through the fourth dimension:
 
 ```bash
 python3 tools/agentctl.py snippet \
@@ -1054,35 +1060,37 @@ python3 tools/agentctl.py snippet \
 ```
 
 A tesseract is the set of points whose four coordinates all lie in [-1, 1]. It
-has 16 corners, 32 edges, 24 square faces and 8 cubic cells, each cell the part
-where one coordinate is pinned at +1 or -1. Each cell has its own colour in
-every view. The six that pin x, y or z keep the hue of the cube's face in that
-direction, and the two that pin w, which the cube has no face for, are warm
-white and orange.
+has 16 corners, 32 edges, 24 square faces and 8 cubic cells; each cell is the
+part where one coordinate is fixed at +1 or -1. Each cell has its own colour in
+every view. The six cells that fix x, y or z keep the hue of the cube's face in
+that direction, and the two cells that fix w are warm white and orange, because
+the cube does not have a face in the w direction.
 
-The cube's own spin drives the turning. A rotation in four dimensions turns a
-plane, not an axis, and there are six coordinate planes; each turns at some
-multiple of the cube's angle, so `Ctrl++` and `Ctrl+-` speed the tesseract up
-and slow it down, and pausing the cube holds it still. By default xw and yz
-turn together at the same rate, a double rotation under which every point
-moves and the cells turn inside out in a steady cycle: the small inner cube
-grows into the big outer one while the outer one shrinks through the middle.
+The tesseract's rotation follows the cube's own spin. A rotation in four
+dimensions turns a plane, not an axis, and there are six coordinate planes;
+each turns at some multiple of the cube's angle, so `Ctrl++` and `Ctrl+-` speed
+the tesseract up and slow it down, and pausing the cube stops it. By default,
+the xw and yz planes turn together at the same rate. In this double rotation
+every point moves, and the cells turn inside out in a steady cycle: the small
+inner cube grows into the big outer one while the outer one shrinks through
+the middle.
 
-It can be shown three ways:
+The snippet shows the tesseract in one of three views:
 
-| view | what it shows |
+| view | description |
 | --- | --- |
-| perspective | divided by distance along w, the way a photograph divides by depth: the cell nearest the eye in w is the big outer cube, the furthest is the small inner one, and the six between them are the frustums joining them. Edges are thicker and brighter nearer the eye in w |
-| stereographic | the corners pushed onto the three-sphere and projected from its pole, which keeps angles: the edges are arcs of great circles and come out as circular arcs, and the cells are curved |
-| slice | the exact cross-section by a hyperplane sweeping through the tesseract, which is what a being in three dimensions would see as it passed through their space. Each face of the solid is cut from one cell and has that cell's colour |
+| perspective | the coordinates are divided by the distance along w, as a photograph divides by depth: the cell nearest the eye in w is the big outer cube, the furthest is the small inner one, and the six between them are the frustums that join them. Edges are thicker and brighter nearer the eye in w |
+| stereographic | the corners are projected radially onto the three-sphere and then projected from its pole. This projection preserves angles: the edges are arcs of great circles and appear as circular arcs, and the cells are curved |
+| slice | the exact cross-section by a hyperplane that sweeps through the tesseract. A being in three dimensions would see this cross-section as the tesseract passed through their space. Each face of the solid is cut from one cell and has that cell's colour |
 
 The slice is computed exactly. The cross-section of a convex polytope is
 convex, each of its faces is the cut through one cell, and a cell's cut is the
-polygon where the hyperplane crosses that cube's edges, so the solid is built
-cell by cell in `snippets/tesseract_math.h`. Which solid it is depends on how
-the hyperplane meets the tesseract:
+polygon formed by the hyperplane's intersections with that cell's edges, so
+the solid is built cell by cell in `snippets/tesseract_math.h`. The solid
+depends on whether the hyperplane first meets a cell, a face, an edge or a
+corner of the tesseract:
 
-| cut | what the sweep shows |
+| cut | solids in the sweep |
 | --- | --- |
 | cell first | a cube, the same all the way through |
 | face first | a square prism, longest at the middle |
@@ -1093,54 +1101,56 @@ the hyperplane meets the tesseract:
 The corner-first sweep pauses at the middle and a quarter of the way in from
 each end. The octahedron and the tetrahedron through four corners exist only
 at exactly those cuts, and a sweep that passed straight through would show
-each for less than a frame. Each time the slice becomes a different solid it
-publishes a `tesseract.slice` event with the solid's name and its corner, edge
-and face counts:
+each for less than a frame. Each time the slice becomes a different solid, the
+snippet publishes a `tesseract.slice` event with the solid's name and its
+corner, edge and face counts:
 
 ```bash
 python3 tools/agentctl.py --timeout 30 events --prefix tesseract.
 ```
 
-Installing it docks a panel beside the cube, with a Tesseract panel entry in
-the Cube menu (`Ctrl+Shift+H`, `actionTesseractPanel`) that shows and hides it.
-The panel has the view, the cut and where it is, the turning rate of each
-plane with three presets (the double rotation, xw alone, and holding still),
-and Take the tesseract off; its controls' object names begin with
-`tesseract`. Dragging the cube orbits the camera, the wheel zooms, and a double
-click resets it, through the same camera as the kangaroo planet. Like the
-planet, it displaces the widget's mesh and claims it, so it and the other mesh
-replacements refuse each other. A record of the cube's originals that another
-of them left behind is not its to overwrite, so after taking one of them off,
-`stash.drop` the key the refusal names before installing the tesseract.
+Installing the tesseract docks a panel beside the cube and adds a Tesseract
+panel entry to the Cube menu (`Ctrl+Shift+H`, `actionTesseractPanel`); the
+entry shows and hides the panel. The panel has controls for the view, the cut
+and its position, the turning rate of each plane with three presets (the
+double rotation, xw alone, and no rotation), and a Take the tesseract off
+button; its controls' object names begin with `tesseract`. Dragging the cube
+orbits the camera, the wheel zooms, and a double click resets the camera; the
+tesseract uses the same camera code as the kangaroo planet. Like the planet,
+the tesseract displaces and claims the widget's mesh, so the tesseract and the
+other mesh replacements refuse each other. A record of the cube's original
+vertices left by another mesh replacement belongs to that snippet, and
+`stash_put` refuses to let the tesseract overwrite it. After removing one of
+the other mesh replacements, drop the key given in the refusal with
+`stash.drop` before installing the tesseract.
 
 Requests:
 
 | request | effect |
 | --- | --- |
-| `{}` | install, or report what it is showing |
-| `{"view": "slice"}` | `perspective`, `stereographic` or `slice` |
-| `{"direction": "corner"}` | `cell`, `face`, `edge`, `corner` (or `vertex`), or `turning` |
+| `{}` | install, or report the current view |
+| `{"view": "slice"}` | selects the view: `perspective`, `stereographic` or `slice` |
+| `{"direction": "corner"}` | selects the cut: `cell`, `face`, `edge`, `corner` (or `vertex`), or `turning` |
 | `{"sweep": false, "position": 0}` | stops sweeping and holds the cut at a position from -1 to 1; 0 is the middle |
-| `{"rates": {"xw": 1, "yz": 1}}` | the turning rate of each plane named, in units of the cube's own spin, from -2 to 2 |
+| `{"rates": {"xw": 1, "yz": 1}}` | sets the turning rate of each plane given, in units of the cube's own spin, from -2 to 2 |
 | `{"faces": false}`, `{"corners": false}`, `{"events": false}` | hides the cells' glass or the corners, or stops the events |
 | `{"orbit": [30, -10]}`, `{"distance": 8}`, `{"resetCamera": true}` | moves the camera |
 | `{"status": true}`, `{"restore": true}`, `{"toggle": true}` | as for the other scene snippets |
 
-`tesseract_selftest` checks that the rotations stay rotations and the
-projections land where they should; that each cut above is the solid named,
-with the octahedron and both tetrahedra regular and the truncated tetrahedron
-halfway from the middle to the four-corner cut the Archimedean one, every edge
-the same length; and that two thousand random cuts are each a closed, convex,
-outward-facing solid with one face per cell.
+`tesseract_selftest` checks that the rotations remain rotations and that the
+projections map points to the expected places; that each cut above produces
+the solid listed for it, with the octahedron and both tetrahedra regular, and
+with the truncated tetrahedron halfway from the middle to the four-corner cut
+being the Archimedean one, every edge the same length; and that two thousand
+random cuts each produce a closed, convex, outward-facing solid with one face
+per cell.
 
 ### Soliloquies and intermissions
 
-`agent_snippet_soliloquy_intermission` performs in captions over the cube: cards
-of text that fade in and out across the bottom of the view, the window's title,
-the cube's speed eased up or down, and a red curtain that closes across the
-view. It carried a demo of this tooling for a guest: an intermission while the
-tesseract was being built, an apology after the crash fixed in `ebf88cf`, and an
-epilogue.
+`agent_snippet_soliloquy_intermission` plays short scripts in captions over the
+cube. A script shows cards of text that fade in and out across the bottom of
+the view, and it can also change the window's title, ease the cube's speed up
+or down, and close a red curtain across the view.
 
 ```bash
 python3 tools/agentctl.py snippet \
@@ -1150,28 +1160,29 @@ python3 tools/agentctl.py snippet \
 
 | request | effect |
 | --- | --- |
-| `{"play": "soliloquy"}` | the apology for the About box crash, in verse; the cube slows to 18 deg/s while it is spoken |
-| `{"play": "intermission"}` | warm-ups about four dimensions and a quiz, looping until stopped |
-| `{"play": "epilogue"}` | a closing speech that brings the cube to rest and ends with the curtain closed |
-| `{"guest": "...", "host": "..."}` | the names the scripts address |
-| `{"cards": [{"text": "...", "ms": 6000, "effect": "actionMobiusRing"}], "loop": false, "curtainAtEnd": false}` | a script of your own; text is rich text, and `{frames}` and `{turns}` are filled in from the running cube; with `curtainAtEnd` it ends as the epilogue does, with the cube brought to rest and the curtain closed |
-| `{"title": "..."}`, `{"restoreTitle": true}` | the window's title |
+| `{"play": "soliloquy"}` | an apology in verse for the About box crash; the cube slows to 18 deg/s while it plays |
+| `{"play": "intermission"}` | warm-up cards about four dimensions and a quiz, repeated until stopped |
+| `{"play": "epilogue"}` | a closing speech that stops the cube and ends with the curtain closed |
+| `{"guest": "...", "host": "..."}` | the names of the guest and the host, used in the scripts |
+| `{"cards": [{"text": "...", "ms": 6000, "effect": "actionMobiusRing"}], "loop": false, "curtainAtEnd": false}` | a script of your own; `text` is rich text, and `{frames}` and `{turns}` are replaced with values from the running cube; with `curtainAtEnd`, the script ends as the epilogue does, with the cube stopped and the curtain closed |
+| `{"title": "..."}`, `{"restoreTitle": true}` | sets or restores the window's title |
 | `{"ramp": {"to": 0, "seconds": 4, "easing": "out"}}` | eases the cube's speed; easing is `in`, `out` or `inout` |
-| `{"curtain": "close"}`, `{"curtain": "open"}` | the curtain, which thanks the guest once it has closed |
-| `{"stop": true}` | ends the current script and puts back the title and the speed |
+| `{"curtain": "close"}`, `{"curtain": "open"}` | closes or opens the curtain; the closed curtain shows a thank-you to the guest |
+| `{"stop": true}` | ends the current script and restores the title and the speed |
 
-A card can name a menu entry in `effect`, and that entry is switched on while
-the card shows and off when a card without it comes up. The intermission uses
-the entries of the Möbius ring, pillow mode, the orbiting sphere and the jack
-in the box, through their own handlers, so it shows whichever of those snippets
-are loaded and skips the rest. Pillow mode and the jack replace the mesh, and
-each refuses while the other holds its claim; their records are kept under
-different keys, so they can take turns.
+A card's `effect` can contain the object name of a menu entry. That entry is
+switched on while the card is shown and switched off when a card without it
+appears. The intermission switches the entries of the Möbius ring, pillow
+mode, the orbiting sphere and the jack in the box through their own handlers,
+so it shows the snippets among those that are loaded and skips the others.
+Pillow mode and the jack both replace the mesh, and each refuses to install
+while the other holds its claim; their records are kept under different keys,
+so they can be switched on one after the other.
 
 An Intermission entry in the Cube menu (`Ctrl+Shift+I`, `actionIntermission`)
-starts and stops the intermission. Releasing the module ends whatever is
-playing, takes the caption and the curtain away, and puts the title and the
-speed back:
+starts and stops the intermission. Releasing the module ends the script that
+is playing, removes the caption and the curtain, and restores the title and
+the speed:
 
 ```bash
 python3 tools/agentctl.py call snippet.release --params '{"moduleId":1}'
