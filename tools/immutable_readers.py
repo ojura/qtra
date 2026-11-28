@@ -1,4 +1,5 @@
-"""Check linked uses of a named immutable object before giving readers a new copy."""
+"""Check the linked uses of an immutable object that has a symbol, before its
+readers are given a new copy."""
 from __future__ import annotations
 
 import re
@@ -15,7 +16,8 @@ _NORETURN = {"__stack_chk_fail", "__cxa_throw", "_Unwind_Resume",
              "_ZSt17__throw_bad_allocv", "_ZSt20__throw_length_errorPKc"}
 _GPR = re.compile(r"r(?:[abcd]x|[sb]p|[sd]i|[89]|1[0-5])$")
 _ABSOLUTE = re.compile(r"\$?0x([0-9a-f]+)(?:\(.*\))?$")
-# Accept instructions whose general-purpose register uses are explicit.
+# The instructions matched here use general-purpose registers only through
+# their explicit operands.
 _EXPLICIT = re.compile(r"(?:mov[bwlq]?|mov[sz][bwlq][wlq]|movabs[q]?|movdqu|movdqa|movups|movaps|lea[qwl]?|"
                        r"(?:add|sub|adc|sbb|inc|dec|neg|not|and|or|xor|test|cmp|sh[lr]|sa[lr]|"
                        r"ro[lr]|push|pop|bt|xchg)[bwlq]?|(?:set|cmov)[a-z]+|nop[wql]?|endbr64)$")
@@ -46,14 +48,20 @@ def reads_memory(operation: str, op: list[str], index: int) -> bool:
 
 
 def evidence(image: HostImage, symbol: HostSymbol, listing: str) -> tuple[list[str], list[str]]:
-    """Classify references to the object's linked x86-64 address.
+    """Classify the references to the object's linked x86-64 address.
 
-    A RIP-relative load identifies its reader directly. For an address in a
-    register, follow control flow until the register is overwritten or leaves
-    scope. Dereferences within the reader are allowed; stores, calls that may
-    consume the address, and unrecognized instructions are not established
-    reads. Data relocations may supply the address to other code. This checks
-    linked references, not addresses obtained through arbitrary arithmetic.
+    Return the sorted names of the functions proven to read the object, and
+    the sorted reasons that leave the result uncertain. A RIP-relative load
+    identifies its reader directly. When the address is loaded into a
+    register, the check follows the control flow until the register is
+    overwritten or the address leaves the function. A dereference of the
+    register inside the reader counts as a read. A store of the address, a
+    call that may use it, and an instruction not recognized by the check are
+    not proven reads, and each one makes the result uncertain. A data
+    relocation may hand the address to other code, so each relocation that
+    takes the object's address is reported as uncertain too. The check covers
+    linked references; it does not find addresses computed by arbitrary
+    arithmetic.
     """
     owner_of = image.owner_of
     start, end = symbol.address, symbol.address + symbol.size
@@ -121,12 +129,16 @@ def evidence(image: HostImage, symbol: HostSymbol, listing: str) -> tuple[list[s
                 if live != "r11" or target not in positions:
                     return f"address is live across a call at {at:#x}"
                 if called.endswith("@plt"):
-                    # The SysV AMD64 ABI reserves r11 as scratch, not an input.
+                    # In the SysV AMD64 ABI, r11 is a scratch register and does
+                    # not pass an argument, so an external callee does not take
+                    # the address from it as an input.
                     if called.removesuffix("@plt") in _NORETURN:
                         continue
                 else:
-                    # A compiler can pass arguments in nonstandard registers
-                    # to a local helper. Prove it does not use this register.
+                    # A compiler can pass arguments to a local helper in
+                    # registers other than the ABI's argument registers, so the
+                    # check follows the helper to prove that it does not use
+                    # this register.
                     callee = image.functions_at.get(target)
                     if not callee or target == function.address or target in ancestors:
                         return f"the call at {at:#x} does not have a proven callee"

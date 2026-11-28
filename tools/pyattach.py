@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
 """Run a Python file inside a running Python process, in its main thread.
 
-The target needs no agent of its own: this is how code gets into a Python
-process that predates the tooling meant to change it. gdb attaches for a
-moment, maps one page into the process, writes a short bootstrap there, asks
-the interpreter through Py_AddPendingCall to run it in the main thread at its
-next safe point, and detaches. Nothing is allocated with the target's malloc
-while it is stopped, and the bootstrap catches every exception, so the
-target's own code never sees one; a failure is printed to the target's
-stderr. The file runs with __name__ '__pyattach__' and a dict `attach_args`
-from --args. It runs once the main thread next executes Python bytecode, so a
-main thread blocked in one long C call delays it.
+The target does not need an agent of its own, so this tool can put code into
+a Python process that was started before the tooling meant to change it
+existed. gdb attaches for a moment, maps one page into the process, writes a
+short bootstrap there, asks the interpreter through Py_AddPendingCall to run
+the bootstrap in the main thread at its next safe point, and detaches. While
+the target is stopped, the tool does not call the target's malloc. The
+bootstrap catches every exception and prints a failure to the target's
+stderr, so an exception raised by the file does not reach the target's own
+code. The file runs with __name__ '__pyattach__' and a dict `attach_args`
+parsed from --args. It runs when the main thread next executes Python
+bytecode, so a main thread blocked in one long C call delays it.
 
-Attaching needs ptrace permission. With kernel.yama.ptrace_scope 1 the tracer
-is gdb, started here, so it may trace a process that allowed it with
-PR_SET_PTRACER, and any other process only with CAP_SYS_PTRACE. --via runs
-gdb through a command that has it, such as a root channel the user approved;
-its value is a shell command in which {command} stands for the quoted gdb
-command line.
+Attaching needs ptrace permission. Under kernel.yama.ptrace_scope 1, the
+tracer is the gdb started by this tool, and that gdb is not an ancestor of the
+target. It may therefore trace a process that allowed it with PR_SET_PTRACER,
+and any other process only with CAP_SYS_PTRACE. --via
+runs gdb through a command that has CAP_SYS_PTRACE, such as a root channel
+approved by the user. The value of --via is a shell command, and {command} in
+it is replaced by the quoted gdb command line.
 """
 from __future__ import annotations
 
@@ -30,8 +32,8 @@ import subprocess
 import sys
 import tempfile
 
-# Run as a script, this file is also the module pyattach, so a module that
-# imports pyattach gets this one, with the same classes.
+# When this file runs as a script, it registers itself as the module pyattach,
+# so a module that imports pyattach gets this module, not a second copy.
 if __name__ == '__main__':
     sys.modules.setdefault('pyattach', sys.modules[__name__])
 
@@ -49,8 +51,9 @@ print('pyattach scheduled', result)
 
 
 def bootstrap(path: Path, arguments: dict) -> bytes:
-    """Python run by PyRun_SimpleString in the target. Every exception stays
-    inside it, so the pending call always returns 0."""
+    """Return the Python source to be run by PyRun_SimpleString in the target.
+    The source catches every exception, so the pending call always returns
+    0."""
     text = (
         'try:\n'
         f' exec(compile(open({str(path)!r}).read(), {str(path)!r}, "exec"),'
@@ -70,9 +73,11 @@ def bootstrap(path: Path, arguments: dict) -> bytes:
 
 
 def ptrace_block(pid: int) -> str | None:
-    """What keeps this user from attaching to `pid` without --via. None means
-    an attach may work; under ptrace_scope 1 that holds only for a target that
-    allowed it with PR_SET_PTRACER, which /proc does not show."""
+    """Return what keeps this user from attaching to `pid` without --via, or
+    None when an attach may work. Under ptrace_scope 1, an attach works only
+    when the target allowed it with PR_SET_PTRACER, and /proc does not show
+    that setting, so the function returns None for every process of this
+    user."""
     if os.geteuid() == 0:
         return None
     try:

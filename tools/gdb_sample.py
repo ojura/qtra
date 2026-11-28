@@ -4,16 +4,18 @@ it spends its time.
 
     python3 tools/gdb_sample.py PID --count 120
 
-Each sample attaches gdb in batch mode, takes the thread's backtrace and
-detaches, then waits --interval seconds. It prints the functions seen most
-often anywhere on the stack (inclusive), those seen most often at its top
-(leaf), and the commonest stack prefixes. This works where perf is not
-permitted (kernel.perf_event_paranoid above 2).
+For each sample the tool attaches gdb in batch mode, takes the thread's
+backtrace, detaches, and then waits --interval seconds. It prints the
+functions seen most often anywhere on the stack (inclusive), the functions
+seen most often at the top of the stack (leaf), and the most common stack
+prefixes of up to five frames. The tool works where perf is not permitted
+(kernel.perf_event_paranoid above 2).
 
-Attaching needs ptrace permission. Under Yama's ptrace_scope 1 a process can
-be traced only by its ancestors, unless it allowed any tracer:
-tools/ptracer_any.py starts a program with that permission set. Thread 1 is
-the main thread, which in a Qt application is the GUI thread.
+Attaching needs ptrace permission. Under Yama's ptrace_scope 1, a process can
+be traced by its ancestors, by a process with CAP_SYS_PTRACE, and by a tracer
+allowed by the process through prctl(PR_SET_PTRACER). tools/ptracer_any.py
+starts a program that allows any tracer. gdb numbers the main thread 1, and in
+a Qt application the main thread is the GUI thread.
 """
 from __future__ import annotations
 

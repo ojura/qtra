@@ -34,8 +34,8 @@ python3 -m py_compile "$root"/tools/*.py
 bash -n "$root"/scripts/*.sh
 
 if (( with_gui )); then
-  # No --keep-runtime. A failed run keeps its capture and log and says where
-  # they are; passing that flag kept them on success too, so every validation
-  # run since the first commit has left a directory in /tmp. There were 63.
+  # Without --keep-runtime, a failed run keeps its capture and log and prints
+  # where they are, and a successful run deletes them. With the flag, every
+  # successful validation run would leave a directory in /tmp.
   python3 "$root/tools/smoke_test.py" --build-dir "$root/build/release"
 fi

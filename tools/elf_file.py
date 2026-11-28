@@ -1,10 +1,11 @@
-"""The tools' one reader of ELF symbols and their bytes in the file.
+"""Read the sections and symbols of an ELF file from its bytes, and find where
+a defined symbol's bytes are in the file.
 
-A 64-bit little-endian ELF file's sections and symbols, and where a defined
-symbol's bytes are in the file, for a tool that reads or writes an object's
-bytes in a module or host file without loading it: the interface record's
-join records (tools/module_interface.py) and the delivery of a host change.
-It reads the file's own tables; nothing is mapped or run.
+The module reads 64-bit little-endian ELF files. Tools use it to read or write
+an object's bytes in a module or host file without loading the file: the join
+records of the interface record (tools/module_interface.py) and the delivery
+of a host change. It reads the file's own tables, and it does not map or run
+the file.
 """
 
 from __future__ import annotations
@@ -17,8 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
 
-# Run as a script, this file is also the module elf_file, so a module that
-# imports elf_file gets this one, with the same classes.
+# When this file runs as a script, it registers itself as the module elf_file,
+# so a module that imports elf_file gets this module and its classes, not a
+# second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("elf_file", sys.modules[__name__])
 
@@ -39,8 +41,9 @@ class MappingChanged(ElfError):
 
 @dataclass(frozen=True)
 class PinnedMapping:
-    # Use file for ELF reads (including binutils); use the original pathname
-    # only to locate other build inputs. file is valid within pinned_mapping.
+    # Use `file` for every ELF read, binutils included, and the original
+    # pathname only to find other build inputs. `file` is valid until the
+    # pinned_mapping block ends.
     file: Path
     ranges: tuple[tuple[int, int], ...]
     device: int
@@ -49,11 +52,15 @@ class PinnedMapping:
 
 @contextmanager
 def pinned_mapping(pid: int, path: Path, *, addresses: Iterable[int]) -> Iterator[PinnedMapping]:
-    """Hold open the file mapped at the reported addresses throughout verification.
+    """Keep the file mapped by process `pid` at the reported addresses open for
+    the whole verification, and yield a PinnedMapping for it.
 
-    Opening the pathname after checking maps could read a replacement inode.
-    Compare the open descriptor with maps instead. Check the individual ranges:
-    the interval between an object's first and last mapping can contain gaps.
+    Opening the pathname after reading /proc/<pid>/maps could open a
+    replacement inode, so the file is opened first, and the device and inode
+    of the open descriptor are compared with the mappings. Each mapped range is
+    checked on its own, because the interval between an object's first and
+    last mapping can contain gaps. MappingChanged is raised when the end of the
+    block finds the file's modification time or size changed.
     """
     with Path(path).open('rb') as opened:
         before = os.fstat(opened.fileno())
@@ -66,8 +73,9 @@ def pinned_mapping(pid: int, path: Path, *, addresses: Iterable[int]) -> Iterato
                 span, _, _, dev, ino, *names = line.split(maxsplit=5)
                 same_file = int(ino) == before.st_ino and tuple(int(v, 16) for v in dev.split(':')) == device
                 if not addresses and not same_file and names:
-                    # Without an address from the module, two inodes at this
-                    # pathname would leave its generation ambiguous.
+                    # Without an address from the module, two inodes mapped
+                    # from this pathname would leave the module's generation
+                    # ambiguous, so the function refuses.
                     mapped_name = names[0].rstrip('\n').removesuffix(' (deleted)')
                     if mapped_name == expected_path:
                         raise ElfError(f'{path} also refers to another mapped inode in process {pid}')
@@ -113,7 +121,7 @@ class Symbol:
 
 
 def sections(data: bytes) -> list[Section]:
-    """The section headers, with their names."""
+    """Return the section headers, with their names."""
     if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
         raise ElfError("not a 64-bit little-endian ELF file")
     header_offset, = struct.unpack_from("<Q", data, 0x28)
@@ -129,7 +137,8 @@ def sections(data: bytes) -> list[Section]:
 
 
 def symbols(data: bytes, wanted: Callable[[str], bool] = lambda _name: True) -> Iterator[Symbol]:
-    """The defined symbols of .symtab and .dynsym whose names `wanted` accepts."""
+    """Yield the defined symbols of .symtab and .dynsym whose names are
+    accepted by `wanted`."""
     table = sections(data)
     for symtab in (s for s in table if s.type in (SHT_SYMTAB, SHT_DYNSYM) and s.entry_size):
         strings = table[symtab.link]
@@ -145,9 +154,10 @@ def symbols(data: bytes, wanted: Callable[[str], bool] = lambda _name: True) -> 
 
 
 def file_offset(data: bytes, symbol: Symbol) -> int:
-    """Where a defined symbol's bytes begin in the file. A symbol in a section
-    with no bytes in the file (.bss) is refused, since its value is made at load
-    time and nothing written into the file would reach it."""
+    """Return the file offset of a defined symbol's first byte. A symbol in a
+    section that has no bytes in the file (.bss) is refused with ElfError: its
+    value is created at load time, so a write into the file would not reach
+    it."""
     section = sections(data)[symbol.section]
     if section.type == SHT_NOBITS:
         raise ElfError(f"{symbol.name} is in {section.name or 'a section'} that has no bytes in the file: "
@@ -164,8 +174,10 @@ def section_contents(data: bytes, section: Section) -> bytes:
 
 
 def compare_sections(original: bytes, replay: bytes) -> list[dict]:
-    """Compare names, layout, and file bytes without confusing a new section
-    index or file offset with a change to what a section contains."""
+    """Compare the sections of `original` and `replay` by name, layout and file
+    bytes. Sections are matched by name and occurrence, and their index and
+    file offset are not compared, so a section that only moved is not reported
+    as changed."""
     def indexed(data: bytes) -> tuple[list[Section], dict[tuple[str, int], Section]]:
         entries = sections(data)
         counts: dict[str, int] = {}

@@ -1,23 +1,27 @@
-"""One exclusive lock on a file, the one mechanism for a step or a process
-that must not run twice at once: agentctl's start of a host on a socket,
-every cmake and ninja step on a build tree (the build oracle,
-compile_snippet.py, and the tests that run ninja there), and the launchers
-and single-instance processes of the applications built on these tools.
+"""Hold an exclusive lock on a file. This module is the single mechanism for
+every step or process that must not run twice at once: agentctl's start of a
+host on a socket, every cmake and ninja step on a build tree (the build oracle
+in compile_snippet.py, and the tests that run ninja in a build tree), and the
+launchers and single-instance processes of the applications built on these
+tools.
 
-The lock is flock(2) on the named file, created with mode 0600 when missing.
-It is released when the block ends, or when the last process holding the
-open file exits; a process that hands the lock to its next generation passes
-the descriptor on (attempt's `inherited`).
+The lock is flock(2) on the file at the given path, and the file is created
+with mode 0600 if it does not exist. The lock is released when the block
+ends, or when the last process that holds the open file exits. A process that
+hands the lock to its next generation passes the descriptor on (attempt's
+`inherited`).
 
-exclusive() waits for the lock and gives the block how many milliseconds it
-waited, 0 when it was free. attempt() tries once and gives the block a Lock
-that says whether it got it. A holder may leave a note in the file, such as
-its PID, for those that find the lock taken to read.
+exclusive() waits for the lock and yields to the block the number of
+milliseconds it waited, 0 when the lock was free. attempt() tries once and
+yields a Lock whose `acquired` is True when it got the lock. A holder may
+leave a note in the file, such as its PID, so that a process that finds the
+lock taken can read it.
 
-exclusive() refuses a lock the same process already holds instead of waiting
-for itself: flock locks belong to an open file, so a second open of the same
-file in the same process would block forever. attempt() needs no such check,
-since it does not wait: it finds such a lock taken."""
+exclusive() refuses a lock already held by this process, so that it does not
+wait for itself: an flock lock belongs to an open file description, so a
+second open of the same file in the same process would wait forever.
+attempt() does not need that check because it does not wait: it reports such
+a lock as taken."""
 
 from __future__ import annotations
 
@@ -39,7 +43,8 @@ class Lock:
         self.acquired = acquired
 
     def note(self) -> str:
-        """What the holder wrote in the file (leave_note), stripped."""
+        """Return the note written into the file by the holder (leave_note),
+        with surrounding whitespace stripped."""
         os.lseek(self.descriptor, 0, os.SEEK_SET)
         chunks = []
         while chunk := os.read(self.descriptor, 4096):
@@ -47,8 +52,9 @@ class Lock:
         return b"".join(chunks).decode("utf-8", "replace").strip()
 
     def leave_note(self, text: str) -> None:
-        """Replaces the file's contents with `text`, for those that find the
-        lock taken; only the holder writes."""
+        """Replace the file's contents with `text`, so that a process that
+        finds the lock taken can read it. Only the holder writes a note; for
+        any other caller this raises RuntimeError."""
         if not self.acquired:
             raise RuntimeError("only the holder of a lock leaves a note in it")
         os.ftruncate(self.descriptor, 0)
@@ -64,8 +70,8 @@ def _open(path: Path) -> tuple[str, int]:
 
 @contextmanager
 def exclusive(path: Path) -> Iterator[float]:
-    """Holds an exclusive lock on `path` for the block, and yields the
-    milliseconds spent waiting for it (0.0 when nobody held it)."""
+    """Hold an exclusive lock on `path` for the block, and yield the
+    milliseconds spent waiting for it (0.0 when the lock was free)."""
     if str(Path(path).absolute()) in _held:
         raise RuntimeError(f"this process already holds the lock {Path(path).absolute()}")
     key, descriptor = _open(path)
@@ -88,12 +94,13 @@ def exclusive(path: Path) -> Iterator[float]:
 
 @contextmanager
 def attempt(path: Path, inherited: int | None = None) -> Iterator[Lock]:
-    """Tries the exclusive lock on `path` once, without waiting, and yields a
-    Lock for the block: `acquired` says whether this process holds it now.
-    `inherited` is a descriptor of the lock file that a previous generation
-    of this process held the lock through and passed on; the lock is already
-    held through it, so it is adopted as it is. The descriptor is closed when
-    the block ends."""
+    """Try the exclusive lock on `path` once, without waiting, and yield a Lock
+    for the block. Its `acquired` is True when this process now holds the
+    lock. `inherited` is a descriptor of the lock file, passed on by a previous
+    generation of this process that held the lock through it. The lock is
+    already held through that descriptor, so attempt() takes it over as it is,
+    without calling flock again. The descriptor is closed when the block
+    ends."""
     key = str(Path(path).absolute())
     if inherited is not None:
         descriptor, acquired = inherited, True

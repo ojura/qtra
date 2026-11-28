@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Read the GNU build id out of an ELF file.
 
-The build id identifies one build of an executable. The build oracle reads a
-host binary's before and after it configures a build tree again, to tell that
-the configure left the binary alone (tools/compile_snippet.py), and
-tools/module_interface.py reports a host executable's beside its interface
-record. The running host reports its own in hello.
+The build id identifies one build of an executable. The build oracle
+(tools/compile_snippet.py) reads the build id of a host binary before and after
+it configures a build tree again, to check that the configure step did not
+change the binary. tools/module_interface.py reports the build id of a host
+executable beside its interface record, and the running host reports its own
+build id in its answer to hello.
 
-This parses the note directly so the tools do not depend on readelf or
-objcopy being installed.
+This module parses the build id note itself, so the tools do not depend on
+readelf or objcopy being installed.
 """
 
 from __future__ import annotations
@@ -18,8 +19,9 @@ import struct
 import sys
 from pathlib import Path
 
-# Run as a script, this file is also the module read_build_id, so a module that
-# imports read_build_id gets this one, with the same classes.
+# When this file runs as a script, it registers itself as the module
+# read_build_id, so a module that imports read_build_id gets this module and
+# its classes, not a second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("read_build_id", sys.modules[__name__])
 

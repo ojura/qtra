@@ -1,4 +1,5 @@
-"""Describe a possible supersession without changing delivery admission."""
+"""Describe how a delivery could supersede earlier deliveries, without
+changing the set of deliveries admitted by the planner."""
 from __future__ import annotations
 
 from typing import Any, Iterable
@@ -10,12 +11,15 @@ def address(value: str | int | None) -> int | None:
 
 def propose(earlier: Iterable[Any], candidates: set[tuple[str, int]],
             entries: list[dict[str, Any]], current: Iterable[str] = ()) -> dict[str, Any]:
-    """Candidates identify an entry by symbol and exact host address. They
-    have not been admitted by the ordinary delivery planner. Readers of old
-    mapped code and objects are separate from entry selections. `current`
-    names the earlier deliveries built from the tree being planned
-    (deliver_units.current_deliveries): a dependency on one of them needs no
-    historical baseline, since its code is the tree's."""
+    """Return a read-only proposal for superseding the `earlier` deliveries.
+
+    Each candidate identifies an entry by its symbol and exact host address,
+    and the ordinary delivery planner has not admitted it. Readers of old
+    mapped code and objects are reported separately from the entry
+    selections. `current` holds the module ids of the earlier deliveries that
+    were built from the tree being planned (deliver_units.current_deliveries):
+    a dependency on one of them does not need a historical baseline, because
+    its code is the tree's code."""
     current = set(current)
     modules = {d.module_id: d for d in earlier}
     selected = {address(row.get("entry")): row for row in entries if row.get("entry")}
@@ -87,7 +91,8 @@ def propose(earlier: Iterable[Any], candidates: set[tuple[str, int]],
         for unit, evidence in history.proposed.items():
             for call in evidence.get("referencesToChangedDefinitions", ()):
                 owner = call.get("caller")
-                # The emitted cold part belongs to the containing function.
+                # A caller whose symbol ends in .cold is the cold part split off
+                # a function by the compiler, and it belongs to that function.
                 root = owner.removesuffix(".cold") if owner else None
                 emitted = delivery.definitions.get(owner) if owner else None
                 replaced = (root in switched and emitted is not None

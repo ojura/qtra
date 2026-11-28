@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end GUI smoke test for a built runtime-agent demo."""
+"""Run an end-to-end GUI smoke test of the built cube demo (qt_runtime_cube)."""
 
 from __future__ import annotations
 
@@ -22,12 +22,13 @@ from private_display import OwnDisplay, child_environment, host_for_tests  # noq
 
 
 def completed(finished: dict[str, Any], what: str) -> dict[str, Any]:
-    """The finished event, once it says the operation actually succeeded.
+    """Return the finished event if its outcome is "completed", and raise
+    RuntimeError otherwise.
 
-    wait_for_operation answers as soon as an operation finishes, whatever it
-    finished as. A smoke run that only waits therefore passes when a snippet
+    wait_for_operation returns as soon as an operation finishes, whatever the
+    outcome. A smoke run that only waited would therefore pass when a snippet
     refuses, fails to compile against the host, or throws: the event arrives,
-    the transcript records it, and the exit status says everything worked.
+    the transcript records it, and the test exits with status 0.
     """
     outcome = (finished.get("data") or {}).get("outcome")
     if outcome != "completed":
@@ -87,15 +88,14 @@ def main(argv: list[str] | None = None) -> int:
     capture_path = runtime / "cube.png"
     log_path = runtime / "app.log"
 
-    # A display of its own by default, so a validation run does not put a window
-    # on somebody's screen while they are working. Set
-    # RUNTIME_AGENT_TEST_DISPLAY=host to watch it happen on the display this
-    # shell already has.
+    # The test starts an X display of its own by default, so a validation run
+    # does not put a window on the screen of someone who is working. Set
+    # RUNTIME_AGENT_TEST_DISPLAY=host to watch the run on the display of the
+    # current shell.
     #
-    # Everything that acquires something is inside the block the cleanup below
-    # protects. Starting the server, opening the log and launching the child sat
-    # outside it, so an error in any of them left the private X server running
-    # with nothing holding a handle to stop it.
+    # Starting the X server, opening the log and launching the application all
+    # happen inside the try block, so the finally clause below stops the private
+    # X server when any of these steps fails.
     display = OwnDisplay()
     log: Any = None
     process: subprocess.Popen[Any] | None = None
@@ -109,8 +109,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
         log = log_path.open("wb")
-        # Its own process group, so shutting down reaches the application and
-        # anything it started, not only the process launched here.
+        # The application gets a process group of its own, so the shutdown
+        # below signals the application and every process it started, not only
+        # the process launched here.
         process = subprocess.Popen(
             [str(host_for_tests(app)), "--agent-socket", str(socket_path)],
             env=environment, stdout=log, stderr=subprocess.STDOUT,
@@ -124,16 +125,17 @@ def main(argv: list[str] | None = None) -> int:
             transcript["tree"] = client.request("object.tree", {"maxDepth": 2})
 
             loaded_patch = client.request("patch.load", {"path": str(required["patch"])})
-            # One replacement mechanism: the entry is rewritten. The
-            # application holds no function pointer to swap.
+            # patch.activate replaces cube_step_builtin by rewriting the
+            # function's entry. The application calls the function directly and
+            # does not keep a pointer to it that could be swapped instead.
             transcript["entryPatch"] = client.request(
                 "patch.activate", {"moduleId": module_id(loaded_patch)}
             )
             transcript["entryRollback"] = client.request("patch.rollback")
 
-            # Each snippet runs under the executor it declares, found the way
-            # agentctl finds any module's (run_generation): from module.list's
-            # declaredExecutor.
+            # Each snippet runs under the executor declared in its descriptor.
+            # run_generation reads it from declaredExecutor in module.list, as
+            # agentctl does for every module.
             for part, request in (("inspect", {"nudgeAngle": 7.5, "setSpeed": 110.0}),
                                   ("observer", {}), ("render", {})):
                 name, key = f"the {part} snippet", f"{part}Snippet"
@@ -176,9 +178,10 @@ def main(argv: list[str] | None = None) -> int:
                 except (ProcessLookupError, PermissionError):
                     process.kill()
                 process.wait()
-        # After the application, so it is not drawing into a server that has
-        # gone. Unconditional, because this started the server and leaving it
-        # behind is how a machine ends up with a pile of them.
+        # The display stops after the application, so the application does not
+        # draw into a server that has exited. The stop is unconditional because
+        # this test started the server, and every server left behind would keep
+        # running after the test.
         display.stop()
         if log is not None:
             log.close()

@@ -1,7 +1,10 @@
 """Replay the retained build of a delivery without loading its code.
 
-This proves facts about a historical image. It does not supply a missing
-compiledIdentity or let the planner reuse that image as today's code.
+The replay checks whether a historical image can be rebuilt from its recorded
+source revision and build context: the rebuilt assembly, objects and linked
+image are compared with the retained ones. The replay does not supply a
+missing compiledIdentity, and it does not let the planner reuse the image as
+today's code.
 """
 from __future__ import annotations
 
@@ -177,9 +180,10 @@ def verify(path: Path, identity: dict, live: dict[str, dict[str, Any]], changed_
            mapped: bool = False, image_file: Path | None = None) -> History:
     """Recreate the recorded source tree and try the recorded build context.
 
-    Commands write to scratch, never to the retained work directory or host.
-    An unrecorded context is a candidate, verified by independent retained
-    header, assembly, object and link evidence rather than by its preset name.
+    Every command writes into `scratch`; the retained work directory and the
+    host are only read. A build context that was not recorded is only a
+    candidate. It is verified by the retained headers, assembly, objects and
+    link, each compared on its own, and its preset name is not evidence.
     """
     history = History(str(path), mapped=mapped)
     try:
@@ -268,8 +272,9 @@ def _verify(history: History, path: Path, image_file: Path, identity: dict, live
 
     def replay_entry(unit: str) -> CompileEntry:
         entry = _entry(entries, source / unit, outputs.get(unit))
-        # These defines are data in the emitted host functions. The original
-        # spellings come from the build's own retained interface record.
+        # The values of these defines are compiled into the host functions as
+        # data, so the replay passes the original paths, taken from the
+        # build's retained interface record.
         old_arguments = tuple(
             option.replace(str(build), str(old_build)).replace(str(source), str(old_source))
             if option.startswith(("-DDEMO_BUILD_DIR=", "-DDEMO_SOURCE_DIR=")) else option
@@ -304,8 +309,8 @@ def _verify(history: History, path: Path, image_file: Path, identity: dict, live
                 history.differences.append(f"{unit}: selected object differs")
             objects.append(replay_o)
 
-    # Use the shell source, version script and adapter compiler from the
-    # historical checkout, not today's implementation of the delivery shell.
+    # The shell source, the version script and the adapter compiler come from
+    # the historical checkout, not from today's version of the shell.
     context = replay_entry(rows[0]["unit"])
     assembly_inputs_complete = len(objects) == len(rows)
     for adapter in sorted((kept / "adapters").glob("*.o")):
@@ -328,8 +333,9 @@ def _verify(history: History, path: Path, image_file: Path, identity: dict, live
                     history.differences.append(f"{adapter.name}: adapter compilation differs in {', '.join(changed)}")
                 else:
                     history.sources.append(str(path_from_record))
-        # Keep the exact recorded object for the historical link, including
-        # debug inputs which may describe paths that no longer exist.
+        # The historical link uses the retained adapter object unchanged,
+        # including its debug information, even where that information refers
+        # to paths that are gone.
         objects.append(adapter)
     if not assembly_inputs_complete:
         return
@@ -354,9 +360,10 @@ def _verify(history: History, path: Path, image_file: Path, identity: dict, live
 
 
 def references(path: Path) -> set[tuple[int, int, str]]:
-    """Addresses named by linked branches, RIP-relative operands and relative
-    dynamic relocations. This is evidence of those references, not a proof
-    of the absence of computed or dynamically looked-up addresses."""
+    """Return the references made by linked branches, RIP-relative operands
+    and relative dynamic relocations, as (site, target address, kind) tuples.
+    The set shows that those references exist. It does not find addresses
+    that are computed or looked up at run time."""
     disassembly = subprocess.check_output(["objdump", "-dwr", str(path)], text=True)
     references = set()
     for row in disassembly.splitlines():

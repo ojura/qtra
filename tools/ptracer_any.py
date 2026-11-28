@@ -3,14 +3,18 @@
 
     python3 tools/ptracer_any.py /path/to/program [arguments...]
 
-Under Yama's ptrace_scope 1, gdb can attach only to its own descendants. This
-sets PR_SET_PTRACER to PR_SET_PTRACER_ANY and then executes the program in
-the same process, so the setting holds for it and gdb, for example through
-tools/gdb_sample.py, can attach from anywhere. The program's PID, arguments
-and environment are its own; nothing else changes.
+Under Yama's ptrace_scope 1, an unprivileged gdb can attach only to its own
+descendants and to processes that allowed it. This tool calls
+prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) and then executes the program in the
+same process, so the setting applies to the program, and gdb (for example
+through tools/gdb_sample.py) can attach to it from any process of the same
+user. The program keeps the PID of this process and gets the arguments given
+here and the inherited environment; the ptracer setting is the only change.
 
-A host that is already running without this setting can be traced only by
-root.
+A host that is already running without this setting can be traced by a
+process with CAP_SYS_PTRACE, such as one run by root. Code running inside the
+host, such as a snippet loaded through its agent, can also make the same
+prctl call for the host process.
 """
 from __future__ import annotations
 
