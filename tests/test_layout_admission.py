@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import test_deliver_units as fixtures
 from test_deliver_units import deliver_units as delivery
@@ -120,10 +121,29 @@ extern "C" int value() {
         source.write_text(text)
         binary, _, hello = host.build_host("host", {host.UNIT: ["value", "_ZZ5valueENK5Local4readEv"]})
         host.start(binary, hello)
+        source.write_text(text.replace("return kept.read();", "return kept.read() + 1;"))
+        compatible = host.plan(name="compatible")
+        self.assertTrue(any(row["compared"] and row["name"].endswith("::Local") for row in compatible.layouts),
+                        compatible.layouts)
         source.write_text(text.replace("a:1", "a:2").replace("b:7", "b:6"))
-        with self.assertRaisesRegex(delivery.PatchRefused,
-                                    "Local: its layout differs.*bit-field|does not identify its function-local signature"):
+        with self.assertRaisesRegex(delivery.PatchRefused, "Local: its layout differs.*bit-field"):
             host.plan()
+
+    def test_an_ambiguous_function_signature_is_not_evidence_of_compatibility(self):
+        host = self.host_fixture()
+        binary, _, hello = host.build_host("host", {host.UNIT: "value"})
+        host.start(binary, hello)
+        (host.repo / host.UNIT).write_text('extern "C" int value() { return 11; }')
+        read = delivery.layouts_in
+
+        def ambiguous(path, *, signatures):
+            layouts = read(path, signatures=signatures)
+            signatures["value"] = None
+            return layouts
+
+        with patch.object(delivery, "layouts_in", ambiguous):
+            with self.assertRaisesRegex(delivery.PatchRefused, "value:.*ambiguous debug information"):
+                host.plan()
 
     def test_missing_root_member_or_alignment_is_not_a_comparison(self):
         member = delivery.Layout("Leaf", 4, [("x", 0, "int")], dependencies=set())

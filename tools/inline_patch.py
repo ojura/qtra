@@ -465,7 +465,9 @@ def kind_of(symbol: str, local: bool, is_function: bool) -> str:
         return "typeinfo"
     if symbol.startswith("_ZGV"):
         return "guard variable"
-    if symbol.startswith("_ZZ"):
+    # A local class method and a static object can both have a local-name
+    # mangling. The assembler or ELF symbol type distinguishes their bindings.
+    if symbol.startswith("_ZZ") and not is_function:
         return "function-local static"
     if symbol.startswith(".L") or COMPILER_MADE.search(symbol):
         return "compiler-made"
