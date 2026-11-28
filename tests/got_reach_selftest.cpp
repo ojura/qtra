@@ -311,7 +311,7 @@ int main()
                   && error.find("another owner") != std::string::npos,
               "and releasing somebody else's is refused by owner");
 
-        // Releasing the last one puts back what the loader had.
+        // Releasing the last binding restores the loader's value.
         const bool lastReleased = registry.unbind(stacked.id, 2, error);
         check(lastReleased, lastReleased ? "the last binding releases" : error.c_str());
         const int quiet = secondReplacementCalls;

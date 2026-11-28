@@ -400,7 +400,7 @@ class JackTuning(unittest.TestCase):
         self.agent.ok("object.set", objectName="cubeView", property="angularVelocity", value=150)
         started = time.monotonic()
         self.tune(side="front")
-        # The side can already be turning away when the jack goes in, which
+        # The side can already be turning away when the jack goes in, and that
         # cuts the first pass short. Every pass that starts later is whole,
         # because a pass starts as the side comes into view.
         self.next_peak()
