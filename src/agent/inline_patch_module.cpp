@@ -86,10 +86,11 @@
 // bound by a request, and not by configuration passed on to a successor.
 
 #include "agent/address_text.h"
+#include "agent/address_word_selector.h"
 #include "agent/agent_abi.h"
 #include "agent/elf_object.h"
-#include "agent/got_site.h"
 #include "agent/module_handover.h"
+#include "agent/page_protection.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>

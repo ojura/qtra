@@ -614,7 +614,7 @@ testWord:
         context = next(e for e in load_database(database) if e.file.name == "inline_fixture.cpp"
                        and e.output and "inline_fixture_host.dir" in e.output)
         compile_module(inline_patch.MODULE_SOURCE, database, context=str(context.output), output=module,
-                       host_binary=exe, respect_access_control=True,
+                       host_binary=exe, host=str(exe), respect_access_control=True,
                        extra=["-include", str(table), "-fvisibility=hidden",
                               f"-Wl,-Ttext-segment={module_base:#x}", "-Wl,-z,max-page-size=4096"])
         loaded = host.client.request("snippet.load", {"path": str(module)})

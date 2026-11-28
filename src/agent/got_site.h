@@ -27,11 +27,12 @@
 // when it has finished, so the store first needs a permission change, and
 // that change does not affect the threads that read the slot.
 
-#include <charconv>
+#include "agent/address_word_selector.h"
+#include "agent/page_protection.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace runtime_agent {
@@ -170,37 +171,6 @@ struct CallerQuery {
     }
 };
 
-namespace address_word {
-inline constexpr char prefix = '&';
-inline constexpr char offsetSeparator = '@';
-inline constexpr std::string_view hexPrefix = "0x";
-} // namespace address_word
-
-// Builds the selector of one address word: "&name" or "&0x<address>",
-// followed by "@0x<offset>". The function is given by its dynamic symbol in
-// the caller's object, or by its address in the running process, and the word
-// by its offset from the caller object's base. The address tells apart local
-// functions that have the same name.
-[[nodiscard]] inline std::string addressWordSelector(const std::uintptr_t function,
-                                                     const std::uintptr_t offset,
-                                                     const std::string_view dynamicName = {})
-{
-    std::string selector(1, address_word::prefix);
-    const auto appendHex = [&selector](std::uintptr_t value) {
-        char digits[2 * sizeof value];
-        const auto converted = std::to_chars(digits, digits + sizeof digits, value, 16);
-        selector.append(address_word::hexPrefix).append(digits, converted.ptr);
-    };
-    if (dynamicName.empty()) {
-        appendHex(function);
-    } else {
-        selector.append(dynamicName);
-    }
-    selector.push_back(address_word::offsetSeparator);
-    appendHex(offset);
-    return selector;
-}
-
 // Finds every slot that matches the query, ordered as dl_iterate_phdr lists
 // the objects.
 //
@@ -271,12 +241,6 @@ struct CallableSymbol {
 
 [[nodiscard]] std::vector<CallableSymbol> callableSymbols(const CallerQuery& caller,
                                                           std::string& error);
-
-// Reads the permissions of the mapping that holds an address, as the kernel
-// reports them in /proc/self/maps, as PROT_ flags. Callers and tests use
-// pageProtectionOf to check that a redirect and a restore left the mapping as
-// the loader had it.
-[[nodiscard]] bool pageProtectionOf(const void* address, int& protection, std::string& error);
 
 // Whether the code at an address begins with ENDBR64, the instruction where
 // an indirect branch may arrive when the processor enforces indirect branch
