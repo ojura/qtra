@@ -43,37 +43,37 @@ The suites test scheduling, occurrence identity, clock behavior, mixer commands,
 
 ## File-only speech measurements
 
-Run actual Croatian synthesis and an offline synthetic-bed mix:
+This command runs the real Croatian synthesis and mixes the line offline over a synthetic music bed:
 
 ```sh
 python3 -B booth/render_voice.py --json
 ```
 
-The original default phrase is “Antonio, ovaj refren je za tebe. Pozdrav cijeloj ekipi.” To supply different original text, pass it through stdin:
+The default phrase is “Antonio, ovaj refren je za tebe. Pozdrav cijeloj ekipi.” To render other original text, pass it on stdin (at most 4096 characters):
 
 ```sh
 printf '%s\n' 'Antonio, pozdrav cijeloj ekipi.' | python3 -B booth/render_voice.py --text-stdin --json
 ```
 
-The command uses the service's `CroatianVoice` preparation algorithm. It normalizes the phrase, shortens whole words when required by the duration limit, synthesizes with the neural voice described below, or with Croatian espeak-ng when that fails, and converts the result with the existing ffmpeg filters. The report retains the supplied text, the actual last synthesized text and the voice that spoke it.
+The command prepares the line with the service's `CroatianVoice` (`booth/service/speech.py`). It normalizes the phrase: it collapses the whitespace, and it cuts text longer than 170 characters at the last word boundary and ends it with a period. It synthesizes the line with the [neural voice](#the-neural-voice-in-the-service), or with Croatian espeak-ng when the neural voice fails; while the line is longer than 11.5 seconds, it drops whole words from the end and synthesizes the line again. Finally it converts the result with the service's ffmpeg filters. The report contains the supplied text (`sourceText`), the text that was synthesized last (`spokenText`), whether the line was shortened (`shortened`) and the voice that spoke it (`spokenBy`).
 
-The parent audit hook permits only the resolved Python (for edge_tts), espeak-ng and ffmpeg executables with the reviewed argument lists, private voice files, fixed working directory and minimal environment. Each permission belongs to one launching thread and one process. edge_tts and espeak-ng receive text on stdin; edge_tts writes an MP3 and is the only process given the voice dependency folder, and it reaches Microsoft's service over the network; ffmpeg receives closed stdin, uses the file protocol and emits mono PCM16 WAV. Every other process, network connection from the renderer itself, media-device open and nonprivate write is rejected. The logic command above keeps its blanket process denial.
+The audit hook in the parent process lets only three resolved executables start: the Python interpreter (for edge_tts), espeak-ng and ffmpeg, each with its reviewed argument list, its private voice files, the fixed working directory and a minimal environment. Each permission allows one process start, from the thread that registered it. edge_tts and espeak-ng read the text on stdin. edge_tts writes an MP3 and reaches Microsoft's service over the network, and it is the only process that gets the voice dependency folder on its import path (`PYTHONPATH`). ffmpeg gets an empty stdin, may open only local files (`-protocol_whitelist file`) and writes mono PCM16 WAV. The hook rejects every other process start, every network connection from the renderer's own process, every opening of a media device and every write outside the private directory (and, during an export, the export directory). `booth/rehearsal.py` keeps rejecting every process start.
 
-Waveform measurements include duration, sample format, RMS and peak dBFS, nonzero samples, PCM endpoint counts and mixed-sample limiting. The original synthetic bed contains 220, 330 and 440 Hz tones. Raised-cosine gain changes duck it by 10 dB over 0.48 seconds and restore it over 0.88 seconds. The report measures gain over matching source-frame windows, the final restored gain, the largest envelope step and the voice-to-ducked-bed RMS ratio. It does not open Spotify or an audio player.
+The waveform measurements are the duration, the sample format, the RMS and peak levels in dBFS, the count of nonzero samples, the count of samples at the PCM16 endpoints (-32768 and 32767) and, for the mix, the count of samples that had to be limited. The synthetic bed consists of tones at 220, 330 and 440 Hz. A raised-cosine gain curve lowers the bed by 10 dB over 0.48 seconds before the voice and raises it back over 0.88 seconds after the voice. The report gives the bed's gain before the duck, during the voice and after the restore, each measured as the power of the ducked bed relative to the unducked bed over the same frames; the gain at the end; the largest gain change between two consecutive samples; and the RMS level of the voice relative to the ducked bed. The command does not open Spotify or an audio player.
 
-Both WAVs are removed after measurement. An explicit export writes `voice.wav` and `mix.wav` into a new directory:
+The command removes both WAV files after measuring them. With `--export`, it first copies `voice.wav` and `mix.wav` into a new directory:
 
 ```sh
 python3 -B booth/render_voice.py --export /tmp/virtual-dj-voice-preview --json
 ```
 
-The export parent must exist, and the requested directory must not exist. An export failure removes the owned partial files. The JSON result contains the exported paths only when export succeeds; ordinary runs return measurements and `privateOutputs: cleaned`. Errors include the failing stage and process status when available. Unexpected denied operations fail the result even when lower-level code catches their exception. Run this command as its own Python process because its audit hook remains installed through exit.
+The parent of the export directory must exist, and the export directory itself must not. When the export fails, the command removes the partial copies and the new directory. The JSON result lists the exported paths in `exportedFiles` only when the export succeeds; a run without `--export` reports the measurements and `privateOutputs: cleaned`. Each error includes the stage that failed (`stage`) and, when they are known, the exit status (`returnCode`) and the stderr of the process. An unexpected operation denied by the guard fails the run even when lower-level code catches the exception. Run this command as a Python process of its own, because its audit hook stays installed until the process exits.
 
-File measurement leaves `pronunciationVerification` and `audibleVerification` as `unperformed`. Listening observations can be added only after an explicitly authorized playback check.
+The file measurement reports `pronunciationVerification` and `audibleVerification` as `unperformed`. Add observations from listening only after a playback check explicitly authorized by the user.
 
 ### Measured default phrase
 
-The default phrase rendered without shortening on 2026-11-17, using the local espeak-ng binary and `/usr/bin/ffmpeg`. Both commands exited successfully. The file command passed all 18 guard checks, recorded zero unexpected side-effect attempts, and removed its private WAVs. The combined logic command passed 80 tests: 19 karaoke, 31 speech, 16 renderer and 14 CLI tests.
+On 2026-11-17, the default phrase was rendered without shortening, with the local espeak-ng binary and `/usr/bin/ffmpeg`. `booth/render_voice.py` and `booth/rehearsal.py` both exited with status 0. The file command passed all 18 guard checks, reported an empty `sideEffectAttempts` list and removed its private WAV files. `booth/rehearsal.py`, running all four suites, passed 80 tests: 19 karaoke, 31 speech, 16 renderer and 14 CLI tests.
 
 | Measurement | Prepared voice | Voice with synthetic bed |
 | --- | ---: | ---: |
@@ -82,50 +82,58 @@ The default phrase rendered without shortening on 2026-11-17, using the local es
 | Sample format | 48 kHz, mono, PCM16 | 48 kHz, mono, PCM16 |
 | RMS | -20.3672 dBFS | -21.4239 dBFS |
 | Peak | -3.0000 dBFS | -2.4649 dBFS |
-| PCM endpoint samples | 0 | 0 |
+| Samples at the PCM16 endpoints | 0 | 0 |
 | Nonzero samples | 138507 | 317282 |
 
-The measured bed gain was -9.99984 dB during speech and 0 dB before ducking and after restoration. The 0.48-second duck and 0.88-second restore ended at gain 1.0, with a maximum per-sample envelope step of 0.00004662. The voice-to-ducked-bed RMS ratio was 12.3782 dB. The mix required zero sample limiting. These measurements establish the file levels and timing; pronunciation and speaker intelligibility remain unperformed listening observations.
+The bed's measured gain was -9.99984 dB during the speech, and 0 dB before the duck and after the restore. After the 0.48-second duck and the 0.88-second restore, the gain ended at 1.0, and the largest change of the envelope between two consecutive samples was 0.00004662. The RMS level of the voice was 12.3782 dB above that of the ducked bed. Every sample of the mix stayed within the PCM16 range, so `limitedSamples` was 0. These measurements establish the levels and the timing in the files. Pronunciation and intelligibility on the speaker are listening observations, and they have not been made.
 
 ## Observed morning dedication: request 302
 
-On 2026-11-17, the audience renewed the missed Zdenko dedication. The exact line
+On 2026-11-17, the audience asked again for the spoken dedication to Zdenko after it had been missed. The exact line
 “Zdenko, ova je za tebe!” was rendered with `hr-HR-GabrijelaNeural` and played once,
-for **2.904 seconds**, over **q162, The Selecter, On My Radio**. q161 was initially
-considered, but its natural transition happened before any mixer invocation.
-Fresh preflight bound the only playback to q162 and the actual `juraj-legion`
-device. The speech process exited with code 0. Spotify stream 2279 stayed on the
-same Bluetooth sink 2329; both channel levels followed **65536 → 44649 → 65536**
-through the existing 10 dB duck and restoration. Global speech remained disabled.
+for **2.904 seconds**, over **q162, The Selecter, On My Radio**. q161 was considered first,
+but it ended on its own before the mixer was invoked.
+A fresh preflight check bound the single playback to q162 and to the actual `juraj-legion`
+device. The speech process (paplay) exited with code 0. Spotify stream 2279 stayed on the
+same Bluetooth sink 2329, and both of its channel levels went **65536 → 44649 → 65536**
+through the mixer's 10 dB duck and restore. The service's automatic speech stayed
+disabled; the line was played through `SpotifyMixer` directly.
 
-The completed MP3/WAV were removed after the outcome was recorded; the natural-voice environment remains
-available for the current live session. The earlier silent espeak-ng measurements
-retain their separate results, and the overnight cancelled performances remain
-cancelled.
+The MP3 and the WAV were removed once the outcome was recorded. The edge_tts environment
+that rendered the line, a Python virtual environment in /tmp, stayed available for the rest
+of that session. The espeak-ng file measurements above are a separate result, and the
+performances cancelled overnight stay cancelled.
 
-### The neural voice in the service
+## The neural voice in the service
 
-The service's speech now prepares every line with this voice. `CroatianVoice`
-(`booth/service/speech.py`) runs `python3 -s -m edge_tts --voice
-hr-HR-GabrijelaNeural --file - --write-media neural.mp3` from the booth's
-voice dependency folder (`booth/service/deps.py`), alone on its import path,
-with the text on stdin, decodes the
-MP3 to a mono WAV with ffmpeg, shortens whole words while the line is longer than
-11.5 seconds and renders it again, and then applies the same ffmpeg filters and
-12-second limit as before. When edge_tts is missing or exits with an error or
-does not answer within 15 seconds, espeak-ng speaks the line instead. Each
-prepared line, each preparation in the service's state and each entry of
-`speech-history.json` names the voice that spoke it (`voice`) and, after a
-fallback, why the neural voice did not (`voiceFallback`). The scheduler,
-admission checks and mixer below are unchanged.
+The service prepares every spoken line with `hr-HR-GabrijelaNeural`, the voice of the
+morning dedication. `CroatianVoice` (`booth/service/speech.py`) runs `python3 -s -m edge_tts --voice
+hr-HR-GabrijelaNeural --file - --write-media neural.mp3` with the service's own interpreter
+(`sys.executable`). The voice dependency folder (`voice_folder` in `booth/service/deps.py`)
+is the only entry of the process's `PYTHONPATH`, and `-s` leaves out the user's site directory. The
+text goes to edge_tts on stdin, and ffmpeg decodes the MP3 to a mono WAV. While the line is
+longer than 11.5 seconds, `CroatianVoice` drops whole words from the end and renders the
+line again. Then it applies the same ffmpeg filters and the same 12-second limit as for
+espeak-ng. When edge_tts is not installed in the voice dependency folder, or any step of
+the neural preparation fails (for example, edge_tts exits with an error or does not answer
+within 15 seconds), espeak-ng speaks the line instead.
 
-`booth/render_voice.py` rehearses the same path: its renderer admits the
-edge_tts command, the MP3 decoding and the conversion in exactly these forms, and
-only the edge_tts process gets the voice dependency folder and network access. Its
-report says which voice spoke in `spokenBy`. On 21 November, at load average 37,
-a 5.0-second line took 1.6 to 1.8 seconds in edge_tts once warm and 1.95 to 2.4
-seconds for the whole preparation; the first, cold render took 4.1 and 4.8
-seconds.
+A prepared line (`PreparedSpeech`) records in `voice` the voice that spoke it and, after a
+fallback, records in `fallback` why the neural voice did not speak it. Each ready
+preparation in the service's state and each entry of `speech-history.json` for a prepared
+line report the same two facts as `voice` and `voiceFallback`. The speech state also gives
+the voice that speaks first (`voice`) and the one that speaks when it fails
+(`fallbackVoice`). The scheduler, the admission checks and the mixer described below work
+the same way for both voices.
+
+`booth/render_voice.py` rehearses the same path. Its renderer allows the edge_tts command,
+the MP3 decoding and the conversion only when they have exactly the form used by the
+service, and only the edge_tts process gets the voice dependency folder. edge_tts is the
+only one of these processes that uses the network, and the renderer restricts ffmpeg to
+local files. The report gives the voice that spoke in `spokenBy`. On 21 November, at a load
+average of 37, a 5.0-second line took 1.6 to 1.8 seconds in edge_tts and 1.95 to 2.4 seconds
+for the whole preparation once warm; the first render, from a cold start, took 4.1 seconds
+in edge_tts and 4.8 seconds for the whole preparation.
 
 ## Prepare a dedication
 
