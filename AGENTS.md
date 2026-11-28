@@ -188,12 +188,13 @@ you relay another agent's report.
   that touches destroyed memory fails inside the test. `child_environment` in
   `tools/private_display.py` turns the pattern on for every private host
   unless a test passes `poison_freed=False`.
-- Test hosts yield to the live ones (`tools/cpu_weight.py`, README, "Sharing
-  the CPU with tests and builds"). `child_environment` and the private display
-  run the test process as background work: in a scope of its own in the user
-  manager's `background.slice`, on cores other than those kept for live hosts,
-  and at niceness 10 (`TEST_NICENESS`), so every process started by the test
-  process runs the same way. The test's hosts draw with 4 llvmpipe threads
+- Test hosts get a smaller share of the CPU than the live hosts
+  (`tools/cpu_weight.py`, README, "Sharing the CPU with tests and builds").
+  `child_environment` and the private display run the test process as
+  background work: in a scope of its own in the user manager's
+  `background.slice`, on cores other than those kept for live hosts, and at
+  niceness 10 (`TEST_NICENESS`), so every process started by the test process
+  runs the same way. The test's hosts draw with 4 llvmpipe threads
   (`TEST_LLVMPIPE_THREADS`). Every process left in that scope ends with the test
   process, however the test process ends. The build oracle's cmake, ninja,
   compiler and linker runs are background work too. A host started or attached
