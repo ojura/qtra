@@ -17,14 +17,13 @@ import struct
 import subprocess
 import tarfile
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import elf_file
 import module_interface
 from compile_snippet import (CompileEntry, configure_tree, derive_shared_object_command,
                              derive_unit_command, load_database, preset_tree, qt_location, qt_of_tree)
-from inline_patch import REBUILD_OPTIONS, host_relocations, run_command
+from inline_patch import REBUILD_OPTIONS, run_command
 
 
 @dataclasses.dataclass
@@ -376,9 +375,10 @@ def references(path: Path) -> set[tuple[int, int, str]]:
             references.add((int(at[1], 16), int(operand[1], 16), "RIP operand"))
         elif branch := re.search(r"\b(?:callq?|j[a-z]+)\s+([0-9a-f]+)\s+<", row):
             references.add((int(at[1], 16), int(branch[1], 16), "branch"))
-    for at, (kind, value) in host_relocations(SimpleNamespace(binary=path)).items():
-        if kind == "address":
-            references.add((at, value, "dynamic relative relocation"))
+    for relocation in elf_file.loader_relocations(elf_file.read(path)):
+        target = relocation.pointer_target
+        if target is not None and target[0] is None:
+            references.add((relocation.offset, target[1], "dynamic relative relocation"))
     return references
 
 

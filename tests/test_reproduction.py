@@ -94,17 +94,14 @@ class MappedImage(unittest.TestCase):
                             writer.write(b'changed')
 
 
-class FakeImage:
-    """A fake host with the parts read by compare_code: its symbols by name,
-    and its file for the words of its own GOT (inline_patch.got_targets, filled
-    in here)."""
+class FakeImage(HostImage):
+    """The symbols and pointer relocations used by the instruction comparisons."""
 
-    def __init__(self, symbols: dict[str, int], got: dict[int, set[str]] | None = None) -> None:
-        self.binary = Path(f"/nonexistent/host-{id(self)}")
-        self.symbols = []
+    def __init__(self, symbols: dict[str, int], got: dict[int, str] | None = None) -> None:
         self.by_name = {name: [types.SimpleNamespace(name=name, address=address, kind="FUNC")]
                         for name, address in symbols.items()}
-        inline_patch._GOT_TARGETS[str(self.binary)] = got or {}
+        self.pointer_words = {word: types.SimpleNamespace(pointer_target=(name, 0), link_address=symbols.get(name))
+                              for word, name in (got or {}).items()}
 
     def lookup(self, name: str, file: str | None = None) -> list:
         return self.by_name.get(name, [])
@@ -118,7 +115,7 @@ def listing(lines: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def compare(host: list[str], built: list[str], got: dict[int, set[str]] | None = None) -> str | None:
+def compare(host: list[str], built: list[str], got: dict[int, str] | None = None) -> str | None:
     return inline_patch.compare_code(FakeImage(SYMBOLS, got), listing(host), listing(built), "test")
 
 
@@ -154,7 +151,7 @@ class Accepted(unittest.TestCase):
             ["  100:\tcmp    0x1000(%rip),%rdx        # 403008 <_GLOBAL_OFFSET_TABLE_+0x8>", "  107:\tret"],
             ["    0:\tcmp    0x0(%rip),%rdx        # 7 <f+0x7>\t3: R_X86_64_REX_GOTPCRELX\tdisposer-0x4",
              "    7:\tret"],
-            got={0x403008: {"disposer"}}))
+            got={0x403008: "disposer"}))
 
     def test_a_host_reference_is_compared_by_its_address_not_the_name_objdump_picks(self) -> None:
         self.assertIsNone(compare(
@@ -230,7 +227,7 @@ class StillDiffering(unittest.TestCase):
         self.assertIsNotNone(compare(
             ["  100:\tcmp    0x1000(%rip),%rdx        # 403008 <_GLOBAL_OFFSET_TABLE_+0x8>", "  107:\tret"],
             ["    0:\tcmp    0x0(%rip),%rdx        # 7 <f+0x7>\t3: R_X86_64_REX_GOTPCRELX\tf-0x4", "    7:\tret"],
-            got={0x403008: {"g"}}))
+            got={0x403008: "g"}))
 
 
 CONSTANTS = r"""

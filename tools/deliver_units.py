@@ -788,7 +788,8 @@ def disassembly(image: HostImage) -> str:
 def words_holding(image: HostImage, symbol: HostSymbol) -> list[int]:
     """Return the link-time addresses of the executable's data words relocated
     by the loader to hold the function's address."""
-    return sorted(use.site for use in image.uses_of(symbol) if use.how == "address" and use.function is None)
+    return sorted(use.site for use in image.uses_of(symbol) if use.how == "address" and use.function is None
+                  and use.target_offset == 0)
 
 
 def planned_address_words(image: HostImage, member: HostSymbol) -> list[dict[str, Any]]:
@@ -1387,14 +1388,16 @@ def plan_delivery(client: Any, *, units: list[str], build_dir: pathlib.Path, wor
                   at_bind: str | None = None, dry_run: bool = True) -> Delivery:
     """Plan the delivery of `units` into the host connected to `client`, and
     with dry_run false build its module, without changing the host."""
-    image, graph, _manifest, hello = host_evidence(client)
     try:
+        image, graph, _manifest, hello = host_evidence(client)
         with ExitStack() as opened:
             earlier = earlier_deliveries(client, int(hello["pid"]), opened)
             return _plan_units(client, image, graph, hello, earlier, units, build_dir, workdir,
                                set(functions), dict(adapters or {}), adapter_sources, precondition, at_bind, dry_run)
     except elf_file.MappingChanged as exc:
         raise refuse("earlier delivery", str(exc), "repeat verification with a stable mapped file") from exc
+    except elf_file.ElfError as exc:
+        raise refuse("ELF evidence", str(exc), "provide the intact, supported objects from the host build") from exc
 
 
 def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dict[str, Any],
@@ -2355,7 +2358,7 @@ def refused_entry_outcome(uses: list[Any], members: set[str], held_by_words: boo
     if uses and all(use.how in ("call", "jump") and (use.function or "").removesuffix(".cold") in members
                     for use in uses):
         return "rebuilt"
-    if held_by_words and all(use.how == "address" and use.function is None for use in uses):
+    if held_by_words and all(use.how == "address" and use.function is None and not use.target_offset for use in uses):
         return "word"
     return None
 

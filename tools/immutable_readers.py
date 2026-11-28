@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-from inline_patch import host_relocations
 from inline_set import HostImage, HostSymbol
 
 _HEADER = re.compile(r"^([0-9a-f]+) <(.+)>:$")
@@ -70,8 +69,9 @@ def evidence(image: HostImage, symbol: HostSymbol, listing: str) -> tuple[list[s
     aliases = {s.name for s in image.symbols if s.kind == "OBJECT" and start <= s.address < end}
     if any(s.dynamic for name in aliases for s in image.lookup(name) if start <= s.address < end):
         uncertain.append("the object is exported and may be read by another linked image")
-    for offset, (kind, value) in host_relocations(image).items():
-        if ((kind == "address" and start <= value < end) or (kind == "symbol" and value in aliases)):
+    for offset, relocation in image.pointer_words.items():
+        address = relocation.link_address
+        if address is not None and start <= address < end:
             uncertain.append(f"data relocation at {offset:#x} takes the object's address")
 
     instructions = []

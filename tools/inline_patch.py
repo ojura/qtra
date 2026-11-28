@@ -859,28 +859,6 @@ def _relocated(image: HostImage, symbol: str) -> str | None:
 
 Instruction = tuple[str, str, tuple[str, "int | None"], str]
 address_comment = re.compile(r"#\s*([0-9a-f]+) <_GLOBAL_OFFSET_TABLE_")
-_GOT_TARGETS: dict[str, dict[int, set[str]]] = {}
-
-
-def got_targets(image: HostImage) -> dict[int, set[str]]:
-    """Return, by the word's address, the contents of each word of the
-    executable's dynamic relocations after relocation: the names of the
-    function or object at a relative relocation's addend, or the symbol of an
-    absolute or GOT relocation."""
-    key = str(image.binary)
-    if key in _GOT_TARGETS:
-        return _GOT_TARGETS[key]
-    targets: dict[int, set[str]] = {}
-    by_address: dict[int, set[str]] = {}
-    for symbol in image.symbols:
-        by_address.setdefault(symbol.address, set()).add(symbol.name)
-    for relocation in elf_file.relocations(elf_file.read(image.binary)):
-        if relocation.type_name == "R_X86_64_RELATIVE":
-            targets[relocation.offset] = by_address.get(relocation.addend, set())
-        elif relocation.type_name in ("R_X86_64_GLOB_DAT", "R_X86_64_64") and relocation.symbol_name:
-            targets[relocation.offset] = {relocation.symbol_name}
-    _GOT_TARGETS[key] = targets
-    return targets
 
 
 @dataclasses.dataclass
@@ -940,7 +918,7 @@ def _listing(image: HostImage, text: str, obj: ObjectFile | None = None, section
             named, offset = _named(comment)
             if named == "_GLOBAL_OFFSET_TABLE_" and address_comment.search(line):
                 # A word of the executable's own GOT, without a symbol name of
-                # its own: its contents come from the relocation (got_targets).
+                # its own: its contents come from the loader relocation.
                 named, offset = "GOT@" + address_comment.search(line).group(1), 0
             reference = (named, offset)
         operands = re.sub(r"-?0x[0-9a-f]+\(%rip\)", "X(%rip)", operands)
@@ -1035,7 +1013,7 @@ class ObjectFile:
         for position, (kind, target, addend) in sorted(self.relocations.get(index, {}).items()):
             at = position - start
             if 0 <= at < len(raw):
-                width = 8 if kind in ("R_X86_64_64", "R_X86_64_PC64") else 4
+                width = elf_file.relocation_width(kind)
                 if at + width > len(raw):
                     raise PatchRefused([{"name": self.sections[index].name, "reason": "a relocation extends beyond "
                                          "the bytes being compared", "remedy": "compare the complete field"}])
@@ -1070,7 +1048,6 @@ class ObjectFile:
 
 
 _OBJECTS: dict[pathlib.Path, tuple[tuple[int, ...], ObjectFile]] = {}
-_HOST_FILES: dict[str, bytes] = {}
 
 
 def object_file(path: pathlib.Path) -> ObjectFile:
@@ -1166,30 +1143,13 @@ def object_constant(obj: ObjectFile, label: str | int, offset: int) -> tuple[str
     return ("data", bytes(raw), fields)
 
 
-def host_relocations(image: HostImage) -> dict[int, tuple[str, Any]]:
-    """Return the executable's dynamic relocations, keyed by the relocated
-    word: a relative relocation as ("address", its link-time target address),
-    and an absolute or GOT relocation as ("symbol", the name of its
-    symbol)."""
-    key = "relocations:" + str(image.binary)
-    if key not in _GOT_TARGETS:
-        found: dict[int, tuple[str, Any]] = {}
-        for relocation in elf_file.relocations(elf_file.read(image.binary)):
-            if relocation.type_name in ("R_X86_64_RELATIVE", "R_X86_64_RELATIVE64"):
-                found[relocation.offset] = ("address", relocation.addend)
-            elif relocation.type_name in ("R_X86_64_GLOB_DAT", "R_X86_64_64") and relocation.symbol_name:
-                found[relocation.offset] = ("symbol", relocation.symbol_name)
-        _GOT_TARGETS[key] = found     # type: ignore[assignment]
-    return _GOT_TARGETS[key]          # type: ignore[return-value]
-
-
 def same_data(image: HostImage, obj: ObjectFile, at: int, raw: bytes,
               fields: list[tuple[int, int, str, str | int, int]]) -> bool:
     """Return whether the host's file contains, at the link-time address `at`,
     the same data as the object: the same bytes outside the relocated fields,
     and each field relocated to the same place (the object's target, a named
     object or a constant, at the address given by the host's relocation)."""
-    held = host_bytes(image, at, len(raw))
+    held = image.elf.virtual_bytes(at, len(raw))
     if held is None:
         return False
     plain = bytearray(held)
@@ -1197,25 +1157,23 @@ def same_data(image: HostImage, obj: ObjectFile, at: int, raw: bytes,
         plain[offset:offset + width] = bytes(width)
     if bytes(plain) != raw:
         return False
-    relocations = host_relocations(image)
     for offset, width, kind, target, addend in fields:
         if width != 8 or kind != "R_X86_64_64":
-            return False      # this function does not read a relative field in data
-        found = relocations.get(at + offset)
-        if found is None:
+            return False  # this comparison needs an absolute pointer field
+        word = at + offset
+        relocation = image.pointer_words.get(word)
+        if relocation is None:
             return False
-        named = (target, addend) if isinstance(target, str) and not target.startswith(".") else obj.named_at(target, addend)
-        if found[0] == "symbol":
-            if named is None or found[1] != named[0] or named[1] != 0:
+        named = ((target, addend) if isinstance(target, str) and not target.startswith(".")
+                 else obj.named_at(target, addend))
+        if named is not None:
+            if not image.pointer_refers_to(word, *named):
                 return False
             continue
-        if named is not None and image.lookup(named[0]):
-            if found[1] not in {s.address + named[1] for s in image.lookup(named[0])}:
-                return False
-            continue
+        address = relocation.link_address
         constant = object_constant(obj, target, addend)
-        if constant is None or constant[0] != "string" or host_string(
-                image, found[1], _string_width(obj, (target, addend))) != constant[1]:
+        if (address is None or constant is None or constant[0] != "string" or
+                host_string(image, address, _string_width(obj, (target, addend))) != constant[1]):
             return False
     return True
 
@@ -1224,20 +1182,6 @@ def _string_width(obj: ObjectFile, label: tuple[str | int, int]) -> int:
     """Return the character width of the strings in a label's section."""
     index = (obj.position(label[0]) or (None, 0))[0]
     return max(obj.sections[index].entry_size, 1) if index is not None else 1
-
-
-def host_bytes(image: HostImage, address: int, length: int) -> bytes | None:
-    """Return `length` bytes of the executable's file at a link-time address,
-    or None when the address is outside every section with file contents."""
-    key = str(image.binary)
-    if key not in _HOST_FILES:
-        _HOST_FILES[key] = elf_file.read(image.binary)
-    data = _HOST_FILES[key]
-    for section in elf_file.sections(data):
-        if section.type != 8 and section.address and section.address <= address < section.address + section.size:
-            start = section.offset + address - section.address
-            return data[start:start + length]
-    return None
 
 
 def _terminated(data: bytes, width: int) -> bytes:
@@ -1250,7 +1194,7 @@ def _terminated(data: bytes, width: int) -> bytes:
 
 
 def host_string(image: HostImage, address: int, width: int = 1) -> bytes | None:
-    found = host_bytes(image, address, 1 << 16)
+    found = image.elf.virtual_bytes(address, 1 << 16, partial=True)
     return None if found is None else _terminated(found, width)
 
 
@@ -1324,11 +1268,11 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
         if kind == "string":
             return host_string(image, at, _string_width(obj, constant)) == value
         if kind == "bytes":
-            return host_bytes(image, at, len(value)) == value if value else True
+            return image.elf.virtual_bytes(at, len(value)) == value if value else True
         if kind == "data":
             return same_data(image, obj, at, value, found[2])
         for number, (section, offset) in enumerate(value):
-            raw = host_bytes(image, at + 4 * number, 4)
+            raw = image.elf.virtual_bytes(at + 4 * number, 4)
             if raw is None:
                 return False
             target = at + int.from_bytes(raw, "little", signed=True)
@@ -1348,9 +1292,8 @@ def compare_code(image: HostImage, host_text: str, object_text: str, what: str,
         if name_a == "this listing" or name_b == "this listing":
             return a[2] == b[2]
         if name_a.startswith("GOT@"):
-            held = got_targets(image).get(int(name_a[4:], 16), set())
-            return "GOTPCREL" in b[3] and (offset_b or 0) == 0 and (
-                name_b in held or any(same_place(name, name_b) for name in held))
+            return ("GOTPCREL" in b[3] and offset_b == 0
+                    and image.pointer_refers_to(int(name_a[4:], 16), name_b, 0))
         places = {s.address for s in image.lookup(name_b)}
         if pointed[index] is not None and places:
             return pointed[index] in {address + (offset_b or 0) for address in places}

@@ -54,6 +54,8 @@ have inlined copies (survey()).
 from __future__ import annotations
 
 import dataclasses
+from bisect import bisect_right
+from functools import cached_property
 import json
 import pathlib
 import re
@@ -72,7 +74,7 @@ TOOLS = pathlib.Path(__file__).resolve().parent
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from analyze_coverage import build_id, graph_path  # noqa: E402
+from analyze_coverage import graph_path  # noqa: E402
 import elf_file  # noqa: E402
 
 CLONE_SUFFIX = re.compile(r"\.(part|isra|constprop|cold|lto_priv)\.?\d*")
@@ -111,6 +113,7 @@ class Use:
     how: str               # "call", "jump" or "address"
     where: str             # the section of a use in data; ".text" for every
                            # use in code
+    target_offset: int = 0  # a pointer inside a function does not call its entry
 
 
 class HostImage:
@@ -126,7 +129,8 @@ class HostImage:
 
     def __init__(self, binary: pathlib.Path) -> None:
         self.binary = binary
-        self.build_id = build_id(binary)
+        self.elf = elf_file.Image(elf_file.read(binary))
+        self.build_id = self.elf.build_id()
         self.symbols: list[HostSymbol] = []
         self.by_name: dict[str, list[HostSymbol]] = defaultdict(list)
         self.functions_at: dict[int, HostSymbol] = {}
@@ -136,11 +140,10 @@ class HostImage:
         self._sections: list[tuple[int, int, str]] = []
 
     def _read_symbols(self) -> None:
-        data = elf_file.read(self.binary)
-        dynamic = {entry.name.split("@")[0] for entry in elf_file.table_symbols(data, ".dynsym")
+        dynamic = {entry.name.split("@")[0] for entry in self.elf.table_symbols(".dynsym")
                    if entry.section != elf_file.SHN_UNDEF and entry.name}
         current_file = None
-        for entry in elf_file.table_symbols(data, ".symtab"):
+        for entry in self.elf.table_symbols(".symtab"):
             name = entry.name
             if entry.kind == "FILE":
                 current_file = name
@@ -167,6 +170,26 @@ class HostImage:
             if symbol.kind == "FUNC" and symbol.address not in self.functions_at:
                 self.functions_at[symbol.address] = symbol
 
+    @cached_property
+    def pointer_words(self) -> dict[int, elf_file.Relocation]:
+        """Pointers initialized by the loader, including their symbols and addends."""
+        words = {}
+        for relocation in self.elf.loader_relocations():
+            if relocation.pointer_target is not None:
+                if relocation.offset in words:
+                    raise elf_file.ElfError(f"two loader relocations initialize the word at {relocation.offset:#x}")
+                words[relocation.offset] = relocation
+        return words
+
+    def pointer_refers_to(self, word: int, name: str, addend: int) -> bool:
+        relocation = self.pointer_words.get(word)
+        if relocation is None:
+            return False
+        if relocation.pointer_target == (name, addend):
+            return True
+        address = relocation.link_address
+        return address is not None and any(s.address + addend == address for s in self.lookup(name))
+
     def lookup(self, name: str, file: str | None = None) -> list[HostSymbol]:
         """Return the symbols with this name; when `file` is given, local
         symbols only from that source file."""
@@ -185,12 +208,25 @@ class HostImage:
     def _section_of(self, address: int) -> str:
         if not self._sections:
             self._sections = [(section.address, section.address + section.size, section.name)
-                              for section in elf_file.sections(elf_file.read(self.binary))
-                              if section.address]
+                              for section in self.elf.sections if section.flags & elf_file.SHF_ALLOC]
         for start, end, name in self._sections:
             if start <= address < end:
                 return name
         return "?"
+
+    @cached_property
+    def _function_starts(self) -> list[int]:
+        return sorted(self.functions_at)
+
+    def _containing_function(self, address: int) -> HostSymbol | None:
+        if address in self.functions_at:
+            return self.functions_at[address]
+        pos = bisect_right(self._function_starts, address)
+        if pos:
+            symbol = self.functions_at[self._function_starts[pos - 1]]
+            if address < symbol.address + symbol.size:
+                return symbol
+        return None
 
     def owner_of(self, name: str) -> str:
         """For a .cold part, return the name of its parent function; return
@@ -230,17 +266,13 @@ class HostImage:
                 address = int(comment.group(1), 16)
                 if address in self.functions_at and not mnemonic.startswith(("call", "jmp")):
                     uses[address].append(Use(owner, site, "address", ".text"))
-        for relocation in elf_file.relocations(elf_file.read(self.binary)):
-            if relocation.type_name == "R_X86_64_RELATIVE":
-                if relocation.addend in self.functions_at:
-                    section = self._section_of(relocation.offset)
-                    if section != "__patchable_function_entries":
-                        uses[relocation.addend].append(Use(None, relocation.offset, "address", section))
-            elif relocation.type_name in ("R_X86_64_64", "R_X86_64_GLOB_DAT") and relocation.symbol_name:
-                for symbol in self.lookup(relocation.symbol_name):
-                    if symbol.kind == "FUNC" and not symbol.local:
-                        uses[symbol.address].append(
-                            Use(None, relocation.offset, "address", self._section_of(relocation.offset)))
+        for word, relocation in self.pointer_words.items():
+            address = relocation.link_address
+            target = self._containing_function(address) if address is not None else None
+            if target is not None:
+                section = self._section_of(word)
+                if section != "__patchable_function_entries":
+                    uses[target.address].append(Use(None, word, "address", section, address - target.address))
         self._uses = uses
 
     def uses_of(self, symbol: HostSymbol) -> list[Use]:
@@ -462,6 +494,13 @@ def compute_set(image: HostImage,
                 continue
             work.append((caller, index, f"calls {name}, a function being rebuilt"))
 
+    for member in members.values():
+        if member.role == "entry":
+            for use in image.uses_of(member.symbol):
+                if use.target_offset:
+                    refusals.append(Refusal(member.name, f"the word at {use.site:#x} points {use.target_offset} bytes "
+                                            "inside this function, not at its entry",
+                                            "account for calls through that interior address before binding the entry"))
     location = functions.get(target, {}).get("at")
     unique: list[Refusal] = []
     for refusal in refusals:
