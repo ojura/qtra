@@ -87,7 +87,7 @@ class FakeAgent:
 
 class HistoryForWait(unittest.TestCase):
     """wait finds an operation that finished before it subscribed, on any page
-    of the history, which answers oldest first."""
+    of the history. The history answers with the oldest events first."""
 
     class Client:
         def __init__(self, events: list[dict[str, Any]]) -> None:
@@ -196,8 +196,8 @@ class AgentClientTests(unittest.TestCase):
 
     def test_the_late_answer_of_a_request_given_up_on_does_not_answer_the_next(self) -> None:
         # The host answers the first request after the client has stopped
-        # waiting for it. The next request gets its own answer, and every one
-        # after it too, instead of each taking the answer before its own.
+        # waiting for it. The next request and every later one each get their
+        # own answer, not the answer of the request before.
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "agent.sock"
             slow_sent = threading.Event()
@@ -222,9 +222,10 @@ class AgentClientTests(unittest.TestCase):
                     self.assertEqual([late["result"] for late in client.late_answers], [{"answers": "slow"}])
 
     def test_an_answer_to_no_request_fails_that_request_alone(self) -> None:
-        # An answer whose id the client never sent, or already took, is the
-        # host's fault: the request waiting fails with its own code, and its
-        # own answer, when it comes, does not answer the next request.
+        # An answer whose id was never sent by the client, or was already
+        # taken, is the host's fault. The waiting request fails with its own
+        # error code, and its real answer, when it arrives, is not taken as the
+        # answer to the next request.
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "agent.sock"
 
@@ -381,10 +382,10 @@ class AgentClientTests(unittest.TestCase):
 class WaitingForTheAgentTests(unittest.TestCase):
     """The command line waits for an application that is still starting.
 
-    Running agentctl straight after starting the application is the ordinary
-    way to use the two, and before this the first command failed with a bare
-    "[Errno 2] No such file or directory" because the socket was not bound
-    yet.
+    Running agentctl right after starting the application is the ordinary way
+    to use the two. The application binds its socket a moment after it starts,
+    so without the wait the first command would fail with a bare "[Errno 2] No
+    such file or directory".
     """
 
     def test_waits_for_an_agent_that_starts_listening_late(self) -> None:
@@ -424,8 +425,9 @@ class WaitingForTheAgentTests(unittest.TestCase):
     def test_a_stale_socket_file_is_waited_on_too(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "agent.sock"
-            # Bound and never listened on: the file exists and connecting to
-            # it is refused, as with one left by a process that was killed.
+            # The socket is bound but never listened on, so the file exists and
+            # a connection to it is refused, as with a socket file left by a
+            # process that was killed.
             stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             stale.bind(os.fspath(path))
             try:
@@ -452,9 +454,10 @@ class DeferredEventTests(unittest.TestCase):
     def test_operation_finished_during_another_request_is_not_lost(self) -> None:
         """An operation can finish while an unrelated command is in flight.
 
-        The event arrives on the same socket as the response. Discarding it left
-        a later wait_for_operation waiting for something that had already
-        happened, which times out and reads as the application hanging.
+        The event arrives on the same socket as the response, and the client
+        keeps it for later. If the client discarded it, a later
+        wait_for_operation would wait for an operation that had already
+        finished, time out, and make the application look hung.
         """
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "agent.sock"
@@ -479,11 +482,11 @@ class DeferredEventTests(unittest.TestCase):
             self.assertEqual(finished["data"]["outcome"], "completed")
 
     def test_waiting_for_one_operation_keeps_the_others(self) -> None:
-        """Draining must not consume what it passes over.
+        """Draining the deferred events keeps every event that does not match.
 
         Two operations can finish while one command is in flight. Waiting for
-        the second must leave the first's completion available, or the fix for
-        the dropped-event bug simply moves the drop somewhere else.
+        the second must leave the first's completion available, so a later wait
+        for the first still finds it.
         """
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "agent.sock"
@@ -510,11 +513,12 @@ class DeferredEventTests(unittest.TestCase):
             self.assertEqual(first["data"]["operationId"], "10")
 
     def test_a_wait_does_not_consume_another_operations_completion(self) -> None:
-        """The socket loop must retain what it reads past, not only the drain.
+        """The socket loop keeps every event that does not match, as the drain
+        does.
 
-        Both completions arrive after the wait has started, so they come off the
-        socket, not out of the deferred queue. Waiting for the second
-        must leave the first available.
+        Both completions arrive after the wait has started, so they come off
+        the socket, not out of the deferred queue. Waiting for the second must
+        leave the first available.
         """
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "agent.sock"
@@ -562,13 +566,13 @@ class DeferredEventTests(unittest.TestCase):
                         client.wait_for_operation("99", timeout=0.3)
 
 class HandoverTests(unittest.TestCase):
-    """How reload classifies what the outgoing generation did.
+    """reload classifies the outcome of the outgoing generation's release.
 
-    The distinction these cover is the whole reason reload asks a module to
-    release instead of sending it a payload and hoping: a module that cannot
-    have installed anything must not read as a failure, because a handover with
-    nothing to do would then stop the reload and leave a module resident on
-    every retry.
+    reload asks a module to release, and sends a payload only when the module
+    does not declare a release, because the answer to the release tells these
+    outcomes apart. A module that has not installed anything is not a failure:
+    if it were, a handover that does not have anything to do would stop the
+    reload and leave the old module resident on every retry.
     """
 
     def _client_raising(self, code: str) -> Any:
@@ -588,10 +592,10 @@ class HandoverTests(unittest.TestCase):
         self.assertEqual(outcome, "declared-none")
 
     def test_module_that_never_ran_is_not_a_failure(self) -> None:
-        # A module loaded but never run cannot hold an install, so there is
-        # nothing for a handover to undo. Reporting this as a failure wedged
-        # every later reload, because the generation matched by name stayed the
-        # newest one forever.
+        # A module that was loaded and never run has not installed anything, so
+        # a handover does not have anything to undo. Reporting this as a
+        # failure would stop every later reload, because the generation matched
+        # by name would stay the newest one.
         outcome, _ = release_snippet(
             self._client_raising("no_recorded_executor"), "1", None, None, 1.0
         )
@@ -634,14 +638,15 @@ class HandoverTests(unittest.TestCase):
         self.assertEqual(sent, ["snippet.release", "snippet.run"])
 
     def test_never_attempted_is_not_a_failure_and_sends_no_payload(self) -> None:
-        """no_recorded_executor now means the module was never run at all.
+        """no_recorded_executor means that the module was never run.
 
-        The agent resolves the executor from the last successful run, then from
-        the last attempt, and only answers this when there was neither. A module
-        that has never run cannot have installed anything, so there is nothing
-        for a handover to undo and nothing to send a payload about. The case
-        that used to hide here, installed and then failed, resolves to the
-        executor that attempt used, and never reaches the client.
+        The agent takes the executor from the last successful run, then from
+        the last attempt, and answers no_recorded_executor only when there was
+        neither. A module that has never run has not installed anything, so a
+        handover does not have anything to undo, and reload does not send a
+        payload. A module that installed something and then failed resolves to
+        the executor of that attempt, so the client does not see
+        no_recorded_executor for it.
         """
         sent: list[Any] = []
 
@@ -660,11 +665,12 @@ class HandoverTests(unittest.TestCase):
 
 
 class ScriptedClient:
-    """Answers module.list, stash.get and snippet.run from tables; a run's
-    answer is looked up by module and request and given the executor it ran
-    under. runs records each snippet.run as sent, with None for an executor the
-    request left out; the fake host then runs it where `keeps` says, and
-    otherwise under gui, and its answer names the executor it chose."""
+    """A fake host that answers module.list, stash.get and snippet.run from
+    tables. The answer to a run is looked up by module and request, and it
+    receives the executor used for the run. runs records each snippet.run as
+    sent, with None when the request does not include an executor. The fake
+    host then runs the module under the executor given for it in `keeps`, or
+    else under gui, and its answer reports the chosen executor."""
 
     def __init__(self, modules: list[dict], stash: dict | None = None, answers: dict | None = None,
                  keeps: dict | None = None) -> None:
@@ -691,7 +697,7 @@ class ScriptedClient:
 
 
 def completes(ran_under: str, request: dict) -> dict:
-    """A module that completes any run and says where it ran."""
+    """Answer as a module that completes every run and reports its executor."""
     return {"outcome": "completed", "result": {"ranUnder": ran_under}}
 
 
@@ -702,7 +708,8 @@ class CurrentGenerationTests(unittest.TestCase):
         modules.append({"id": "11", "name": "m", "kind": "snippet", "hadSuccessfulRun": False, "hadAttemptedRun": False})
         client = ScriptedClient(modules, stash={"m/installed": "3"})
         self.assertEqual(current_generation(client, "m"), (modules[0], "installed entry"))
-        # 11 is newer, and was loaded and never run, so it installed nothing.
+        # Module 11 is newer, but it was loaded and never run, so it has not
+        # installed anything.
         current, found = current_generation(ScriptedClient(modules), "m")
         self.assertEqual(current, modules[1])
         self.assertIn("newest", found)
@@ -731,12 +738,13 @@ class PersistStashTests(unittest.TestCase):
 
 
 class RunGenerationTests(unittest.TestCase):
-    """Where a newly loaded generation runs when --executor is not given: the
-    executor its descriptor declares, which module.list reports as
-    declaredExecutor ("descriptor"); for a module that declares none
-    (declaredExecutor null), the one recorded for the generation it replaces
-    ("recorded"); without such a record, none named, and the host decides
-    ("host"). The module is run once, with the caller's request."""
+    """When --executor is not given, a newly loaded generation runs under the
+    executor declared in its descriptor ("descriptor"), and module.list reports
+    that executor as declaredExecutor. A module that does not declare an
+    executor (declaredExecutor null) runs under the executor recorded for the
+    replaced generation ("recorded"). Without such a record, the request does
+    not specify an executor, and the host decides ("host"). The module is run
+    once, with the caller's request."""
 
     # The module.list entry of module 12.
     LISTED = {"id": "12", "name": "m", "kind": "snippet"}
@@ -773,7 +781,7 @@ class RunGenerationTests(unittest.TestCase):
     def test_without_a_declaration_or_a_record_the_host_decides(self) -> None:
         client = ScriptedClient([self.DECLARING_NONE], answers={"12": completes}, keeps={"12": "render"})
         ran = run_generation(client, "12", None, None, None, {"x": 1}, 5)
-        # The executor reported is the one the host started it under.
+        # The result reports the executor chosen by the host.
         self.assertEqual((ran["executor"]["executor"], ran["executor"]["source"]), ("render", "host"))
         self.assertEqual(client.runs, [("12", None, {"x": 1})])
 
@@ -787,15 +795,16 @@ class RunGenerationTests(unittest.TestCase):
 
 class ReloadOrderTests(unittest.TestCase):
     """reload_modules loads every new object first, then hands the outgoing
-    generations over in reverse order of its sources, and runs the new ones in
-    the order given. A caller relies on it: a module that others depend on,
-    listed first, is released after them and comes up before them, as
-    `reload <stage> <dance>` releases the old dance before the old stage."""
+    generations over in the reverse order of its sources, and runs the new ones
+    in the given order. Callers rely on this order: a module required by the
+    others is listed first, so it is released after them and comes up before
+    them. `reload <stage> <dance>` therefore releases the old dance before the
+    old stage."""
 
     class Host:
-        """Lists two installed generations, stage 4 and dance 5, that declare
-        gui, loads each new object as the next id, and records the order of
-        every load, release and run."""
+        """A fake host that lists two installed generations, stage 4 and dance
+        5, that declare gui. It loads each new object as the next id and
+        records the order of every load, release and run."""
 
         def __init__(self) -> None:
             self.modules = [{"id": i, "kind": "snippet", "name": n, "path": f"/old/{n}.so", "declaredExecutor": "gui",
@@ -894,8 +903,9 @@ class PreReplacementProtocolTests(unittest.TestCase):
             code, rows, _ = reload_modules(host, files, replace=list(initial.values()), release_first=release_first)
             ids = [r["loaded"]["moduleId"] for r in rows]
         else:
-            # The candidate records differ from the installed files. up must
-            # replace them, not reuse them, and a fresh entry tests its load loop.
+            # The candidate records differ from the installed files, so up must
+            # replace the installed modules and not reuse them. A fresh entry
+            # exercises up's load loop.
             specs = [{"path": f.name} for f in files]
             if refused:
                 specs.append({"path": elf(directory / "fresh.so", {}).name})
@@ -934,8 +944,9 @@ class PreReplacementProtocolTests(unittest.TestCase):
 
 class ManifestDefaultsTests(unittest.TestCase):
     """A manifest's defaults reach a replaced module when its predecessor's
-    handover lacks them, and leave what the handover holds as it was; a module
-    whose predecessor handed nothing over gets the defaults and the request."""
+    handover lacks them, and they leave the values in the handover as they
+    were. A module whose predecessor did not hand anything over gets the
+    defaults and the request."""
 
     class Host(ReloadOrderTests.Host):
         def __init__(self, handovers: dict[str, dict]) -> None:
@@ -983,14 +994,14 @@ SCENE_HEADER = "source:include/demo/scene.h"
 
 
 class SharedClosureTests(unittest.TestCase):
-    """shared_closure, which reload and up run before anything is loaded: a
-    module that stays in the host and joins an object of the reload at another
-    identity is rebuilt and reloaded with the rest; a join that a
-    released generation still holds is a fault and is left alone; and files or
-    rebuilt modules that disagree on an identity are refused unless a split is
-    allowed. The host is a fake that answers module.list, stash.get and
-    object.tree on the index; the module files are copies of an executable with
-    a record embedded, as a real module's is."""
+    """reload and up run shared_closure before anything is loaded. A module
+    that stays in the host and joins an object of the reload at another
+    identity is rebuilt and reloaded with the rest. A join still held by a
+    released generation is a fault and is left alone. Files or rebuilt modules
+    that disagree on an identity are refused unless a split is allowed. The
+    host is a fake that answers module.list, stash.get and object.tree on the
+    index, and the module files are copies of an executable with a record
+    embedded, as in a real module."""
 
     def setUp(self) -> None:
         import module_interface
@@ -1079,7 +1090,8 @@ class SharedClosureTests(unittest.TestCase):
         self.assertEqual(shared["objects"], {"sceneDepth": "b" * 16})
         self.assertEqual(shared["checkout"], str(self.tree))
         self.assertEqual(shared["splits"], [])
-        # The set comes up in the order the host first loaded the modules.
+        # The set comes up in the order of each module's first load into the
+        # host.
         ordered = ordered_with([{"name": "stage", "orderId": "4"}],
                                [{"name": n, "orderId": a["replace"]} for n, a in zip(("audio", "dance"), shared["added"])])
         self.assertEqual([e["name"] for e in ordered], ["audio", "stage", "dance"])
@@ -1096,8 +1108,9 @@ class SharedClosureTests(unittest.TestCase):
 
     def test_an_installed_module_that_has_not_joined_yet_is_rebuilt_by_its_record(self) -> None:
         # The orbit is installed and switched off, so it has not acquired the
-        # scene and the index holds only the stage's join. Its interface record
-        # lists the scene at the identity it joins at once it is switched on.
+        # scene, and the index holds only the stage's join. The orbit's
+        # interface record lists the scene at the identity used for its join
+        # once it is switched on.
         stage = self.module("4", "stage", "booth/stage/stage.cpp", self.scene("a" * 16), (SCENE_HEADER,))
         orbit = self.module("2", "orbit", "snippets/orbit_sphere.cpp", self.scene("a" * 16), (SCENE_HEADER,))
         host = self.Host([orbit, stage], {"orbit": "2", "stage": "4"},
@@ -1112,7 +1125,7 @@ class SharedClosureTests(unittest.TestCase):
         self.assertEqual(self.rebuilt, ["2"])
         self.assertEqual(shared["splits"], [])
         self.assertEqual(shared["unread"], [])
-        # Installed at the reload's identity, it stays as it is.
+        # An orbit that is installed at the reload's identity stays as it is.
         self.rebuilt.clear()
         current = self.module("3", "orbit", "snippets/orbit_sphere.cpp", self.scene("b" * 16), (SCENE_HEADER,))
         host = self.Host([current, stage], {"orbit": "3", "stage": "4"},
@@ -1174,8 +1187,8 @@ class SharedClosureTests(unittest.TestCase):
         answer = host.request
 
         def request(command: str, params: dict | None = None, on_event: Any = None) -> Any:
-            # A load registers the module, unrun; a release or run would
-            # reach the fake's AssertionError.
+            # A load registers the module without running it. A release or a
+            # run would reach the fake's AssertionError.
             if command == "snippet.load":
                 host.modules.append({"id": "9", "kind": "snippet", "name": "stage", "path": params["path"]})
                 return {"moduleId": "9", "name": "stage"}
@@ -1200,9 +1213,10 @@ class ManifestTests(unittest.TestCase):
 
 class UpAdmissionTests(unittest.TestCase):
     """agentctl up asks tools/module_interface.py whether the host would admit
-    each module file, and loads nothing when one would be refused. The host's
-    record is read from the file its process runs, as for a real host: a copy
-    of sleep with the record embedded, running for the length of a test."""
+    each module file, and it does not load any module when one would be
+    refused. As for a real host, the host's record is read from the executable
+    of its process: a copy of sleep with the record embedded, running for the
+    length of a test."""
 
     HOST = {"headers": {"source:src/w.h": {"digest": "a", "as": ["include:w.h"]}}, "layout": "L"}
 
@@ -1278,7 +1292,9 @@ class UpAdmissionTests(unittest.TestCase):
                 if command == "snippet.run":
                     return {"operationId": "1"}
                 if command == "stash.get":
-                    # up reads what a newly loaded module would come up from.
+                    # up reads the stash entry that would give a newly loaded
+                    # module its starting state, and this fake host does not
+                    # have one.
                     raise ProtocolError("no stash entry under that key", "stash_key_not_found")
                 return super().request(command, params, on_event)
 
@@ -1302,8 +1318,9 @@ class UpAdmissionTests(unittest.TestCase):
 
 
 class AcceptRoute(unittest.TestCase):
-    """The headers a load accepts go to the host's own module check, in the
-    snippet.load request, and agentctl sends nothing else for them."""
+    """The headers accepted for a load go to the host's own module check in the
+    snippet.load request, and agentctl does not send them in any other request.
+    """
 
     class Host:
         def __init__(self) -> None:
@@ -1332,8 +1349,7 @@ class AcceptRoute(unittest.TestCase):
 
 
 class AdmissionFromModuleList(unittest.TestCase):
-    """How agentctl answers a new generation's admission: from module.list,
-    the one source."""
+    """agentctl reads a new generation's admission only from module.list."""
 
     class Host:
         def __init__(self, modules):

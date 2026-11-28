@@ -1,11 +1,12 @@
-"""The parts of tools/deliver_units.py that decide from files alone, tested on
-objects and repositories made here: which functions differ between two builds
-of a unit, what an object defines, how a class's layout is read from DWARF and
-compared, when a differing class is admitted, which types a function's name
-contains, what happens to functions only the base has, and which commits a
-host may have been built from.
+"""These tests check the parts of tools/deliver_units.py that decide from files
+alone, on objects and repositories made by the tests: which functions differ
+between two builds of a unit, the symbols defined by an object, how a class's
+layout is read from DWARF and compared, when a differing class is admitted,
+which types are contained in a function's name, what happens to functions that
+exist only in the base, and the commits that may be the source of a host's
+build.
 
-The delivery into a running host is checked by its procedure.
+The delivery into a running host is checked by the procedure that performs it.
 """
 
 from __future__ import annotations
@@ -144,9 +145,10 @@ void changed() { use("BASE"); }
 
 
 class ChangedInSource(unittest.TestCase):
-    """Change is decided from unoptimized compiles (SOURCE_OPTIONS), where a
-    literal has to be compared alone: one function's literal changing leaves
-    the other function of the unit unchanged."""
+    """The planner decides whether a function changed from unoptimized compiles
+    (SOURCE_OPTIONS), and there it has to compare each literal on its own: when
+    one function's literal changes, the other function of the unit stays
+    unchanged."""
 
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-source-")
@@ -183,8 +185,8 @@ void clear(long* p) { for (int i = 0; i < 64; ++i) p[i] = 0; }
 class PrefixedInstructions(unittest.TestCase):
     """An instruction after a prefix on the same line ("lock xaddl", "rep
     stosl") is part of the mnemonic. The extractor records only the operands'
-    symbols, so the check for symbols the loader cannot resolve does not list
-    the mnemonic."""
+    symbols, so the check for symbols that cannot be resolved by the loader
+    does not list the mnemonic."""
 
     def test_the_names_are_the_operands_symbols(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-prefix-")
@@ -215,7 +217,8 @@ class UsedOnlyByTheSet(unittest.TestCase):
     only the set's code creates and uses its objects."""
 
     LOCAL = "ns::(anonymous namespace)::Tables"
-    # ns::(anonymous namespace)::consider(Tables const&) and its caller visit.
+    # The mangled names of ns::(anonymous namespace)::consider(Tables const&)
+    # and of its caller visit.
     CONSIDER = "_ZN2ns12_GLOBAL__N_18considerERKNS0_6TablesE"
     VISIT = "_ZN2ns12_GLOBAL__N_15visitEv"
     LAYOUTS = {LOCAL: deliver_units.Layout(LOCAL, 8, [("a", 0, "long")])}
@@ -293,9 +296,10 @@ extern "C" int independent(int arg) { int local = arg * 2; return local; }
 
 
 class TypeNames(unittest.TestCase):
-    """The types read from a function's demangled name: its class with that
-    class's template arguments, and its parameter types. Its own name, its
-    namespaces and a template function's return type are excluded."""
+    """The planner reads types from a function's demangled name: its class with
+    that class's template arguments, and its parameter types. The function's
+    own name, its namespaces and a template function's return type are
+    excluded."""
 
     def test_a_member_function(self) -> None:
         self.assertEqual(deliver_units.type_names(
@@ -324,8 +328,8 @@ class TypeNames(unittest.TestCase):
 
 
 class BaseOnly(unittest.TestCase):
-    """A function the base has and the tree lacks, by what reaches it and
-    whether the operator chose it."""
+    """base_only_outcome classifies a function that exists in the base and not
+    in the tree, by its callers and by whether the operator chose it."""
 
     def test_every_outcome(self) -> None:
         outcome = deliver_units.base_only_outcome
@@ -394,9 +398,10 @@ class BuildOnly(unittest.TestCase):
         client.request.assert_not_called()
 
     def test_a_delivery_reports_the_checks_of_the_host_before_and_after_it(self) -> None:
-        # The same readings as a reload's (tools/host_state.py): the delivery's
-        # module is new and its bindings are new entries; an entry of another
-        # module that changes during the delivery fails the checks.
+        # A delivery takes the same readings as a reload (tools/host_state.py).
+        # The delivery's module is new and its bindings are new entries, and an
+        # entry of another module that changes during the delivery fails the
+        # checks.
         import agentctl
         from unittest import mock
 
@@ -455,7 +460,8 @@ int f(const char* p) { Holder h{p}; return int(h.text.size()); }
 
 class Aliases(unittest.TestCase):
     """Taken code that calls a destructor by its D1 alias gets the alias
-    defined again in the extracted assembly, next to the D2 body it names."""
+    defined again in the extracted assembly, next to the D2 body behind the
+    alias."""
 
     def test_the_alias_of_a_taken_body_is_defined(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-alias-")
@@ -481,10 +487,11 @@ class Aliases(unittest.TestCase):
 
 
 class EarlierDeliveries(unittest.TestCase):
-    """A second delivery finds names in the first: a function the first
-    rebuilt resolves to its replacement there, and a name only the first
-    defines resolves to its definition, so both share that code and state.
-    A delivery refuses to use an earlier one whose compiled inputs differ."""
+    """A second delivery finds names in the first one. A function rebuilt by
+    the first delivery resolves to its replacement there, and a name defined
+    only by the first delivery resolves to its definition, so both deliveries
+    share that code and state. A delivery refuses to use an earlier one whose
+    compiled inputs differ."""
 
     HOST_BASE = 0x10000
 
@@ -539,9 +546,9 @@ class EarlierDeliveries(unittest.TestCase):
 
 
 class RefusedEntries(unittest.TestCase):
-    """A member whose entry the planner refuses: rebuilt when every caller is
-    in the set, rebound through its words when only words hold its address,
-    and refused otherwise."""
+    """When the planner refuses a member's entry, the member is rebuilt if
+    every caller is in the set, rebound through its words if only words hold
+    its address, and refused otherwise."""
 
     @staticmethod
     def use(how: str, function: str | None) -> object:
@@ -566,9 +573,9 @@ class SourceNames(unittest.TestCase):
 
 
 class OwnObjects(unittest.TestCase):
-    """An object the module owns blocks its release when a function that uses
-    it has a copy in the host; one only the tree's own functions use is
-    private."""
+    """An object owned by the module blocks the module's release when a
+    function that uses the object has a copy in the host. An object used only
+    by the tree's own functions is private."""
 
     def test_both_cases(self) -> None:
         host = {"_Z6onTrapi", "_Z7considerv"}.__contains__
@@ -580,8 +587,8 @@ class OwnObjects(unittest.TestCase):
 
 
 class Candidates(unittest.TestCase):
-    """base_candidates keeps a commit only when every header blob the host's
-    record names is that commit's."""
+    """base_candidates keeps a commit only when every header blob listed in the
+    host's record is the commit's blob."""
 
     def test_only_commits_with_the_records_headers(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-repo-")
@@ -608,7 +615,8 @@ class Candidates(unittest.TestCase):
 
 
 class DeliveryPlan(unittest.TestCase):
-    """Plan against a privately started ELF, with a stub for the RPC transport."""
+    """These tests plan against a privately started ELF, with a stub for the
+    RPC transport."""
 
     UNIT = "unit.cpp"
     EXTRA = "extra.cpp"
@@ -696,8 +704,9 @@ class DeliveryPlan(unittest.TestCase):
         if method == "patch.check":
             return [{"symbol": name, "code": 0} for name in params["symbols"]]
         if method == "patch.entries":
-            # Read by the supersession proposal a dry run attaches to an
-            # earlier delivery's refusal; no entry is redirected here.
+            # A dry run attaches a supersession proposal to an earlier
+            # delivery's refusal, and the proposal reads the entries. This fake
+            # host has not redirected any entry.
             return []
         self.fail(f"dry-run planning made an unexpected RPC: {method}")
 
@@ -1034,10 +1043,12 @@ extern "C" int value() { return helper(42); }
 class SourceComparison(unittest.TestCase):
     """The source comparison preprocesses a unit with the build's flags and
     compiles it without optimization. An optimized build on a toolchain that
-    fortifies by default expands glibc's checked wrappers, whose argument-count
-    checks only fold away when optimized: a unit that calls open() failed to
-    compile there (__open_too_many_args), and its delivery could not be
-    planned."""
+    fortifies by default turns on glibc's checked wrappers (_FORTIFY_SOURCE).
+    The wrappers count a call's arguments in a branch that only optimization
+    removes, so without optimization every call to open() fails to compile
+    (__open_too_many_args). The comparison therefore preprocesses the unit
+    without _FORTIFY_SOURCE, so a unit that calls open() compiles for the
+    comparison and its delivery can be planned."""
 
     def test_a_unit_that_calls_open_compiles_for_the_comparison(self) -> None:
         from compile_snippet import CompileEntry
@@ -1287,9 +1298,10 @@ class HistoricalSupersession(HistoricalDeliveryFixture):
         self.assertEqual(proposal["modules"][0]["selections"][0]["proposed"], "retain")
 
     def test_a_dependency_on_a_delivery_of_this_tree_needs_no_historical_baseline(self):
-        # An earlier delivery whose code calls a host entry a delivery of the
-        # tree being planned now selects depends on it; that one's code is the
-        # tree's, so it has no history to verify and is not a conflict.
+        # The earlier delivery old depends on the delivery current: old's code
+        # calls a host entry selected by current, a delivery of the tree being
+        # planned. current's code is the tree's code, so current does not have
+        # a history to verify, and the dependency is not a conflict.
         old = self.baseline()
         old.history.recordedDependencies = ["current"]
         current = deliver_units.EarlierDelivery("current", str(self.module), {self.UNIT: None}, {},

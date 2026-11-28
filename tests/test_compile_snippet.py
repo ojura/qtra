@@ -80,7 +80,8 @@ class CompileSnippetTests(unittest.TestCase):
             self.assertIn("-I../include", command)
             self.assertIn("-std=gnu++20", command)
             self.assertIn("-march=x86-64-v3", command)
-            # The context's own optimisation level, as the build compiled it.
+            # The command keeps the context's own optimisation level, as the
+            # build compiled the context.
             self.assertIn("-O3", command)
             self.assertNotIn("-Og", command)
             self.assertIn("-fPIC", command)
@@ -122,13 +123,16 @@ class CompileSnippetTests(unittest.TestCase):
             record = load_link_record(database, root / "src" / "widget.cpp")
             self.assertEqual(record["target"], "app_module")
             self.assertIsNone(load_link_record(database, root / "src" / "other.cpp"))
-            # CMake targets resolve from the host; files and plain names are linked.
+            # Libraries given as CMake targets are resolved from the host, and
+            # files and plain library names are passed to the linker.
             self.assertEqual(link_arguments(record), ["-lpulse-simple", "/usr/lib/libextra.so", "-pthread"])
-            # The host binary is the one a configure must leave unchanged.
+            # host_binaries() lists the host binary, and a configure must leave
+            # that binary unchanged.
             self.assertEqual(host_binaries(root, None), [(root / "host").resolve()])
 
-            # Both targets compile this source. Select by the compilation's
-            # output, even when the other target's record sorts first.
+            # Both targets compile this source. load_link_record selects the
+            # record by the compilation's output, even when the other target's
+            # record sorts first.
             folder = root / "module-links"
             (folder / "another.json").write_text(json.dumps({**record, "target": "another"}))
             selected = load_link_record(database, root / "src/widget.cpp", "CMakeFiles/app_module.dir/src/widget.cpp.o")
@@ -144,17 +148,18 @@ class CompileSnippetTests(unittest.TestCase):
             arguments = built["arguments"]
             source = arguments.index(str((root / "src" / "widget.cpp").resolve()))
             self.assertLess(source, arguments.index("-lpulse-simple"))
-            # Written beside the output and renamed onto it.
+            # The module is written beside the output and then renamed onto it.
             self.assertEqual(arguments[-1], str((root / "app_module.so.new").resolve()))
-            # A source no module target builds needs an output.
+            # A source that is not built by any module target needs an
+            # --output.
             (root / "snippet.cpp").write_text("int y() { return 3; }\n", encoding="utf-8")
             with self.assertRaisesRegex(BuildOracleError, "name --output"):
                 compile_module(root / "snippet.cpp", database, context="src/widget.cpp", dry_run=True)
 
     def test_a_module_of_several_units_compiles_each_and_links_them(self) -> None:
         """Every translation unit of the context's module target is compiled
-        with its own flags to an object of its own, and the objects are
-        linked; the source built takes the context's place."""
+        with its own flags to an object of its own, and the objects are linked.
+        The source being built takes the place of the context in the module."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             database = self.make_database(root)
@@ -193,9 +198,10 @@ class CompileSnippetTests(unittest.TestCase):
             self.assertLess(from_helper["arguments"].index(first), from_helper["arguments"].index(second))
 
     def test_agentctl_compile_adds_no_build_id(self) -> None:
-        # A host admits a module by its interface record, so nothing writes a
-        # host's build id into a module. --host-binary names a binary that a
-        # configure must leave unchanged, and adds nothing to the command.
+        # A host admits a module by its interface record, so agentctl compile
+        # does not write a host's build id into a module. --host-binary gives
+        # the path of a binary that a configure must leave unchanged, and it
+        # does not add anything to the command.
         import agentctl
         from contextlib import redirect_stdout
         from io import StringIO
@@ -293,8 +299,8 @@ class CompileSnippetTests(unittest.TestCase):
             # modules is linked the same way.
             module = dataclasses.replace(entry, arguments=(entry.arguments[0], "-fvisibility=hidden", *entry.arguments[1:]))
             self.assertIn(link, derive_shared_object_command(module, snippet, output))
-            # Any other context, such as a host translation unit a patch is
-            # built against, keeps its exports.
+            # Any other context keeps its exports, such as a host translation
+            # unit used as the build context of a patch.
             self.assertNotIn(link, derive_shared_object_command(entry, snippet, output))
             # The last visibility option counts.
             self.assertNotIn(link, derive_shared_object_command(module, snippet, output, extra=["-fvisibility=default"]))
@@ -305,10 +311,11 @@ BUILD = Path(__import__("os").environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset
 
 
 def configure_only(directory: Path) -> Path:
-    """A build directory of this checkout that CMake has configured and nothing
-    has built, which is the tree the oracle promises to work in: it runs its
-    own configure, and a tree under a freeze is never built. Qt is found by the
-    oracle's rule (qt_location)."""
+    """Return a build directory of this checkout that CMake has configured and
+    that has not been built. The oracle promises to work in such a tree: it
+    runs its own configure there and builds only the autogen steps needed by a
+    module, because a crashed host is started again from the host binary in
+    such a tree. Qt is found by the oracle's rule (qt_location)."""
     import subprocess
     import compile_snippet
     import file_lock
@@ -321,7 +328,8 @@ def configure_only(directory: Path) -> Path:
 
 
 class FileLock(unittest.TestCase):
-    """tools/file_lock.py: one exclusive lock on a file, with the wait it took."""
+    """tools/file_lock.py takes one exclusive lock on a file and reports how
+    long it waited for the lock."""
 
     def test_a_held_lock_makes_another_process_wait_and_says_how_long(self) -> None:
         import subprocess
@@ -344,7 +352,8 @@ class FileLock(unittest.TestCase):
                     with file_lock.exclusive(path):
                         pass
             stdout, _ = other.communicate(timeout=10)
-            # It waited from when it reached the lock until the holder let go.
+            # The other process waited from reaching the lock until the holder
+            # released it.
             self.assertGreater(float(stdout), 0, stdout)
             with file_lock.exclusive(path) as waited:
                 self.assertEqual(waited, 0.0)
@@ -362,11 +371,12 @@ class FileLock(unittest.TestCase):
                 self.assertTrue(lock.acquired)
                 lock.leave_note("4242")
                 self.assertEqual(lock.note(), "4242")
-                # Another process finds it taken at once and reads the note.
+                # Another process finds the lock taken at once and reads the
+                # note.
                 self.assertEqual(subprocess.run(other, capture_output=True, text=True, timeout=10).stdout.split(),
                                  ["False", "4242"])
-                # So does this process through another open of the file,
-                # without waiting for itself.
+                # So does this process when it opens the file again, without
+                # waiting for itself.
                 with file_lock.attempt(path) as again:
                     self.assertFalse(again.acquired)
                     self.assertEqual(again.note(), "4242")
@@ -390,8 +400,9 @@ class FileLock(unittest.TestCase):
                      str(TOOLS_DIR), str(path)]
             with file_lock.attempt(path) as first:
                 self.assertTrue(first.acquired)
-                # A previous generation passes its descriptor on: the same open
-                # file, so the lock stays held through it.
+                # A previous generation passes its descriptor on. The
+                # descriptor refers to the same open file, so the lock stays
+                # held across the handover.
                 passed = os.dup(first.descriptor)
             with file_lock.attempt(path, inherited=passed) as adopted:
                 self.assertTrue(adopted.acquired)
@@ -400,9 +411,9 @@ class FileLock(unittest.TestCase):
 
 
 class ConfiguredTree(unittest.TestCase):
-    """Modules built through the oracle in a tree that was configured and
-    never built: no generated output exists there until the oracle asks the
-    build for it."""
+    """The oracle builds modules in a tree that was configured and never built.
+    Generated output appears in that tree only when the oracle asks the build
+    for it."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -430,11 +441,13 @@ class ConfiguredTree(unittest.TestCase):
         exports = subprocess.run(["nm", "-D", "--defined-only", str(self.out / "tracer.so")],
                                  capture_output=True, text=True, check=True).stdout
         self.assertIn("runtime_agent_snippet_init", exports)
-        # Nothing else was built: no host, and no object of any target.
+        # The oracle did not build anything else: the tree has neither a host
+        # nor an object of any target.
         self.assertFalse((self.build / "qt_runtime_cube").exists())
         self.assertEqual(list(self.build.rglob("*.o")), [])
 
-        # Built again, the step runs and finds its output up to date.
+        # When the module is built again, the autogen step runs and finds its
+        # output up to date.
         again = compile_module(ROOT / "tests" / "patch_tracer_module.cpp", self.build / "compile_commands.json",
                                context="test_patch_tracer.dir/tests/patch_tracer_module.cpp.o",
                                output=self.out / "tracer.so")
@@ -444,11 +457,11 @@ class ConfiguredTree(unittest.TestCase):
         """Every cmake and ninja step of the oracle in a tree runs under one
         exclusive lock on the tree (compile_snippet.build_tree_lock). Two
         compiles started together after CMakeLists.txt changed both find the
-        tree stale; the one that takes the lock first configures it again,
-        and the other finds it fresh once the lock is free, so the tree is
-        configured once and both modules build. Without the lock both ran
-        cmake and ninja in the tree at once, and ninja failed ("failed
-        recompaction")."""
+        tree stale. The one that takes the lock first configures the tree
+        again, and the other finds the tree fresh once the lock is free, so the
+        tree is configured once and both modules build. Without the lock, both
+        would run cmake and ninja in the tree at once, and ninja would fail
+        ("failed recompaction")."""
         import os
         import subprocess
         lists = ROOT / "CMakeLists.txt"
@@ -493,9 +506,10 @@ class ConfiguredTree(unittest.TestCase):
 
 
 
-# The configure presets of a scratch checkout: the `release` preset the oracle
-# configures with, writing its tree where this repository's preset writes its
-# own, so the tests read the place through preset_tree as the oracle does.
+# The configure presets of a scratch checkout. The oracle configures with the
+# `release` preset, and that preset writes its tree to the same place as this
+# repository's preset, so the tests find the tree through preset_tree as the
+# oracle does.
 SCRATCH_PRESETS = json.dumps({
     "version": 6, "cmakeMinimumRequired": {"major": 3, "minor": 21, "patch": 0},
     "configurePresets": [{"name": "release", "generator": "Ninja", "binaryDir": "${sourceDir}/build/release",
@@ -503,8 +517,8 @@ SCRATCH_PRESETS = json.dumps({
 
 
 def git_repository(root: Path) -> Path:
-    """A repository with one commit at root, holding CMakePresets.json, its
-    main worktree."""
+    """Create a repository at root with one commit that holds
+    CMakePresets.json, and return its main worktree."""
     import subprocess
     root.mkdir(parents=True)
     (root / "CMakePresets.json").write_text(SCRATCH_PRESETS, encoding="utf-8")
@@ -784,9 +798,9 @@ variant(primary 1)
 
 
 class PresetTree(unittest.TestCase):
-    """Where a checkout's tree is comes from its CMakePresets.json, read by
-    preset_tree; the oracle, agentctl and the tests all ask it there. No host
-    runs and nothing is configured."""
+    """preset_tree reads the place of a checkout's tree from its
+    CMakePresets.json, and the oracle, agentctl and the tests all get the place
+    from preset_tree. These tests do not start a host or configure a tree."""
 
     def checkout(self, presets: list[dict]) -> Path:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-presets-")
@@ -832,8 +846,8 @@ class PresetTree(unittest.TestCase):
 
 
 class QtLocation(unittest.TestCase):
-    """Which Qt a tree the oracle configures is configured with, and where
-    that was read."""
+    """qt_location reports the Qt used for a tree configured by the oracle, and
+    where that choice was read."""
 
     def setUp(self) -> None:
         import os
@@ -886,7 +900,8 @@ class QtLocation(unittest.TestCase):
         self.assertIn("Set CMAKE_PREFIX_PATH", message)
         self.assertIn("configure the main worktree's tree", message)
         self.assertFalse(tree.exists())
-        # A cache that names neither is refused the same way.
+        # A cache that sets neither CMAKE_PREFIX_PATH nor Qt6_DIR is refused
+        # the same way.
         self.cache()
         with self.assertRaisesRegex(BuildOracleError, "names neither CMAKE_PREFIX_PATH nor Qt6_DIR"):
             compile_snippet.configure_tree(tree, self.worktree)
@@ -894,9 +909,10 @@ class QtLocation(unittest.TestCase):
 
 
 class SourceCheckout(unittest.TestCase):
-    """A source is built with the tree of the checkout it belongs to: a git
-    worktree whose copy of a header differs from this checkout's. CMAKE_PREFIX_PATH
-    is not set, so the oracle finds Qt in the main worktree's tree."""
+    """A source is built with the tree of its own checkout. The test uses a git
+    worktree whose copy of a header differs from this checkout's copy.
+    CMAKE_PREFIX_PATH is not set, so the oracle finds Qt in the main worktree's
+    tree."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -932,7 +948,8 @@ class SourceCheckout(unittest.TestCase):
         output = Path(self.scratch.name) / "tracer.so"
         built = compile_module(source, own / "compile_commands.json", output=output)
         self.assertEqual(built["configured"]["preset"], "release", built["configured"])
-        # Qt from the main worktree's tree, found through git.
+        # Qt comes from the main worktree's tree, and git identifies the main
+        # worktree.
         main_cache = preset_tree(compile_snippet.main_worktree(self.tree)) / "CMakeCache.txt"
         qt = built["configured"]["qt"]
         self.assertEqual(qt["from"], str(main_cache), qt)
@@ -948,7 +965,8 @@ class SourceCheckout(unittest.TestCase):
         self.assertTrue(all(unit["contextFile"].startswith(str(self.tree.resolve())) for unit in built["units"]),
                         built["units"])
 
-        # The same source with this checkout's tree is refused, both named.
+        # The same source with this checkout's tree is refused, and the error
+        # gives both checkouts.
         with self.assertRaisesRegex(BuildOracleError, "belongs to the checkout .*configured for the checkout"):
             compile_module(source, BUILD / "compile_commands.json", output=output)
         try:
