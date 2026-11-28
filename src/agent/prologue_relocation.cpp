@@ -553,8 +553,8 @@ bool decodeInstruction(const std::uint8_t* at,
     // opcode FF: an increment, a decrement, two calls, two jumps, a push and
     // one reserved encoding. Only the middle four transfer control, and the two
     // jumps are worse than the two calls: a jump's destination is decided at
-    // run time, so a sweep over the body cannot show that it does not enter the
-    // bytes being taken.
+    // run time, and the sweep over the body reads only the bytes, so it does
+    // not show whether the jump enters the bytes being taken.
     if (!escaped && primaryOpcode == 0xFFU && modrmReg >= 2U && modrmReg <= 5U) {
         decoded.transfersControl = true;
         decoded.unprovableTarget = modrmReg == 4U || modrmReg == 5U;

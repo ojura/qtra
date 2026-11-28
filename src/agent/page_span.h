@@ -1,6 +1,6 @@
 #pragma once
 
-// Which pages a write covers.
+// The pages covered by a write.
 //
 // Every part of the agent that writes into mapped text or into a GOT slot, or
 // maps pages near a function, takes the page size and the page arithmetic
