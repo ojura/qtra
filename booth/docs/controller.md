@@ -440,71 +440,89 @@ overlay stays in force. A rule set to `null` is switched off.
 ## The board
 
 The seventh dance act, `matrix` (`/ples matrica`), draws the controller itself
-from a `DesMirror`, in the automatic rotation like any other act. The board
-(`booth/stage/des_board.h`) knows only the matrix model; the party's view
-(`booth/stage/des_view.h`) gives it its place, the words it writes in Croatian
-and the floor in front of it. Where the board stands on the stage, what it
-covers, the song card in its cut, the enlarged flow of the rule in focus and
-the button that turns the enlarging off are in [the stage's
-reference](stage.md#fleet-marks).
+from a `DesMirror`, and the act takes its turn in the automatic rotation like
+any other act. The board (`booth/stage/des_board.h`) works from the
+controller's model alone: it places each element by the element's kind, group,
+label and attributes, by the rules that read and mark the element with their
+families and bindings, and by the order of the model's arrays. The party's view
+(`booth/stage/des_view.h`) gives the board its place on the stage, its Croatian
+words and the floor in front of it. [The stage's
+reference](stage.md#fleet-marks) describes the board's place on the stage, the
+stage panels covered by the board, the song card in the cut at the board's
+lower left, the enlarged flow of the rule in focus and the button that turns
+the enlarging on and off.
 
 A circle is a job, a diamond a resource, a ring an input, a chevron an output
-and a bar a rule; a dot inside a place is its token. The board lays itself out
-from the model: the elements fall into flows, each an input, the rules that
-read it, the jobs they start, the rules that end them and the outputs they
-produce, joined by the resources the rules share, running from left to right. A
-family of rules lays its flow out as parallel tracks, one per value of its set,
-so the fleet's rules make one track per robot. A resource that rules of several
-tracks share stands in a lane of its own; a condition is a lamp at each rule
-that reads it, and stands itself on the top line beside the step counter. In
-an enlarged flow a rule's lamps are followed by the names of the conditions
-they read. The layout gives those names a place like any label: below the arc
-that leaves the rule, or else above it, clear of the flow's places, lamps,
-arcs, headers and labels. Where neither is free, the gap after the rule's
-layer widens, and in a track the line on which the track's own resource
-returns runs lower, until the names fit; an arc that leaves another rule of
-the same track and layer up or down past the names bends after them, and a
-rule's lamps that reach a rule of a lower sub-lane spread the track's
-sub-lanes too. The board's overlap check (the `overlaps` of the dance's
-`matrix` status) counts a rule's lamps and names as its labels,
-`<rule> conditions`, and reports names that found no place as
-`<rule> conditions without a free place`. An
-element that a module registers later, or a rule an overlay adds, gets its place
-the same way when the model's structure changes. The colours come from the
-`tint` attribute.
+and a bar a rule; a dot inside a place is its token. The board computes its
+layout from the model. The elements fall into flows that run from left to
+right. A flow consists of an input, the rules that read the input, the jobs
+started by those rules, the rules that end those jobs and the outputs produced
+by those rules. The resources shared by these rules join the elements into one
+flow. The flow of a family of rules is laid out as parallel tracks, one per
+value of the family's set, so the fleet's rules make one track per robot. A
+resource shared by rules of several tracks is drawn in a lane of its own. A
+condition is drawn as a lamp at each rule that reads it, and the condition
+itself is drawn on the top line beside the step counter.
 
-When a rule fires, dots run from the places it read into its bar and on to what
-it starts, releases, feeds and produces. The top line reads the rule that fired
-last in words, in the order the rule was written, and the rule base between
-firings; an event the controller refuses flashes red at its input and
-reads as `<input> ne prolazi, nedostaje: <what it lacked>`. The column on the
-right holds the matrices, one column per rule, `F_v`, `F_r`, `F_u` and `F_D`
-above the row of `x` and `S_v`, `S_r`, `S_u` and `S_y` below it, with the vectors
-beside them; the fired rule's column lights. A part that waits shows what it
-waits for: the rule that would take it is outlined, a dashed line runs to each
-resource it lacks, and a lamp it lacks blinks red. A held resource takes its
-holder's colour round its edge. When the controller has been still for a
-while, the board goes through the terms of the rule base one at a time.
+In an enlarged flow, a rule's lamps are followed by the names of the conditions
+they read. The layout places those names like any other label: below the arc
+that leaves the rule, or else above it, clear of the flow's places, lamps,
+arcs, headers and labels. When neither place is free, the layout makes room
+until the names fit: the gap after the rule's layer widens, and in a track, the
+token of the track's own resource returns along a line under the track, and
+that line runs lower. An arc that leaves another rule of the same track and
+layer upward or downward, past the names, bends after them. When a rule's lamps
+reach a rule of a lower sub-lane, the track's sub-lanes move further apart as
+well. The board's overlap check (`overlaps` in the `matrix` object of the
+dance's status) treats a rule's lamps and condition names as labels of the
+rule, `<rule> conditions`, and reports each rule whose condition names were
+left without a free place as `<rule> conditions without a free place`. An
+element registered later by a module, or a rule added by an overlay, gets its
+place the same way when the model's structure changes. The colours come from
+the `tint` attribute.
+
+When a rule fires, dots run from the places read by the rule into its bar, and
+from the bar to the jobs started, the resources released, the inputs fed and
+the outputs produced by the rule. The top line writes out the rule that fired
+last, as its row of F and its column of S in words, in the order of the rule's
+text; between firings, the top line shows the rule base. An event refused by
+the controller flashes red at its input, and the top line reads
+`<input> ne prolazi, nedostaje: <what it lacked>`. The column on the right
+holds the matrices, with one column per rule: `F_v`, `F_r`, `F_u` and `F_D`
+above the row of `x`, and `S_v`, `S_r`, `S_u` and `S_y` below it, with the
+vectors beside them. The fired rule's column lights up. For a waiting part,
+the board outlines the rule that would take the part, draws a dashed line to
+each resource missing for that rule, and blinks each missing condition's lamp
+red. A held resource is drawn with its holder's colour round its edge.
+
+About 1.2 seconds after the last firing or refusal has been shown and the
+controller has logged its last event, the board starts a tour of the model,
+and it repeats the tour until the controller logs another event. The tour
+shows the whole map, then each flow in turn enlarged, with its rules read out
+(one rule per family, at most seven per flow, in the order of the flow's
+layers), and the whole map again before the next flow. At the end, the tour
+goes through the terms of the rule base one at a time.
 
 On the floor below the board, each resource with a `mark` attribute gets a dock
-below the flow its track runs in, in the order the model lists them, as far from
-its neighbours as their `footprint` attributes need; a dock is lit while its
-robot is idle, and while the robot is out its dock is dashed and shows the job
-its part is in. The resource whose
-`floor` attribute is `centre` is a ring on the robots' lane at the fraction `x`
-of the pane's width, coloured by the job that holds it.
+below the flow that contains its track. The docks follow the order of the
+resources in the model, and neighbouring docks are spaced as far apart as their
+`footprint` attributes require. A dock is lit while its robot is idle. While
+the robot is out, its dock is dashed and shows the label of the job that holds
+the robot. The resource whose `floor` attribute is `centre` is drawn as a ring
+on the robots' lane, at the fraction `x` of the pane's width, in the colour of
+the job that holds it.
 
 ## Tests
 
-The selftest of the mechanism is described in [the controller's
-reference](../../docs/discrete-events.md#tests). The booth's private-display
-suites (`booth-stage-tests` in ctest) check the party's use of it in the
+[The controller's reference](../../docs/discrete-events.md#tests) describes the
+mechanism's selftest. The booth's private-display suites (the ctest tests
+`booth-stage-tests.<file>`) check the party's use of the controller in the
 running stage and dance:
 
-| Test | What it checks |
+| Test | Checks |
 | --- | --- |
-| `test_stage.py` `test_controller_shares_the_centre_and_follows_the_scene` | every declared rule in the matrices; the four wait arcs; inputs labelled with their command lines; robots waiting their turn for the centre; the quiet scene holding a photograph and the playlist's news, marking only `/slika`'s showing choices and naming the condition on `/foto`; the photograph taking the centre when the scene wakes and ending when it turns quiet; a countdown cut short by a newer one; every resource back through a rule; the dispatcher's order of robots |
-| `test_stage.py` `test_captions_queue_for_the_band_and_asides_follow_the_scene` | cues queueing for the band; an aside refused while a caption holds the band; the quiet scene ending an aside and leaving a cue; transport commands refused while Spotify is not ready or busy, without a request; speech off and on |
-| `test_stage.py` `test_rules_change_through_the_request_and_the_file` | an overlay through the run request and through the rule file, a bad edit of each, `/pravila` and its filter, and the overlay taken away |
-| `test_stage.py` `test_stage_refuses_and_the_controller_defers_the_render_executor` | the guard: the render executor refused by the stage and deferred by the engine, with the stage's guard listed in the model |
-| `test_dance.py` `test_matrix_act_draws_the_live_controller` | the board's layout and matrices from the live model; tracks for each family; the docks spaced by the footprints and the centre's ring where the stage says; a firing read out; the lens's hold; a fed input; a robot leaving its dock; the scene's lamp; the idle tour of the rule base |
+| `test_stage.py` `test_controller_shares_the_centre_and_follows_the_scene` | every declared rule in the matrices; the four wait arcs; inputs labelled with their command lines; robots waiting their turn for the centre; the quiet scene holding back a photograph and the playlist's news, the popup marking only the `/slika` choices that show a photograph, and `/foto` reporting the missing condition without asking the service; the photograph taking the centre when the scene wakes and ending when the scene turns quiet; a countdown cut short by a newer one; every resource returned through a rule; the dispatcher's order of robots |
+| `test_stage.py` `test_captions_queue_for_the_band_and_asides_follow_the_scene` | cues queueing for the band; an aside refused while a caption holds the band; the quiet scene ending an aside and leaving a service cue running; transport commands refused, without a request to the service, while Spotify is not ready or busy; next and resume refused while the external karaoke track is not ready; speech switched off and on |
+| `test_stage.py` `test_rules_change_through_the_request_and_the_file` | an overlay set through the run request and through the rule file, a bad edit through each, `/pravila` and its filter, and the overlay removed |
+| `test_stage.py` `test_stage_refuses_and_the_controller_defers_the_render_executor` | the guard: the host refusing to run the stage under the render executor, the engine deferring an event posted from inside the cube's paint, and the stage's guard listed in the model |
+| `test_dance.py` `test_matrix_act_draws_the_live_controller` | the board's layout and matrices from the live model; tracks for each family; the docks spaced by the footprints, and the centre's ring at the position given by the stage; a firing read out; the lens holding still on a fired rule before its dots run; an input fed by a rule; a robot leaving its dock; the scene's lamp; the idle tour of the flows and the rule base |
