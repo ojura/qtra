@@ -763,6 +763,12 @@
         return {error: String(error?.message || error), dispatched};
       }
     },
+    // control() is the low-level transport behind /api/admin/pause, /resume
+    // and /next. It does not take an expected occurrence or device. The
+    // Harmony path targets the active device, the desktop path calls PlayerAPI
+    // without localTarget, and next calls skipToNext() without a target or a
+    // confirmation in every mode. setPaused and skip are the checked commands
+    // (booth/docs/spotify-transport.md).
     async control(action) {
       if (action === 'next') {
         await player.skipToNext();

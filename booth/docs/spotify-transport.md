@@ -64,6 +64,19 @@ player state it reads afterwards; the web player refuses that path.
 Transport handling does not transfer playback, change the volume or touch the
 audio hardware.
 
+These three commands are the low-level path, without the checks made by
+`setPaused` and `skip` below. They do not take the caller's expected occurrence
+or device, so the bridge does not refuse a command whose decision was taken on
+an older observation. On the desktop client, `control('pause')` and
+`control('resume')` call `PlayerAPI` without reading
+`ConnectDevicesAPI.getActiveDevice()`, so they do not require the client's own
+player to be the active device. `control('next')` has no device target and no
+restriction check in any mode. The stage sends `playback` and `skip`, and
+`test_native_direct_control_and_next_keep_their_existing_paths` in
+`booth/service/test_spotify_bridge.py` keeps the low-level paths as they are.
+When the occurrence and the device matter, use `/api/admin/playback` and
+`/api/admin/skip` with `expectedCurrentUid` and `expectedDeviceId`.
+
 ### Explicit playback state with caller preconditions
 
 `setPaused(paused, expectedCurrentUid, expectedDeviceId)` sets the requested
