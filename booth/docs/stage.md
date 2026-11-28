@@ -414,62 +414,68 @@ cursor moves forward only for history that the panel has fetched.
 
 ## State file
 
-The default file is `~/.local/state/larics-dj/state.json`. The service should replace
-it atomically with a complete JSON object. The stage polls four times per second,
-retains the last valid state through partial or malformed writes, and reports the
-error in its runtime status. It reads at most 1 MiB.
+By default the service writes its state to
+`~/.local/state/larics-dj/state.json`, and it replaces the file atomically with
+a complete JSON object, as every writer of the file should. The stage polls the
+file four times per second, keeps the last valid state when a write is partial
+or malformed, and reports the error in its runtime status. It reads at most
+1 MiB.
 
 | Field | Meaning |
 |---|---|
-| `revision` | State version, echoed in stage status |
-| `nowPlaying` | `title`, `artist`, `uid`, `uri` or `id`, `playing`, `paused`, `buffering`, `clockValid`, `progressMs`, `durationMs`, `observedAt` in epoch milliseconds |
-| `queue` | Tracks with `title`, `artist`, `uri` or `id`, `requestedBy` |
-| `scene` | `mode`, `energy` from 0 to 1, `palette`, `effect` from 0 to 7, `graphicsScale` from 0.4 to 4 |
-| `caption` | `id`, `text`, `seconds`, `createdAt` in epoch milliseconds |
-| `bookMoment` | `imagePath`, `title`, printed `page`, optional `expiresAt` in epoch milliseconds |
-| `bookEnabled` | Service photo switch; false clears the cue and suppresses scheduled and manual photos |
-| `requestUrl` | Guest address printed below the request affordance |
-| `requestLocalUrl` | Native API base, default `http://127.0.0.1:8787` |
-| `qrPath` | Local QR image path |
-| `mood` | The display uses `label`; the service owns the voting logic |
-| `autoJokes` | Enables the stage's occasional original LARICS/robot captions, default true |
+| `revision` | The state's version, repeated in the stage's status |
+| `nowPlaying` | `title`, `artist`, `uid`, `uri` or `id`, `playing`, `paused`, `buffering`, `clockValid`, `progressMs`, `durationMs`, and `observedAt` in epoch milliseconds |
+| `queue` | Tracks with `title`, `artist`, `uri` or `id`, and `requestedBy` |
+| `scene` | `mode`, `energy` from 0 to 1, `palette`, `effect` from 0 to 7, and `graphicsScale` from 0.4 to 4 |
+| `caption` | `id`, `text`, `seconds`, and `createdAt` in epoch milliseconds |
+| `bookMoment` | `imagePath`, `title`, the printed `page`, and an optional `expiresAt` in epoch milliseconds |
+| `bookEnabled` | The service's switch for photographs; `false` clears the photo cue and stops both scheduled and manual photos |
+| `requestUrl` | The guest address, printed on the request card |
+| `requestLocalUrl` | The base URL of the native API, by default `http://127.0.0.1:8787` |
+| `qrPath` | The path of the local QR image |
+| `mood` | The display shows `label`; the voting rules are in the service |
+| `autoJokes` | Turns on the stage's occasional original captions about LARICS and the robots; true by default |
 
-`scene.mode` accepts `auto`, `orbit`, `laser`, `robots` or `quiet`. Auto changes the
-stage's embellishments every 85 seconds. The service can select a mode at any time.
-Energy changes the strength of the extra light effects; before anything has set it,
-the service, the stage and the dance take `energy` from
-`booth/plugins/scene-defaults.json`. `palette:"ice"` changes
-the main accent to cyan; other values use warm orange.
+`scene.mode` accepts `auto`, `orbit`, `laser`, `robots` or `quiet`. In `auto`,
+the stage changes its embellishments every 85 seconds. The service can select a
+mode at any time. Energy sets the strength of the extra light effects; until
+something has set it, the service, the stage and the dance take `energy` from
+`booth/plugins/scene-defaults.json`. `palette:"ice"` makes the main accent
+cyan; any other value keeps it warm orange.
 
-The service alternates `scene.audioStyle` between `city` and `waterfall` every
-ten minutes. Palette and energy changes retain the current act's timer. Book
-photos rotate independently about every 105 seconds; curated visual refreshes
-follow the guests' mood and requests.
-`bookEnabled:false` suppresses photographs for a procedural-only act. The morning
-direction allows occasional curated photographs again; the runtime switch and
-current audience request govern that choice rather than a fixed taste in code.
+The service switches `scene.audioStyle` between `city` and `waterfall` every
+ten minutes. A change of palette or energy does not restart the current act's
+timer. Book photographs change on their own timer, about every 105 seconds,
+and the curated changes of the visuals follow the guests' mood and requests.
+`bookEnabled:false` turns photographs off for an act that uses only procedural
+visuals. Whether photographs show is decided by the switch at run time and by
+the audience's current requests; the code does not fix a taste for them.
 
-`scene.graphicsScale` defaults to 1. It scales the robot fleet and delivered
-records immediately; 1.5 makes them fifty percent larger. The stage owns its
-range (`GraphicsScale` in `stage.cpp`), applies it to the value it reads, and
-reports the applied value as `graphicsScale` in runtime status. `/veličina`
-sets it in percent of the range's largest value, so `/veličina 100` is a scale
-of 4 and the default scale of 1 reads as 25 %. The status lists each number
-command's range with its value now under `commands.ranges`, for `/veličina` and
-`/energija` alike. Photographs fit within 75% of
-the free main pane's width, after excluding the right panel. They stay centered
-and preserve their aspect ratio. The photo's title and book page sit on their
-own dark band between the photo and the queue strip, so their contrast does not
-depend on the photo's content; the photo ends above that band. The visualizer
-continues behind the photo and remains visible around its edges. The fleet's
-name tags grow with the robots and carry their own dark backing. The request
-controls, QR and current-track panel keep their readable size.
+`scene.graphicsScale` is 1 by default. It scales the robot fleet and the
+delivered records at once; 1.5 makes them fifty percent larger. The stage
+defines the scale's range (`GraphicsScale` in `stage.cpp`), clamps the value it
+reads to that range, and reports the value it applied as `graphicsScale` in its
+runtime status. `/veličina` sets the scale as a percentage of the range's
+largest value: `/veličina 100` gives a scale of 4, and the default scale of 1
+shows as 25 %. Under `commands.ranges`, the status lists the range and the
+current value of each command that takes a number, for `/veličina` and for
+`/energija`. A photograph fits within 75% of the width of the free main pane,
+the part of the window left of the right panel. It stays centred and keeps its
+aspect ratio. The photograph's title and its page in the book are on a dark
+band of their own between the photograph and the queue strip, so their
+contrast does not depend on the photograph; the photograph ends above that
+band. The visualizer goes on behind the photograph and stays visible around
+its edges. The fleet's name tags grow with the robots and have their own dark
+backing. The request controls, the QR code and the current-track panel keep
+their readable size.
 
 Book images and robot paths keep the same bounds when a caption appears,
-disappears or wraps onto more lines; captions never resize the photo.
-Long captions fit their fixed maximum height by reducing their own font size.
+disappears or wraps onto more lines, and a caption does not change the
+photograph's size. A long caption fits its fixed largest height by using a
+smaller font.
 
-The effect index controls existing qtra geometry independently of the stage mode:
+The effect index selects qtra's existing geometry, independent of the stage
+mode:
 
 | Index | Rendering |
 |---:|---|
@@ -482,28 +488,31 @@ The effect index controls existing qtra geometry independently of the stage mode
 | 6 | Ribbon and wireframe |
 | 7 | Sphere, ribbon and wireframe |
 
-The three bits select `actionOrbitSphere`, `actionMobiusRing`, and
-`actionWireframe`. The scene modules queue their GL changes on the render executor.
-Audio capture stays attached during transitions. Missing actions are reported as
-`effectError` and are retried when the modules become available.
+The three bits select `actionOrbitSphere`, `actionMobiusRing` and
+`actionWireframe`. The scene modules queue their GL changes on the render
+executor. Audio capture stays attached while the effects change. When an action
+is missing, the stage reports it in `effectError` and applies it once the
+module that adds the action is loaded.
 
-Caption IDs are consumed once per stage lifetime. Every caption, whether the
-service, a command, a declared command's step, a joke or the stage's own aside
-put it up, shows for as long as one rule says: long enough to read it at
-`charactersPerSecond` plus `leadSeconds`, between `shortestSeconds` and
-`longestSeconds`, and at least the `seconds` its sender asked for. The numbers
-are in `booth/plugins/scene-defaults.json`, which the service reads (it also caps
-what a sender may ask for at 45 seconds) and the stage modules embed
-(`booth/stage/scene_defaults.h`). New cues wait for the previous one, and a
-caption comes and goes through the scene's one fade. Captions
-older than three minutes are discarded when a saved state is read. Fresh track
-and queue changes create robot delivery missions; dialogue stays in a fixed
-rectangle with a leader to the moving vehicle.
+The stage shows each caption ID once during its lifetime. Every caption, put up
+by the service, by a command, by a step of a declared command, as a joke or as
+the stage's own aside, shows for the time given by one rule
+(`booth::captionSeconds`): long enough to read it at `charactersPerSecond`,
+plus `leadSeconds`, between `shortestSeconds` and `longestSeconds`, and at least
+as long as the `seconds` requested by its sender. The numbers are in
+`booth/plugins/scene-defaults.json`. The service reads that file and limits the
+time a sender can ask for to 45 seconds, and the build embeds the file in the
+stage modules (`booth/stage/scene_defaults.h`). A new cue waits for the
+previous one, and a caption comes and goes through the scene's one fade. When
+the stage reads a caption created more than three minutes earlier, such as one
+in a state file left from before a restart, it does not show it. A new track
+or a change of the queue sends a robot on a delivery; its dialogue stays in a
+fixed rectangle, with a leader line to the moving vehicle.
 
-Book images preserve their aspect ratio. Prefer the original photo assets in
-`~/.local/state/larics-dj/book/cards.json` where `kind` is `photo`; a complete page
-works when the typography itself is the subject. `page` is the book's printed
-page number, separate from the PDF page number.
+Book images keep their aspect ratio. Prefer the original photographs listed in
+`~/.local/state/larics-dj/book/cards.json` with `kind` set to `photo`; a whole
+page works when its typography is the subject. `page` is the page number
+printed in the book; the PDF numbers its pages differently.
 
 ## HTTP endpoints used by the native panel
 
@@ -511,115 +520,134 @@ page number, separate from the PDF page number.
 |---|---|
 | `GET /api/search?q=...` | `{tracks:[{id,uri,title,artist,album,artUrl,durationMs}],error?}` |
 | `POST /api/search/describe` with `{guestId,requestId,text}` | `{search:{id,text,status:"pending"\|"resolved",tracks:[],note}}` |
-| `GET /api/search/describe?id=...` | The same descriptive-search result; resolved tracks use the catalogue format |
-| `POST /api/request` with `{requestId,uri,requestedBy,dedication}` | Request status, optionally inside `request` |
+| `GET /api/search/describe?id=...` | The same result of the descriptive search; resolved tracks are in the catalogue format |
+| `POST /api/request` with `{requestId,uri,requestedBy,dedication}` | The request's status, either at the top level or inside `request` |
 | `GET /api/chat?after=...` | `{messages:[{id,role,name,text,createdAt,status,readAt,acceptedAt,work}],withdrawnMessageIds:[],dj:{status,lastSeen,messageWork}}` |
 | `POST /api/message` with `{guestId,name,text,requestId,source:"native"}` | `{message:{id,role,name,text,createdAt}}` |
-| `POST /api/message/recall` with `{guestId,messageId}` | `{recalled:{id,text,requestId}}`; retries of a successful recall return the same result |
-| Authenticated `POST /api/admin/playback` with `{paused,expectedCurrentUid,expectedDeviceId,source:"native"}` | `{ok,action:"setPaused",paused,changed,device,status}`; failures report `dispatched` |
+| `POST /api/message/recall` with `{guestId,messageId}` | `{recalled:{id,text,requestId}}`; a retry of a successful recall returns the same result |
+| Authenticated `POST /api/admin/playback` with `{paused,expectedCurrentUid,expectedDeviceId,source:"native"}` | `{ok,action:"setPaused",paused,changed,device,status}`; a failure reports `dispatched` |
 
-The native API base is supplied to the RequestDesk constructor before any initial
-visibility-triggered fetch. `requestBaseUrl` overrides the state file's local URL;
-private callers should provide it on their first stage run, including when testing
-missing or malformed state. Descriptive jobs poll at 1.5-second intervals only
-while the same editor intent is active. `acceptedAt` permanently removes the recall
-affordance even after a processing lease ends. Withdrawal IDs remove existing
-transcript rows; they do not discard a pending recall retry's identity.
+The `RequestDesk` constructor receives the native API's base URL, so the desk
+has the URL before it becomes visible and makes its first fetch. The search
+request also includes `searchId`, and the stage accepts only a response that
+returns the same `searchId` (see "Guest controls"). `requestBaseUrl` replaces
+the local URL from the state file; a private caller, such as a test, should
+give it in its first run of the stage, also when it tests a missing or
+malformed state. A descriptive search polls every 1.5 seconds, and only while
+the same editor intent is active. Once a message has `acceptedAt`, its recall
+control stays hidden, also after a processing lease ends. The IDs in
+`withdrawnMessageIds` remove the rows already in the transcript, and a pending
+retry of a recall keeps its identity.
 
-Resolved candidates use `track.match:{basis,rationale,confidence?,sources}`. The
-native reader also accepts the explicit flat `matchBasis/rationale/confidence/sources`
-shape during service upgrades. A work record contains `state`, `effectiveState`,
-`summary`, `outcome`, `evidence`, `updatedAt` and `activeUntil`; the UI keeps the
-latest record and derives an expired active lease as `unconfirmed` locally too.
+A resolved candidate has `track.match:{basis,rationale,confidence?,sources}`.
+The native reader also accepts the fields `matchBasis`, `rationale`,
+`confidence` and `sources` directly on the track, so a service in the middle
+of an upgrade can send them that way. A work record contains `state`,
+`effectiveState`, `summary`, `outcome`, `evidence`, `updatedAt` and
+`activeUntil`; the UI keeps the latest record, and it also marks an active
+lease that has expired as `unconfirmed` by itself.
 
-Playback authentication is read only on an explicit click from the file the
-configured state file names as `adminTokenFile` (the stage takes that path only
-from the state file on disk, never from the service's network answer), and sent
-only to the loopback API with
-`X-DJ-Operator:qtra-native`. It never appears in status or artwork requests.
-After either success or uncertainty the client reads canonical published state;
-raw command observations cannot replace request/dedication metadata. HTTP refreshes
-older than the current file observation or revision are ignored. The server owns
-the fresh occurrence/device check and single explicit transport operation.
+The stage reads the playback token only on an explicit click, from the file
+given as `adminTokenFile` in the configured state file. It takes that path only
+from the state file on disk, and not from the service's network answer, and it
+sends the token only to the loopback API, with `X-DJ-Operator:qtra-native`. The
+token does not appear in the status or in artwork requests. After a success,
+and after an uncertain result, the client reads the state published by the
+service; the observations in a command's raw reply do not replace the metadata
+of requests and dedications. A refresh over HTTP that is older than the
+current observation of the file, or than its revision, is ignored. The server
+checks the occurrence and the device against a fresh observation and performs
+the single explicit transport operation.
 
 `/pauza`, Ctrl+P and the playback button send an explicit pause while Spotify
-plays and an explicit resume while it is paused, never a toggle. The stage's
-controller reads five conditions it sets from the published state before that
-state's events: `playing` and `paused` from `playbackState`, and `karaoke.next`,
-`karaoke.current` and `karaoke.previous` from `externalKaraoke` (the service's
-gate for tracks sung from a prepared timing file; when the field is absent all
-three hold). A next, resume or previous whose condition does not hold is refused
-at once with the condition named, and no request is sent; a pause is never held.
-While the lyrics mode shows a prepared Spotify timing file, the stage reports it
-to the service (`/api/admin/karaoke`, `command:"stage"`) at once and every 10
-seconds, and reports `active:false` when it stops; status `karaokeReport` shows the
-last report and the service's answer.
+plays and an explicit resume while it is paused; they do not send a toggle.
+Before the stage handles the events of a published state, it sets five
+conditions of its controller from that state: `playing` and `paused` from
+`playbackState`, and `karaoke.next`, `karaoke.current` and `karaoke.previous`
+from `externalKaraoke`, the service's rules for tracks sung from a prepared
+timing file (when the field is absent, all three hold). When the condition for
+a next, a resume or a previous does not hold, the stage refuses the command at
+once, gives the condition's name and does not send a request; a pause does not
+wait on any condition. While the lyrics mode shows a prepared Spotify timing
+file, the stage reports this to the service (`/api/admin/karaoke`,
+`command:"stage"`) at once and every 10 seconds, and reports `active:false`
+when it stops; the status field `karaokeReport` shows the last report and the
+service's answer.
 
-Artwork uses `nowPlaying.artUrl` (or a supplied `image` URL), a 2MiB response cap,
-a 4096-pixel source-side limit, and a 320-pixel decoded image. Covers are read into
-a cache, one read per address at a time: the current song's when the cache lacks
-it, and those of the songs ahead as soon as the service names them. The service
-owns that set (its state's `ahead`, `SONGS_AHEAD` in `booth/service/server.py`:
-the next song and those the next skips reach), and the stage reads exactly its
-covers, so the card shows a song's cover together with its title even after a
-skip or two, and the stage and the service cannot disagree on which songs are
-ahead. The cache holds the songs ahead with the playing song's cover and the one
-before's (`Cover::besidesAhead`, so its limit follows the set), and keeps a cover
-only for the song playing or a song ahead: one that arrives after its song left
-both takes no place. A cover that still arrives after
-its song fades in over the note. Status lists the reads in flight as
-`artwork.reading`, the number of songs ahead as `artwork.ahead`, the cache's limit
-as `artwork.cacheLimit` and the cover's strength
-as `artwork.shown`.
-Painting performs no network or file work; a failed cover keeps a musical placeholder.
+The artwork comes from `nowPlaying.artUrl`, or from a supplied `image` URL.
+The stage reads at most 2 MiB of the response, accepts a source image of at
+most 4096 pixels on a side, and decodes it to 320 pixels. The stage reads
+covers into a cache, with one read per address at a time: the current song's
+cover when the cache lacks it, and the covers of the songs ahead as soon as the
+service lists them. The service is the single source of truth for that set
+(its state's `ahead`, `SONGS_AHEAD` in `booth/service/server.py`: the next song
+and the songs reached by up to three skips in a row), and the stage reads the
+covers of exactly those songs. As a result, the card shows a song's cover
+together with its title even after a skip or two, and the stage and the
+service agree on the songs ahead. The cache's limit is the number of songs
+ahead plus two, for the song playing and the one before it
+(`Cover::besidesAhead`), so the limit follows the size of the set. A cover is
+stored only while its song is playing or ahead, and a cover that arrives after
+its song has left both is not stored. A cover that arrives after its song's
+card is already shown fades in over the musical placeholder. Status lists the
+reads in flight as `artwork.reading`, the number of songs ahead as
+`artwork.ahead`, the cache's limit as `artwork.cacheLimit`, and how far the
+cover has faded in as `artwork.shown`.
+Painting does not touch the network or files; a cover that fails to load
+leaves the musical placeholder in place.
 
 ## Text in boxes
 
-Every text box on the stage follows one rule, `include/demo/text_fit.h`. Text
-takes the largest size, from its design size down to a minimum, at which it fits
-its box in at most a given number of lines. Text that does not fit even at the
-minimum size is cut at a whole word and ends with "…"; a single word longer than
-a line is cut inside the word. Text that wraps keeps the size and the line count
-it fits at, and chooses where its lines break: first at the end of a sentence,
-wherever that keeps the line count, then so the lines come out in a slight comb:
-each line a little longer than the next, or a little shorter (an inverse comb),
-whichever the words come closer to, with the first and last line apart by about
-an eighth of the box's width (`combSpread` in `include/demo/text_fit.h`), less
-when the lines are too full to step by that much. So a block of lines does not
-read as cut to one length, and a last line does not hold one leftover word. A
-full stop after a number or a single letter ("21. studenoga", an initial) does
-not end a sentence. Each fit's record in a status reports `sentenceBreaks`, the
+Every text box on the stage is fitted by one rule, `text_fit::fit` in
+`include/demo/text_fit.h`. Text takes the largest size between its design size
+and a minimum that lets it fit its box in at most a given number of lines. Text
+that does not fit even at the minimum size is cut at a whole word and ends with
+"…"; a single word longer than a line is cut inside the word. Wrapped text
+keeps the size and the line count found by the fit, and the rule then chooses
+where the lines break. It breaks first at the end of a sentence, wherever that
+keeps the line count, and then so that the lines form a slight comb: each line
+a little longer than the next, or each a little shorter (an inverse comb), and
+the rule picks the form that fits the words more closely. The first and the
+last line differ in length by about an eighth of the box's width (`combSpread`
+in `include/demo/text_fit.h`), or by less when the lines are too full to step
+by that much. As a result, a block of lines does not look cut to one length,
+and the last line does not hold a single leftover word. A full stop after a
+number or a single letter ("21. studenoga", an initial) does not end a
+sentence. The record of each fit in a status reports `sentenceBreaks`, the
 lines that end where a sentence ends, and `lineShape`: `comb`, `inverse comb`,
-or `even` for one line or lines too full to step. The same layout measures the text and draws it, so
-what is drawn is what was measured. Parts of a text can differ in weight and
-colour, such as a key in bold cyan before what it does; they are measured as
-drawn, and a cut keeps the text before it unchanged, so each part keeps its look.
+or `even` for a single line or for lines too full to step. The same layout
+measures the text and draws it, so the drawn text matches the measured text
+exactly. The parts of a text can differ in weight and colour, such as a key in
+bold cyan followed by its action; they are measured as they are drawn, and a
+cut leaves the text before it unchanged, so each part keeps its look.
 
 The rule covers the header and current-track panel, the request card and its
 guest address, the queue cards and the mood line, the photograph's caption band,
 captions, the delivery bubble, the countdown's number and finale, both lyric
 panels (the sung line keeps its syllable colours), the playback check under the
 current track, the scene's name tags, and the dance's tram sign and stadium card.
-On the desk it covers the title, the DJ's online state, the line above the chat,
-the hint in the Magic box, the chosen song's title and artist, the Magic box
-keys and the notice; the desk's labels are `FitLabel`s, which keep their whole
-text in the `text` property and draw the fitted one. The Magic box rows cut each
-text at a whole word at its own size, so the rows of one list keep one size.
-Unless a box says otherwise, its text may shrink to 80% of the design size
-before it is cut. A caption may shrink to 60%, so a very long one is cut while
-it is still readable; the notice and the Magic box rows do not shrink.
+On the desk it covers the title, the DJ's online state, the line above the
+chat, the hint in the Magic box, the chosen song's title and artist, the Magic
+box keys and the notice. The desk's labels are `FitLabel`s: each keeps its
+whole text in the `text` property and draws the fitted text. The Magic box rows
+cut each text at a whole word at the row's design size, so all rows of a list
+have the same size. Unless a box sets another minimum, its text can shrink to
+80% of the design size before it is cut. A caption can shrink to 60%, so a very
+long caption is cut while it is still readable; the notice and the Magic box
+rows do not shrink.
 
-Labels say what they mean without separators: the Magic box keys sit in two
-columns, each key in the accent colour followed by what it does, and the request
-card and the mood line set their keys apart the same way.
+The labels do not use separators: the Magic box keys are in two columns, each
+key in the accent colour followed by its action, and the request card and the
+mood line set their keys apart in the same way.
 
-Stage status reports every fitted box under `text.boxes`, by name: its box, the
-lines' extent, the size chosen, the line count, whether words were cut and
-whether it fits. The overlay's boxes are as last drawn; the desk's (`desk.*`,
-`notice`, and `popup.<row>.<part>` for the Magic box rows, in each widget's own
-coordinates) are as they stand when status is read. `text.overflow` names any
-text that left its box, and `text.shortened` names text that was cut. The
-scene's tags and signs appear there too, under their names.
+The stage's status reports every fitted box under `text.boxes`, by name: its
+box, the extent of its lines, the size chosen, the line count, whether words
+were cut, and whether the text fits. The overlay's boxes are as they were last
+drawn. The desk's boxes (`desk.*`, `notice`, and `popup.<row>.<part>` for the
+Magic box rows, each in its widget's coordinates) show their state at the
+moment the status is read. `text.overflow` lists every text that left its box,
+and `text.shortened` lists every text that was cut. The scene's tags and signs
+are listed there too, under their names.
 
 ```sh
 (cd build/release && ctest -R text-fit --output-on-failure)
@@ -627,14 +655,14 @@ python3 -m unittest discover -s booth/tests -p test_stage.py -k every_text_box -
 ```
 
 The self-test checks the rule on fixed cases, on formatted parts and on random
-texts in random boxes: the lines stay inside every box that can hold one line at
-the minimum size. `every_text_box` gives every box on a private stage a text far
-too long for it and checks each report while the timed parts (notice, finale,
-delivery bubble) come and go. `every_desk_text` does the same for the desk: a
-failing chat service's long error, songs with long titles and artists in the
-Magic box rows and as the chosen song, the command rows, the hint for an unknown
-command and the notice. The dance suite's every-act test checks the scene's text
-in each act, the tram's sign included.
+texts in random boxes: the lines stay inside every box that can hold one line
+at the minimum size. `every_text_box` gives every box on a private stage a text
+far too long for it, and checks each report while the timed parts (the notice,
+the finale, the delivery bubble) come and go. `every_desk_text` does the same
+for the desk, with a long error from a failing chat service, songs with long
+titles and artists in the Magic box rows and as the chosen song, the command
+rows, the hint for an unknown command, and the notice. The every-act test of
+the dance suite checks the scene's text in each act, the tram's sign included.
 
 ## Verification
 
