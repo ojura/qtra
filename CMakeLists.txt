@@ -22,51 +22,57 @@ endif()
 option(BUILD_HOTPATCH_SELFTEST "Build the standalone raw hotpatch self-test" ON)
 option(ENABLE_CET "Build x86-64 code with Intel CET/IBT landing pads" OFF)
 
-# Keeping the evidence that says whether replacing a function is safe.
+# PATCH_READY keeps the build evidence used to decide whether replacing a
+# function is safe.
 #
-# Deciding that needs to know whether callers could see the body, whether the
-# entry has one name, and whether the compiler made copies. All three are known
-# at build time and unrecoverable from an optimized binary afterwards, so they
-# are kept beside the artifacts and the compile database, where nothing has to
-# rediscover them from memory later.
+# The decision needs three facts: whether callers could see the body, whether
+# the entry has one name, and whether the compiler made copies of the function.
+# The compiler knows all three at build time. The optimized binary keeps the
+# names at each address and the symbols of clones, but it does not record
+# which callers could see the body or where the body was inlined. The build
+# therefore keeps the evidence beside the artifacts and the compile database,
+# and the tools do not have to rediscover it later from the code in memory.
 #
-# Split DWARF keeps the debug information out of the running binary, which stays
-# optimized. The clone dumps record inlining and specialization directly, in a
-# form that needs no DWARF reader.
+# Split DWARF keeps the debug information out of the running binary, and the
+# binary stays optimized. The clone dumps record inlining and specialization
+# directly, in a form that can be read without a DWARF reader.
 option(PATCH_READY "Keep the build evidence a coverage decision needs" OFF)
 if(PATCH_READY)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
-        # GCC 13.3 may hash a compiler pointer when a DW_OP_entry_value enters
-        # a split unit's ID. Its build ID can then differ even in the same
-        # directory. Keep variable tracking for debugging optimized code.
+        # GCC 13.3 may hash a compiler pointer into a split unit's ID when a
+        # DW_OP_entry_value goes into that ID, so the binary's build ID can
+        # differ between two builds in the same directory. Variable tracking
+        # stays on anyway, because debugging optimized code needs it.
         add_compile_options(-g -gsplit-dwarf -fdump-ipa-clones)
     else()
         message(FATAL_ERROR "PATCH_READY currently requires GCC")
     endif()
 endif()
 
-# The manifests a coverage decision is read from, written after the link
-# because each names the build id of the binary it describes: one file per
-# build id in a folder beside the executable, so a rebuild leaves the manifest
-# of a host that is still running in place. The folder's name is stated here
-# once: the runtime reads it as a compile definition of coverage_manifest.cpp
-# (coverageManifestPath), and the build writes each executable's manifests into
-# that folder beside the executable ($<TARGET_FILE_DIR:...>), where the runtime
-# looks. last-build-id in it records which build was analysed last, for the
-# build to depend on.
+# Coverage decisions are read from manifests written after the link, because
+# each manifest contains the build id of the described binary. There is one
+# file per build id in a folder beside the executable, so a rebuild leaves the
+# manifest of a host that is still running in place. The folder's name is set
+# only here: the runtime gets it as a compile definition of
+# coverage_manifest.cpp (coverageManifestPath), and the build writes each
+# executable's manifests into that folder beside the executable
+# ($<TARGET_FILE_DIR:...>), where the runtime looks for them. The file
+# last-build-id in the folder records the build id analysed last, and the
+# build depends on that file.
 set(RUNTIME_AGENT_COVERAGE_FOLDER "patch-coverage" CACHE STRING
     "Folder beside an executable that holds its coverage manifests")
 set_property(SOURCE src/agent/coverage_manifest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              "RUNTIME_AGENT_COVERAGE_FOLDER=\"${RUNTIME_AGENT_COVERAGE_FOLDER}\"")
 
-# Branch protection, stated in both directions.
+# The build sets branch protection explicitly, both on and off.
 #
-# Distributions ship GCC configured with -fcf-protection=full already, so a
-# build that says nothing about it emits landing pads and carries the IBT
-# property note. A preset meant as the control for the CET one has to ask for
-# none explicitly, or the two produce the same binary and comparing them proves
-# nothing: measured here, both carried 2612 endbr64 instructions and the same
-# note until this asked.
+# Distributions configure GCC with -fcf-protection=full by default, so a build
+# that does not set the option emits landing pads and has the IBT property
+# note. A preset meant as the control for the CET preset has to ask for
+# -fcf-protection=none explicitly. Otherwise the two presets produce the same
+# binary, and comparing them does not show the effect of CET: without the
+# explicit option, both binaries had 2612 endbr64 instructions and the same
+# note.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
    AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     if(ENABLE_CET)
@@ -80,39 +86,41 @@ elseif(ENABLE_CET)
     message(FATAL_ERROR "ENABLE_CET currently requires GCC/Clang on x86-64")
 endif()
 
-# Preparing a function for entry replacement.
+# These options prepare a function for entry replacement.
 #
-# Three separate properties are needed and none of them belongs in the target's
-# source, because the tooling has to work on applications that were not written
-# for it.
+# Three separate compile options are needed. The build sets all of them, and
+# the target's source does not, because the tooling has to work on
+# applications that were not written for it.
 #
-#   -fpatchable-function-entry  reserves the NOP area the redirect is written
-#                               into, without which the patcher has nowhere to
-#                               go that does not require relocating real
-#                               instructions.
+#   -fpatchable-function-entry  reserves a NOP area for the redirect. Without
+#                               the area, the patcher has to relocate real
+#                               instructions to make room for the redirect.
 #   -fno-lto                    keeps this an ordinary object, so callers in
 #                               other translation units see only the
-#                               declaration. That opacity is what stops a
-#                               caller assuming this body leaves a register
-#                               untouched, which a replacement is free to
-#                               clobber. The LTO presets would otherwise
-#                               dissolve the boundary this rests on.
-#   -fno-ipa-icf                stops the body being folded together with an
-#                               identical one, which would leave two names for
-#                               one entry and make "what did I patch" ambiguous.
+#                               declaration. A caller therefore cannot assume
+#                               that this body leaves a register untouched,
+#                               and a replacement may change that register.
+#                               Without -fno-lto, the LTO presets would remove
+#                               that object boundary.
+#   -fno-ipa-icf                stops the compiler from folding the body
+#                               together with an identical one. Folding would
+#                               leave two names for one entry, and the patched
+#                               function would be ambiguous.
 #
-# This is weaker than GCC's noipa attribute, which is per function and covers
-# IPA that does not exist yet. It holds here because cube_step.cpp has no
-# callers of its own, so the object boundary is the whole story. A target whose
-# callers share a translation unit needs a compiler plugin or a much broader
-# build profile.
-# Stated once. The flag reserves the area and the generated header tells the
-# code that resolves the site how much to expect, so the two cannot drift.
-# Not a cache entry. A cached value survives a change here, so an existing build
-# directory would keep reserving the old amount while the code that resolves the
-# site expects the new one, which is the drift stating it once was meant to
-# prevent. It is a property of the encoding, not a knob: a gateway is 13 bytes
-# and its continuation is 4.
+# This is weaker than GCC's noipa attribute: noipa is set per function, and it
+# also turns off interprocedural optimizations that GCC adds in later
+# versions. The options are enough here because cube_step.cpp does not contain
+# callers of the function, so the object boundary separates the function from
+# every caller. A target whose callers share a translation unit needs a
+# compiler plugin or a much broader build profile.
+#
+# RUNTIME_AGENT_PATCH_AREA_BYTES is set only here. The flag reserves the area,
+# and the generated header tells the code that resolves the site how large the
+# area is, so both always use the same size. It is not a cache entry: a cached
+# value would survive a change here, so an existing build directory would keep
+# reserving the old size while the code that resolves the site expects the new
+# one. The size follows from the encoding and is not a setting to tune: a
+# gateway is 13 bytes and its continuation is 4.
 set(RUNTIME_AGENT_PATCH_AREA_BYTES 20)
 if(RUNTIME_AGENT_PATCH_AREA_BYTES LESS 17)
     message(FATAL_ERROR
@@ -130,9 +138,10 @@ configure_file(
     "${CMAKE_BINARY_DIR}/generated/agent/patch_area.h"
     @ONLY)
 
-# Loaded at run time, so its code sits where the loader puts it, which is far
-# enough from the executable that a jump naming a thirty-two bit distance cannot
-# reach it. That distance is the whole point of the file.
+# The module is loaded at run time, so its code is wherever the loader maps
+# it, and that is far enough from the executable that a jump with a 32-bit
+# displacement cannot reach it. The tests use the module because of that
+# distance.
 add_library(far_replacement MODULE tests/far_replacement.cpp)
 set_target_properties(far_replacement PROPERTIES PREFIX "" OUTPUT_NAME "far_replacement")
 
@@ -163,10 +172,10 @@ if(BUILD_HOTPATCH_SELFTEST)
     target_include_directories(hotpatch_selftest
         PRIVATE include src ${CMAKE_SOURCE_DIR} ${CMAKE_BINARY_DIR}/generated)
     target_link_libraries(hotpatch_selftest PRIVATE ${CMAKE_DL_LIBS})
-    # Relocating a prologue needs the function's extent, which comes from the
-    # dynamic symbol table. Without exported symbols the loader cannot name
-    # anything in this binary and every plan refuses for a reason that is about
-    # the link and not about the function.
+    # Relocating a prologue needs the function's extent. --export-dynamic puts
+    # this binary's functions in its dynamic symbol table, where the extent is
+    # looked up first; without the option, the lookup falls back to the .symtab
+    # of the executable file (src/agent/elf_object.h).
     target_link_options(hotpatch_selftest PRIVATE -Wl,--export-dynamic)
     target_compile_options(hotpatch_selftest PRIVATE
         -Wall -Wextra -Wpedantic
@@ -181,8 +190,9 @@ if(BUILD_HOTPATCH_SELFTEST)
     target_compile_options(thread_accounting_selftest PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME thread-accounting COMMAND thread_accounting_selftest)
 
-    # Its own process: it installs a gateway, and gateways are permanent, so it
-    # cannot share the one prepared entry with tests that need it untouched.
+    # The test runs in its own process because it installs a gateway. Gateways
+    # are permanent, so it cannot share the one prepared entry with tests that
+    # need the entry untouched.
     add_executable(writable_page_selftest
         tests/writable_page_selftest.cpp
         src/cube_step.cpp
@@ -287,8 +297,9 @@ target_compile_options(qt_runtime_cube PRIVATE
     -Wall -Wextra -Wpedantic
     $<$<CONFIG:Release>:-O3>
 )
-# Make application-owned C++ symbols available to project-native snippets.
-# The stable Host API remains the preferred route; this is the sharp-edged one.
+# Export the application's C++ symbols, so snippets built in this project can
+# call them directly. The stable Host API remains the preferred route, because
+# a direct call depends on the application's internal symbols and types.
 if(UNIX AND NOT APPLE)
     target_link_options(qt_runtime_cube PRIVATE -Wl,--export-dynamic)
 endif()
@@ -297,13 +308,15 @@ target_compile_definitions(qt_runtime_cube PRIVATE
     DEMO_BUILD_TYPE="$<CONFIG>"
 )
 
-# Recording the host interface each binary was compiled against.
+# Each binary gets a record of the host interface used to compile it.
 #
-# tools/module_interface.py writes it into the binary after it links, from the
-# headers its translation units read (asked of the compiler again with -M) and
-# the options that decide type layout: into the host, so a running host reads
-# its own from /proc/self/exe, and into each module, so the host compares the
-# two from the module's file before loading it (src/agent/module_interface.h).
+# tools/module_interface.py writes the record into the binary after the link,
+# from the headers read by its translation units (listed again by the compiler
+# with -M) and from the options that decide type layout. The record is written
+# into the host, so a running host reads its own record from /proc/self/exe,
+# and into each module, so the host compares the two records, reading the
+# module's record from its file, before loading it
+# (src/agent/module_interface.h).
 #
 # A module's record depends on its headers and options only, so building a
 # module does not need the host: the two are built independently, and relinking
@@ -320,8 +333,8 @@ if(Python3_Interpreter_FOUND)
         VERBATIM)
 
     if(PATCH_READY)
-        # After the link, as part of it, so a host is never built without the
-        # manifest of its own build id.
+        # The analysis runs after the link as part of the same build step, so a
+        # host is never built without the manifest of its own build id.
         set_property(TARGET qt_runtime_cube APPEND PROPERTY LINK_DEPENDS
                      ${CMAKE_SOURCE_DIR}/tools/analyze_coverage.py)
         add_custom_command(TARGET qt_runtime_cube POST_BUILD
@@ -348,25 +361,27 @@ else()
     message(STATUS
         "Python3 interpreter not found; binaries will be built without an interface record, "
         "and the agent loads a module only when asked to take it unchecked")
-    # Without the post-link record, hello's build locations are compiled in.
+    # Without the post-link record, the build locations reported by hello are
+    # compiled in.
     target_compile_definitions(qt_runtime_cube PRIVATE
         DEMO_SOURCE_DIR="${CMAKE_SOURCE_DIR}" DEMO_BUILD_DIR="${CMAKE_BINARY_DIR}")
     set(RUNTIME_AGENT_CAN_RECORD FALSE)
 endif()
 
-# A module the agent loads exports the agent's entry point and nothing
-# else, and binds everything else to its own definitions. Without this, every
-# inline function, template instance and the data C++ gives vague linkage
+# A module loaded by the agent exports only the agent's entry point, and its
+# other symbols bind to its own definitions. Without this, every inline
+# function, every template instance and all data with vague linkage in C++
 # (function-local statics of inline functions, static data members of class
-# templates, inline variables) is a dynamic symbol of the module. GCC marks
+# templates, inline variables) are dynamic symbols of the module. GCC marks
 # that data STB_GNU_UNIQUE, and the dynamic linker gives every module that
 # defines it the copy of the first module loaded, RTLD_LOCAL or not, so a newer
 # generation of a module would go on using an older generation's statics; the
 # module's other dynamic symbols resolve to the host's copy first whenever the
 # host exports the same one. Hidden visibility makes the module's own code and
-# data local; the version script also makes local what system and Qt headers
-# declare with default visibility. References to the host and to Qt stay
-# ordinary imports. tests/test_module_statics.py checks both properties.
+# data local, and the version script also makes local the symbols declared
+# with default visibility by system and Qt headers. References to the host and
+# to Qt stay ordinary imports. tests/test_module_statics.py checks both
+# properties.
 set(AGENT_MODULE_MAP "${CMAKE_SOURCE_DIR}/include/agent/agent_module.map")
 function(limit_module_exports target)
     if(UNIX AND NOT APPLE)
@@ -376,11 +391,12 @@ function(limit_module_exports target)
     endif()
 endfunction()
 
-# What the build oracle (tools/compile_snippet.py, agentctl compile) needs to
-# build a module target outside the build: the target's output, its sources,
-# its link libraries and the host binary, which a configure the oracle runs
-# must leave unchanged. compile_commands.json records compile options only, so
-# the build writes the rest here, one file per module target.
+# The build oracle (tools/compile_snippet.py, agentctl compile) needs these
+# facts to build a module target outside the build: the target's output, its
+# sources, its link libraries and the host binary. A configure step run by the
+# oracle must leave the host binary unchanged. compile_commands.json records
+# only compile options, so the build writes the rest here, one file per module
+# target.
 function(write_module_link_record target)
     file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/${target}.json" CONTENT
 "{\"target\": \"${target}\", \"output\": \"$<TARGET_FILE:${target}>\",
@@ -391,10 +407,12 @@ function(write_module_link_record target)
 ")
 endfunction()
 
-# The interface record a module is admitted by (see above).
+# Records a module's interface; the host admits the module by this record
+# (see above).
 function(record_module_interface target)
     if(RUNTIME_AGENT_CAN_RECORD)
-        # Relinked when the tool changes, so every record is made the same way.
+        # The module is relinked when the tool changes, so every record is made
+        # by the same version of the tool.
         set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS
                      ${CMAKE_SOURCE_DIR}/tools/module_interface.py)
         add_custom_command(TARGET ${target} POST_BUILD
@@ -405,8 +423,8 @@ function(record_module_interface target)
     endif()
 endfunction()
 
-# A module the agent loads: its exports limited to the agent's entry points,
-# its interface recorded, and a link record for the build oracle.
+# Set up a module loaded by the agent: limit its exports to the agent's entry
+# points, record its interface, and write a link record for the build oracle.
 function(agent_module target)
     limit_module_exports(${target})
     write_module_link_record(${target})
@@ -415,7 +433,8 @@ endfunction()
 
 # The step-function patches read CubeStepInput and CubeStepOutput, so they are
 # admitted by their interface too. Their entry point is cube_step_patch_init,
-# which limit_module_exports would hide.
+# and limit_module_exports would hide it, so these modules get
+# record_module_interface and not agent_module.
 record_module_interface(cube_patch_wobble)
 record_module_interface(cube_patch_reverse)
 
@@ -446,13 +465,10 @@ set_target_properties(agent_snippet_render_probe PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_render_probe")
 agent_module(agent_snippet_render_probe)
 
-# Scene modifications. Each one installs a persistent draw hook on
-# CubeWidget::frameRendered and accepts {"restore": true} to take itself
-# back off. They read private CubeWidget state for the frame's angle,
-# scale, tint, elapsed time and projection, hence -fno-access-control.
-# The discrete-event controller's endpoint (include/agent/discrete_events.h):
-# a program on the agent socket gets every verb a module has, and hears its
-# jobs and outputs as events.
+# This module is the discrete-event controller's endpoint
+# (include/agent/discrete_events.h): a program on the agent socket gets every
+# verb available to a module, and receives the controller's jobs and outputs as
+# events.
 add_library(agent_snippet_des MODULE src/agent/modules/des_endpoint.cpp)
 target_include_directories(agent_snippet_des PRIVATE include)
 target_link_libraries(agent_snippet_des PRIVATE Qt6::Core)
@@ -460,7 +476,10 @@ set_target_properties(agent_snippet_des PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_des")
 agent_module(agent_snippet_des)
 
-# Closes registry writer commands through the host's command layers.
+# Puts a command layer in front of each command that writes the module
+# registry (snippet.load, snippet.run, snippet.release and the application's
+# writers), so those commands can be closed while the registry is published
+# and opened again.
 add_library(agent_snippet_registry_ingress MODULE src/agent/modules/registry_ingress.cpp)
 target_include_directories(agent_snippet_registry_ingress PRIVATE include)
 target_link_libraries(agent_snippet_registry_ingress PRIVATE Qt6::Core)
@@ -475,6 +494,11 @@ set_target_properties(agent_snippet_window_capture PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_window_capture")
 agent_module(agent_snippet_window_capture)
 
+# Scene modifications. Each one draws from CubeWidget::frameRendered,
+# directly or through the scene compositor (include/demo/scene.h), and accepts
+# {"restore": true} to remove itself. They read private CubeWidget state for
+# the frame's angle, scale, tint, elapsed time and projection, hence
+# -fno-access-control.
 add_library(agent_snippet_orbit_sphere MODULE snippets/orbit_sphere.cpp)
 target_include_directories(agent_snippet_orbit_sphere PRIVATE include src)
 target_link_libraries(agent_snippet_orbit_sphere PRIVATE
@@ -511,9 +535,10 @@ set_target_properties(agent_snippet_pillow_cube PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_pillow_cube")
 agent_module(agent_snippet_pillow_cube)
 
-# Reads the system output mix through PulseAudio, so it is built only where
-# that library is present. Everything else here needs no audio stack, and a
-# missing one should cost this one target and not the configure step.
+# This module reads the system's output mix through PulseAudio, so it is built
+# only where that library is present. Every other target here works without an
+# audio stack, and a missing PulseAudio should cost this one target and not the
+# configure step.
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
     pkg_check_modules(PULSE_SIMPLE QUIET libpulse-simple)
@@ -533,10 +558,8 @@ else()
     message(STATUS "libpulse-simple not found; skipping agent_snippet_audio_pulse")
 endif()
 
-# Binds through the host ABI and needs nothing beyond it, so the mixed-stack
-# behaviour can be tested on a machine without an audio stack.
-# Reports what the host handed it, so a test can hold the protocol's answers
-# rather than read them.
+# Reports the values handed to it by the host, so a test can check the
+# protocol's actual answers.
 add_library(agent_snippet_protocol_probe MODULE snippets/protocol_probe.cpp)
 target_include_directories(agent_snippet_protocol_probe PRIVATE include src)
 target_link_libraries(agent_snippet_protocol_probe PRIVATE Qt6::Core)
@@ -544,6 +567,9 @@ set_target_properties(agent_snippet_protocol_probe PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_protocol_probe")
 agent_module(agent_snippet_protocol_probe)
 
+# Binds a replacement through the host ABI and needs only the host and the
+# step function's ABI, so the mixed-stack behaviour can be tested on a machine
+# without an audio stack.
 add_library(agent_snippet_bind_probe MODULE snippets/bind_probe.cpp)
 target_include_directories(agent_snippet_bind_probe PRIVATE include src)
 target_link_libraries(agent_snippet_bind_probe PRIVATE Qt6::Core)
@@ -561,8 +587,8 @@ set_target_properties(agent_snippet_about_signature PROPERTIES
 agent_module(agent_snippet_about_signature)
 
 # Captions over the cube: soliloquies, intermissions and an epilogue with a
-# curtain. Widgets only; it reads the cube's private frame count and clock for
-# the numbers it shows, hence -fno-access-control.
+# curtain. The module uses widgets only, and it reads the cube's private frame
+# count and clock for the numbers on screen, hence -fno-access-control.
 add_library(agent_snippet_soliloquy_intermission MODULE snippets/soliloquy_intermission.cpp)
 target_include_directories(agent_snippet_soliloquy_intermission PRIVATE include src)
 target_link_libraries(agent_snippet_soliloquy_intermission PRIVATE
@@ -572,7 +598,7 @@ set_target_properties(agent_snippet_soliloquy_intermission PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_soliloquy_intermission")
 agent_module(agent_snippet_soliloquy_intermission)
 
-# The shared text-fitting rule (include/demo/text_fit.h), on its own.
+# Tests the shared text-fitting rule (include/demo/text_fit.h) on its own.
 add_executable(text_fit_selftest tests/text_fit_selftest.cpp)
 target_include_directories(text_fit_selftest PRIVATE include)
 target_link_libraries(text_fit_selftest PRIVATE Qt6::Gui)
@@ -580,9 +606,9 @@ target_compile_options(text_fit_selftest PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME text-fit COMMAND text_fit_selftest)
 set_tests_properties(text-fit PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
-# How things change over time on the scene (scene::Fade and scene::motion in
-# include/demo/scene.h), on their own. The header reads the cube widget's
-# private members, as the scene's modules do, so it compiles as they do
+# Tests the scene's changes over time (scene::Fade and scene::motion in
+# include/demo/scene.h) on their own. The header reads the cube widget's
+# private members, as the scene's modules do, so the test compiles as they do
 # (-fno-access-control).
 add_executable(scene_change_selftest tests/scene_change_selftest.cpp)
 target_include_directories(scene_change_selftest PRIVATE include src)
@@ -599,10 +625,11 @@ set_target_properties(agent_snippet_jack_in_the_box PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_jack_in_the_box")
 agent_module(agent_snippet_jack_in_the_box)
 
-# The cube as a planet with a mob of kangaroos on it. It displaces the
-# widget's mesh, draws from frameRendered, and binds the step function so the
-# mob's pushes turn the planet. The physics headers beside it need only the
-# standard library, which is what lets the self-test below check them.
+# This module shows the cube as a planet with a mob of kangaroos on it. It
+# displaces the widget's mesh, draws from frameRendered, and binds the step
+# function so the mob's pushes turn the planet. The physics headers beside it
+# need only the standard library, so the self-test below can check them
+# without Qt.
 add_library(agent_snippet_kangaroo_planet MODULE snippets/kangaroo_planet.cpp)
 target_include_directories(agent_snippet_kangaroo_planet PRIVATE include src)
 target_link_libraries(agent_snippet_kangaroo_planet PRIVATE
@@ -612,10 +639,10 @@ set_target_properties(agent_snippet_kangaroo_planet PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_kangaroo_planet")
 agent_module(agent_snippet_kangaroo_planet)
 
-# The cube as a tesseract turning through the fourth dimension, shown in
-# perspective, stereographically or sliced. It displaces the widget's mesh like
-# the planet, and its maths is in a header the selftest below checks without
-# Qt.
+# This module shows the cube as a tesseract turning through the fourth
+# dimension, drawn in perspective, stereographically or sliced. It displaces the
+# widget's mesh as the planet does, and its maths is in a header checked by the
+# self-test below without Qt.
 add_library(agent_snippet_tesseract MODULE snippets/tesseract.cpp)
 target_include_directories(agent_snippet_tesseract PRIVATE include src)
 target_link_libraries(agent_snippet_tesseract PRIVATE
@@ -626,8 +653,9 @@ set_target_properties(agent_snippet_tesseract PROPERTIES
 agent_module(agent_snippet_tesseract)
 
 if(BUILD_TESTING)
-    # The admission rule reads a manifest and answers a question about it, so it
-    # needs Qt's JSON and nothing else: no window, no display, no build artifact.
+    # A module whose run only completes with an empty answer, for
+    # module_teardown_selftest. This build of it does not have an interface
+    # record, so the test loads it unchecked.
     add_library(teardown_module MODULE tests/teardown_module.cpp)
     target_include_directories(teardown_module PRIVATE include)
     set_target_properties(teardown_module PROPERTIES PREFIX "" OUTPUT_NAME "teardown_module")
@@ -639,9 +667,9 @@ if(BUILD_TESTING)
     set_target_properties(recorded_module PROPERTIES PREFIX "" OUTPUT_NAME "recorded_module")
     agent_module(recorded_module)
 
-    # Links the adapter and both registries, so destroying an adapter is a real
-    # destruction and not a stand-in for one. The widget is never constructed:
-    # nothing these ask about involves it.
+    # Links the adapter and both registries, so the test destroys a real
+    # adapter and not a substitute for one. The widget is never constructed,
+    # because the checks do not involve it.
     qt_add_executable(module_teardown_selftest
         tests/module_teardown_selftest.cpp
         src/cube_step.cpp
@@ -674,8 +702,9 @@ if(BUILD_TESTING)
         Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets ${CMAKE_DL_LIBS})
     target_compile_definitions(module_teardown_selftest PRIVATE
         DEMO_BUILD_DIR="${CMAKE_BINARY_DIR}" DEMO_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
-    # The probe module calls cube_step_builtin, which lives here, so this has to
-    # offer its own symbols the way the application does.
+    # The test binds a replacement at cube_step_builtin, defined in this
+    # executable (src/cube_step.cpp). --export-dynamic puts the executable's
+    # functions in its dynamic symbol table, as the application's link does.
     target_link_options(module_teardown_selftest PRIVATE -Wl,--export-dynamic)
     add_dependencies(module_teardown_selftest recorded_module)
     target_compile_definitions(module_teardown_selftest PRIVATE
@@ -683,8 +712,9 @@ if(BUILD_TESTING)
     add_test(NAME module-teardown
              COMMAND module_teardown_selftest $<TARGET_FILE:teardown_module>)
 
-    # Destroying an agent while module code runs, in its own process because a
-    # process that has destroyed one is not what other tests assume.
+    # Tests destroying an agent while module code runs. The test runs in its
+    # own process, because other tests assume a process whose agent has not been
+    # destroyed.
     add_library(lifetime_module MODULE tests/lifetime_module.cpp)
     target_include_directories(lifetime_module PRIVATE include src)
     set_target_properties(lifetime_module PROPERTIES PREFIX "" OUTPUT_NAME "lifetime_module")
@@ -747,8 +777,9 @@ if(BUILD_TESTING)
         endfunction()
 
         set(registry_history "${CMAKE_CURRENT_BINARY_DIR}/registry-migration/history")
-        # Both host and deliveries use the same record declarations. Use the
-        # implementation from the delivery source pin for this fixture.
+        # The host and the deliveries use the same record declarations. This
+        # fixture uses the implementation from the delivery's source revision,
+        # registry_pin.
         set(registry_pin f0369bc)
         qtra_registry_history("${registry_history}" "${registry_pin}" registry_history_result
             module_registry.h module_registry.cpp)
@@ -775,8 +806,9 @@ if(BUILD_TESTING)
             message(STATUS "registry-migration requires the ${registry_pin} source history")
         endif()
 
-        # The original host allocated the GOT registry. Compile that owner's
-        # code separately from the delivery that later called it.
+        # The original host allocated the GOT registry. The fixture compiles the
+        # code of that host revision (got_pin) separately from the delivery that
+        # later called it.
         set(got_history "${CMAKE_CURRENT_BINARY_DIR}/got-migration/history")
         set(got_pin 898ef1c)
         qtra_registry_history("${got_history}" "${got_pin}" got_history_result
@@ -801,30 +833,32 @@ if(BUILD_TESTING)
         endif()
     endif()
 
-    # A caller whose calls go straight through a slot with no stub in between,
-    # so the relocations that fill them are in the object's ordinary data
-    # relocations and not in the table kept for stubs. Reading only one of those
-    # tables makes this object's calls invisible, which is what the test checks.
+    # A caller whose calls go straight through a slot without a stub in between,
+    # so the relocations that fill its slots are in the object's ordinary data
+    # relocations and not in the table kept for stubs. A reader of only one of
+    # those tables misses this object's calls, and the test checks that the
+    # calls are found.
     add_library(no_plt_caller SHARED tests/no_plt_caller.cpp)
     target_include_directories(no_plt_caller PRIVATE tests)
     target_compile_options(no_plt_caller PRIVATE -fno-plt -Wall -Wextra -Wpedantic)
 
-    # A second one, named so that both end in the same characters. Asking for a
-    # caller by suffix then matches two loaded objects, which is the case where
-    # taking the first would be a choice nobody made.
+    # A second copy, named so that both file names end in the same characters.
+    # A query for a caller by suffix then matches two loaded objects, and
+    # taking the first match would be an arbitrary choice.
     add_library(second_no_plt_caller SHARED tests/no_plt_caller.cpp)
     target_include_directories(second_no_plt_caller PRIVATE tests)
     target_compile_options(second_no_plt_caller PRIVATE -fno-plt -Wall -Wextra -Wpedantic)
     set_target_properties(second_no_plt_caller PROPERTIES
         OUTPUT_NAME "second_no_plt_caller")
 
-    # Links Qt so the redirect can be pointed at Qt's own calls, which is the
-    # case the unprepared backends exist for. No display and no window.
     # A library whose relative relocations are packed (DT_RELR), for the words
-    # that hold a function's address there.
+    # in it that hold a function's address.
     add_library(relr_words SHARED tests/relr_words.cpp)
     target_link_options(relr_words PRIVATE -Wl,-z,pack-relative-relocs)
 
+    # The test links Qt so that the redirect can be pointed at calls made by
+    # Qt's own code; the backends for unprepared functions exist for this case.
+    # It does not open a display or a window.
     add_executable(got_reach_selftest
         tests/got_reach_selftest.cpp
         src/agent/got_site.cpp
@@ -834,52 +868,56 @@ if(BUILD_TESTING)
     target_include_directories(got_reach_selftest PRIVATE include src tests)
     target_link_libraries(got_reach_selftest PRIVATE
         Qt6::Core no_plt_caller second_no_plt_caller relr_words)
-    # Built so its own functions carry the marker an indirect branch may land
-    # on, because a slot's destination is always reached by one. The test needs
-    # replacements that satisfy the default rule and one that deliberately does
-    # not, which is what the nocf_check attribute is for.
+    # Built with -fcf-protection=branch, so its own functions start with
+    # ENDBR64, the landing marker for indirect branches: a slot's destination is
+    # always reached by an indirect branch. The test needs replacements that
+    # satisfy the default rule and one replacement that deliberately does not,
+    # and the nocf_check attribute makes that one.
     target_compile_options(got_reach_selftest PRIVATE
         -Wall -Wextra -Wpedantic -fcf-protection=branch)
-    # And at link time, so the choice survives LTO. With link-time code
-    # generation the options given to the link decide what is emitted, and the
-    # non-CET presets ask for none there, which would strip the markers this
-    # target compiles itself to have and refuse every replacement it offers.
+    # The option is also given at link time, so it survives LTO. With link-time
+    # code generation, the options given to the link decide what is emitted, and
+    # the non-CET presets ask for -fcf-protection=none there. That would strip
+    # the target's markers, and every replacement it offers would be refused.
     target_link_options(got_reach_selftest PRIVATE -fcf-protection=branch)
-    # A caller whose slot for malloc is still unresolved, which is one half of
-    # the mix a redirect has to refuse. The bound half is the other caller.so
-    # objects, whose slots the loader fills before anything runs, so the mix
-    # lives across objects: one symbol in one object gets one slot. Linked lazy
-    # because hardened toolchains bind at load time by default, which would
-    # resolve this slot and delete the condition under test.
+    # A caller whose slot for malloc is still unresolved. It is one half of a
+    # mixture of resolved and unresolved slots, and a redirect must refuse that
+    # mixture. The other *caller.so objects are the bound half, because the
+    # loader fills their slots before anything runs. The mixture spans objects
+    # because one symbol in one object gets one slot. The library is linked
+    # lazily because toolchains with security hardening on by default link with
+    # -z now and bind every slot at load time. That would resolve this slot and
+    # remove the condition under test.
     add_library(mixed_slot_caller SHARED tests/mixed_slot_caller.cpp)
     target_compile_options(mixed_slot_caller PRIVATE -fplt)
     target_link_options(mixed_slot_caller PRIVATE -Wl,-z,lazy)
     target_link_libraries(got_reach_selftest PRIVATE mixed_slot_caller)
-    # Both no-stub objects stay loaded even though the test calls into only one.
-    # The linker drops a library nothing references, and the second one exists
-    # to be a second match for a suffix, which is a reason the linker cannot
-    # see.
+    # --no-as-needed keeps both no-stub objects loaded, although the test calls
+    # into only one of them. The linker drops a library that is not referenced,
+    # and the second library exists only to be a second match for a suffix, a
+    # reason invisible to the linker.
     target_link_options(got_reach_selftest PRIVATE -Wl,--no-as-needed)
     add_test(NAME got-reach COMMAND got_reach_selftest)
 
-    # The kangaroo planet's physics against independent computations of the
-    # same quantities, and the mob run for simulated minutes at fixed seeds.
+    # Tests the kangaroo planet's physics against independent computations of
+    # the same quantities, and runs the mob for simulated minutes at fixed
+    # seeds.
     add_executable(kangaroo_physics_selftest tests/kangaroo_physics_selftest.cpp)
     target_include_directories(kangaroo_physics_selftest PRIVATE snippets)
     target_compile_options(kangaroo_physics_selftest PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME kangaroo-physics COMMAND kangaroo_physics_selftest)
 
-    # The tesseract's rotations, projections and slices: every slice checked
-    # to be a closed convex solid with one face per cell it cuts.
+    # Tests the tesseract's rotations, projections and slices, and checks that
+    # every slice is a closed convex solid with one face for each cell it cuts.
     add_executable(tesseract_selftest tests/tesseract_selftest.cpp)
     target_include_directories(tesseract_selftest PRIVATE snippets)
     target_compile_options(tesseract_selftest PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME tesseract-maths COMMAND tesseract_selftest)
 
-    # The discrete-event controller: the or/and algebra, rule firing against
-    # the marking equation, conflicts, circular waits, problems, guards and
-    # module lifetime, without a display. It compares the verbs with the table
-    # in docs/discrete-events.md when that file is in the checkout.
+    # Tests the discrete-event controller without a display: the or/and
+    # algebra, rule firing against the marking equation, conflicts, circular
+    # waits, problems, guards and module lifetime. It compares the verbs with
+    # the table in docs/discrete-events.md when that file is in the checkout.
     add_executable(discrete_events_selftest tests/discrete_events_selftest.cpp)
     target_include_directories(discrete_events_selftest PRIVATE include)
     target_link_libraries(discrete_events_selftest PRIVATE Qt6::Core)
@@ -890,17 +928,19 @@ if(BUILD_TESTING)
     target_include_directories(presented_input_selftest PRIVATE include)
     add_test(NAME presented-input COMMAND presented_input_selftest)
 
-    # The index of shared objects stays right whatever a teardown disconnects
-    # (include/agent/shared_object.h).
+    # Tests that the index of shared objects (include/agent/shared_object.h)
+    # stays correct whatever a teardown disconnects.
     add_executable(shared_object_selftest tests/shared_object_selftest.cpp)
     target_include_directories(shared_object_selftest PRIVATE include)
     target_link_libraries(shared_object_selftest PRIVATE Qt6::Core ${CMAKE_DL_LIBS})
     target_compile_options(shared_object_selftest PRIVATE -Wall -Wextra -Wpedantic)
     add_test(NAME shared-object-index COMMAND shared_object_selftest)
 
-    # Binding replacements for functions other threads are calling, through the
-    # service a module's patch_bind reaches. Exports its symbols, because the
-    # relocation backend finds a function's extent in the dynamic symbol table.
+    # Tests binding replacements for functions being called by other threads,
+    # through the service reached by a module's patch_bind. The test exports
+    # its symbols, so the relocation backend finds each function's extent in
+    # the dynamic symbol table; the backend reads that table before the
+    # executable's .symtab (src/agent/elf_object.h).
     add_executable(patch_service_selftest
         tests/patch_service_selftest.cpp
         tests/patch_service_selftest_twin.cpp
@@ -929,26 +969,27 @@ if(BUILD_TESTING)
     target_compile_definitions(patch_service_selftest PRIVATE QTRA_PATCH_SERVICE_SELFTEST)
     add_test(NAME patch-service COMMAND patch_service_selftest)
 
-    # A module that puts a printf and a counter into host functions the cube
-    # does not own, and counts the calls of any function, local ones included,
-    # which it resolves with elf_object.cpp, for tests/test_patch_any_function.py.
+    # A module for tests/test_patch_any_function.py. It puts a printf and a
+    # counter into host functions outside the cube's code, and counts the calls
+    # of any function, local ones included. It resolves the functions with
+    # elf_object.cpp.
     add_library(test_patch_tracer MODULE tests/patch_tracer_module.cpp src/agent/elf_object.cpp)
     target_include_directories(test_patch_tracer PRIVATE include src)
     target_link_libraries(test_patch_tracer PRIVATE Qt6::Core)
     set_target_properties(test_patch_tracer PROPERTIES PREFIX "" OUTPUT_NAME "test_patch_tracer")
     agent_module(test_patch_tracer)
 
-    # A module of two translation units whose functions have local binding,
-    # one name in both, for binding functions known only to a .symtab.
+    # A module of two translation units with local functions of the same name
+    # in both, for binding functions listed only in a .symtab.
     add_library(test_local_target MODULE tests/local_target_module.cpp tests/local_target_twin.cpp)
     target_include_directories(test_local_target PRIVATE include)
     target_link_libraries(test_local_target PRIVATE Qt6::Core)
     set_target_properties(test_local_target PROPERTIES PREFIX "" OUTPUT_NAME "test_local_target")
     agent_module(test_local_target)
 
-    # Reads what qtra::drawingWidget() answers with the GL state beside it, and
-    # releases a context left current outside a drawing, for
-    # tests/test_drawing_widget.py and for an application's host: see the file.
+    # Reads the answer of qtra::drawingWidget() and the GL state beside it, and
+    # releases a context left current outside a drawing. It is used by
+    # tests/test_drawing_widget.py and in an application's host; see the file.
     add_library(test_drawing_probe MODULE tests/drawing_probe_module.cpp)
     target_include_directories(test_drawing_probe PRIVATE include src)
     target_link_libraries(test_drawing_probe PRIVATE
@@ -1027,6 +1068,9 @@ if(BUILD_TESTING)
         PREFIX "" OUTPUT_NAME "test_inline_patch_caller")
     agent_module(test_inline_patch_caller)
 
+    # The admission rule reads a manifest and decides from it, so its test needs
+    # only Qt's JSON, and it runs without a window, a display or a build
+    # artifact. The test writes its manifests into a temporary directory.
     add_executable(coverage_admission_selftest
         tests/coverage_admission_selftest.cpp
         src/agent/coverage_manifest.cpp
@@ -1043,17 +1087,17 @@ if(BUILD_TESTING)
         add_test(NAME python-tool-tests
                  COMMAND ${Python3_EXECUTABLE} -m unittest discover
                          -s ${CMAKE_SOURCE_DIR}/tests -p "test_*.py" -v)
-        # The build directory as well as the tools, so the live socket test
-        # drives this configuration's own binary. Without it every
-        # configuration would run that test against whatever build/release
-        # happened to hold.
-        # 288 tests took 654 seconds with their hosts below the live ones
-        # (tools/private_display.py), close enough to ctest's default limit of
-        # 1500 that a loaded machine would stop them, so the limit is stated.
+        # The environment passes the build directory as well as the tools, so
+        # the live socket test runs this configuration's own binary. Without it,
+        # every configuration would run that test against whatever build/release
+        # held. The timeout is set because 288 tests took 654 seconds with their
+        # hosts running as background work (tools/private_display.py), close
+        # enough to ctest's default limit of 1500 seconds that a loaded machine
+        # would stop them.
         set_tests_properties(python-tool-tests PROPERTIES TIMEOUT 3600
             ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/tools;RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
     endif()
 endif()
 
-# The DJ booth, an application that runs inside the cube's host.
+# The DJ booth is an application that runs inside the cube's host.
 add_subdirectory(booth)
