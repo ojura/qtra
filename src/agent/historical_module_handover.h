@@ -15,25 +15,31 @@
 
 namespace runtime_agent {
 
-// Application-thread handover from a registry compiled with its original
-// declarations. The application owns the dispatch and must switch every
-// registry consumer to it. A null selection dispatches to the old registry.
-// A historical dispatch adapter chooses its old entry points whenever
-// historicalSelection() is null. Merely calling the current methods with the
-// historical fallback would access fields of the wrong type.
-// An old context and the record it points to are never changed by this class.
-// Existing callbacks may still read immutable old fields after publication.
-// The application changes the access state on this same thread and keeps the
-// selected registry alive for the lifetime of any context that refers to it.
+// Hands the module records of a registry compiled with its original
+// declarations over to a ModuleRegistry compiled with the current ones, on the
+// application's thread. The application provides the dispatch between the two
+// registries and must switch every reader of the registry to it: while
+// historicalSelection() is null, the dispatch goes to the old registry, and a
+// historical dispatch adapter calls the old registry's entry points. Calling
+// the current methods on the old registry would read its fields as the wrong
+// types.
+//
+// This class does not change an old context or the record that it points to,
+// so callbacks that existed before the publication may still read the old
+// fields, and those fields stay as they were. The application changes the
+// access state on this same thread, and keeps the selected registry alive for
+// as long as any context refers to it.
 template<class HistoricalRegistry>
 class HistoricalModuleHandover final {
 public:
     struct Access {
-        // Zero until historical writers are closed and drained, including
-        // queued and completion-posted invocations. The application supplies
-        // a different nonzero epoch each time it closes admission again.
+        // Zero until the historical writers are closed and drained, including
+        // invocations that are queued or posted for completion. The
+        // application supplies a different nonzero epoch each time it closes
+        // admission again.
         std::uint64_t writerEpoch = 0;
-        // Older code can neither be in, nor start, a read through any old pointer.
+        // True once older code is neither reading through an old pointer nor
+        // able to start such a read.
         bool readersDrained = false;
     };
     using ReadAccess = std::function<Access()>;
@@ -41,8 +47,9 @@ public:
     enum class Publication { Refused, Published, AlreadyPublished };
     enum class Retirement { NotPublished, ReadersRemain, Retained, WrongOwner, Destroyed };
 
-    // ids must be the allocator used by this host, not a copy compiled into
-    // the delivery. Its counter remains in use after the old records retire.
+    // ids must be the host's own id allocator, and not a copy compiled into
+    // the delivery: the allocator's counter stays in use after the old records
+    // are retired.
     HistoricalModuleHandover(HistoricalRegistry& historical, ModuleRegistry::IdSource ids,
                              std::unique_ptr<ModuleRegistry>& selection, ReadAccess readAccess)
         : m_historical(&historical), m_ids(ids), m_selection(selection), m_readAccess(std::move(readAccess)) {}
@@ -51,9 +58,11 @@ public:
     HistoricalModuleHandover(const HistoricalModuleHandover&) = delete;
     HistoricalModuleHandover& operator=(const HistoricalModuleHandover&) = delete;
 
-    // Install from the same module as the publisher. Read the installed mark
-    // writer from the host's stash metadata, not from the mark's payload.
-    // Keep this handover alive until the layer has been removed.
+    // Installs a layer on module.list that answers from the selected registry
+    // after the publication. Install it from the same module as the publisher.
+    // The layer reads the writer of each installed mark from the host's stash
+    // metadata (stash_list), and not from the mark's contents. Keep this
+    // handover alive until the layer has been removed.
     [[nodiscard]] bool installListing(const RuntimeAgentHost& host)
     {
         if (m_listingLayer
@@ -93,15 +102,17 @@ public:
         const auto epoch = m_readAccess().writerEpoch;
         if (epoch == 0) return Stage::Busy;
         try {
-            // Keep the old process-wide ID allocator. A counter in the new
-            // code could reuse the ID of a module that still owns a binding.
+            // The staged registry uses the old process-wide id allocator,
+            // because a counter in the new code could reuse the id of a
+            // module that still owns a binding.
             if (!m_ids) {
                 error = QStringLiteral("historical module ID allocator is required");
                 return Stage::Failed;
             }
             auto staged = std::make_unique<ModuleRegistry>(m_ids);
-            // The historical public API lists IDs as JSON. Resolve and copy
-            // the actual C++ records, not their status representations.
+            // The historical registry's public API lists the ids as JSON, so
+            // each id is resolved to its C++ record, and the record is copied
+            // and not its JSON description.
             for (const auto entry : m_historical->list()) {
                 bool validId = false;
                 const auto id = entry.toObject().value(QStringLiteral("id")).toString().toULongLong(&validId);
@@ -111,8 +122,9 @@ public:
                     error = QStringLiteral("historical module indexes disagree");
                     return Stage::Failed;
                 }
-                // Do not enter adopt's duplicate-handle path: it would drop
-                // a loader reference this copy never acquired.
+                // adopt() must not take its path for a duplicate handle: that
+                // path drops a loader reference, and this copy never acquired
+                // one.
                 const auto* copied = staged->adopt(copy(*old));
                 if (staged->module(id) != copied || staged->moduleForHandle(old->handle) != copied) {
                     error = QStringLiteral("staged module indexes disagree");
@@ -128,9 +140,10 @@ public:
         }
     }
 
-    // The candidate becomes the selected owner with admission still closed.
-    // A failed check restores the previous selection before destroying the
-    // candidate. The application may then reopen the same historical writers.
+    // Makes the staged candidate the selected registry while admission is
+    // still closed. When the check fails, the previous selection is restored
+    // before the candidate is destroyed, and the application may then reopen
+    // the same historical writers.
     [[nodiscard]] Publication publish(const ModuleRegistry::Validator& validate, QString& error)
     {
         error.clear();
@@ -144,9 +157,10 @@ public:
             error = QStringLiteral("publication requires a staged registry, drained historical writers and an unchanged selection");
             return Publication::Refused;
         }
-        // The normal new-build registry is the fallback for current app code.
-        // Refuse to replace an initialized fallback: that would leave its
-        // retained contexts and records outside the selected registry.
+        // The default registry of the new build is the fallback for the
+        // application's current code. An initialized fallback is not replaced,
+        // because its retained contexts and records would then be outside the
+        // selected registry.
         auto& fallback = ModuleRegistry::defaultRegistry();
         auto fallbackClosed = fallback.beginMigration();
         if (!fallbackClosed || !fallback.isDrained() || !fallback.list().isEmpty()) {
@@ -181,8 +195,9 @@ public:
             if (!accepted) {
                 m_staged = std::move(m_selection);
             } else {
-                // Commit. candidateClosed reopens the new owner on scope
-                // exit. From then on recovery must preserve its new writes.
+                // Publish. candidateClosed reopens admission to the new
+                // registry when the scope ends, and from then on recovery must
+                // keep the new registry's writes.
                 m_published = true;
             }
         }
@@ -194,9 +209,11 @@ public:
         return Publication::Published;
     }
 
-    // For a process-lifetime singleton, retain the original allocation. An
-    // application that owns a destroyable historical registry may use its
-    // typed owner once all old readers and references have been eliminated.
+    // A historical registry that lives for the whole process keeps its
+    // original allocation: call retire() without an owner. An application
+    // that owns a historical registry that may be destroyed passes its owner,
+    // and retire() destroys the registry once every old reader and reference
+    // is gone.
     [[nodiscard]] Retirement retire(std::unique_ptr<HistoricalRegistry>* owner = nullptr)
     {
         if (!m_published) return Retirement::NotPublished;

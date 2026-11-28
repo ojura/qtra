@@ -48,7 +48,8 @@ InterfaceRecord parseInterfaceRecord(const QByteArray& json)
     return record;
 }
 
-// The record's JSON text in an ELF file, or false with why not.
+// Reads the record's JSON text from an ELF file. Returns false, with the
+// reason in `absence`, when the file does not contain a readable record.
 bool recordText(const QString& path, QByteArray& bytes, QString& absence)
 {
     const ElfFile file = ElfFile::fromPath(QFile::encodeName(path).toStdString());
@@ -162,7 +163,8 @@ InterfaceVerdict compareInterfaces(const InterfaceRecord& module,
                              .arg(module.layout, host.layout);
         return verdict;
     }
-    // The host's names for each spelling, so a file is found by either name.
+    // Maps each spelling to the host's keys for the headers spelled that way,
+    // so a header is found by its place or by its spelling.
     QHash<QString, QStringList> bySpelling;
     for (auto it = host.headers.begin(); it != host.headers.end(); ++it) {
         for (const QString& spelled : spellings(it.value().toObject())) {
@@ -240,7 +242,8 @@ QString interfaceRefusal(const InterfaceRecord& module,
             "the compiler and options this process was built with: agentctl.py compile takes "
             "them from a translation unit of the build this process came from.");
     }
-    // The module's own translation unit, in the tree it was built in.
+    // The module's own translation unit, as a path in the tree where the
+    // module was built.
     QString source = QStringLiteral("<source>");
     for (const QString& name : module.sources) {
         if (name.startsWith(QStringLiteral("source:"))) {
@@ -256,8 +259,9 @@ QString interfaceRefusal(const InterfaceRecord& module,
     if (!module.buildDir.isEmpty()) {
         command += QStringLiteral(" --build-dir %1").arg(module.buildDir);
     }
-    // A module built in another translation unit's context goes to a file of
-    // its own; a target's own source goes to the target's output.
+    // A module built in the context of another translation unit is written to
+    // a file of its own, and a target built from its own source is written to
+    // the target's output.
     if (!module.context.isEmpty()) {
         const QString context = module.context.startsWith(QStringLiteral("source:"))
             ? module.context.mid(7)

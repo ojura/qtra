@@ -178,8 +178,9 @@ ModuleRegistry::Publish ModuleRegistry::publish(const Converter& convert, const 
         for (auto& [slot, next] : staged) {
             slot->swap(next);
         }
-        // Keep the original records until the checked selection is accepted.
-        // Even validation that reenters the application cannot borrow here.
+        // The original records stay in `staged` until the checked selection is
+        // accepted. A borrow is refused here even to validation that reenters
+        // the application.
         bool accepted = false;
         try {
             accepted = validate(list(), error);
@@ -193,7 +194,8 @@ ModuleRegistry::Publish ModuleRegistry::publish(const Converter& convert, const 
             if (error.isEmpty()) error = QStringLiteral("module registry validation refused publication");
             return Publish::Refused;
         }
-        // Commit: destroy the old records before tryPublish reopens admission.
+        // Publish. The old records in `staged` are destroyed when this
+        // function returns, before tryPublish reopens admission.
         return Publish::Published;
     } catch (const std::exception& exception) {
         error = QString::fromUtf8(exception.what());
@@ -233,8 +235,8 @@ ModuleRegistry& ModuleRegistry::selected(ModuleRegistry& fallback)
 
 ModuleRegistry& ModuleRegistry::defaultRegistry()
 {
-    // Never destroyed. See the header: what it holds is referred to by patched
-    // entries that outlive every adapter.
+    // Never destroyed, because patched entries that outlive every adapter
+    // refer to the records that it holds (instance() in the header).
     static ModuleRegistry* const registry = new ModuleRegistry();
     return *registry;
 }
@@ -264,8 +266,9 @@ void* ModuleRegistry::open(const QString& path,
     }
     const QByteArray encodedPath = QFile::encodeName(absolutePath);
 
-    // An object already registered is answered from its record. The extra
-    // reference this takes is the caller's to close.
+    // For an object that is already registered, the answer comes from its
+    // record. The caller must close the extra loader reference that this
+    // dlopen takes.
     if (void* loaded = ::dlopen(encodedPath.constData(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD)) {
         if (LoadedModule* existing = moduleForHandle(loaded); existing != nullptr) {
             if (admission != nullptr) {
@@ -277,8 +280,9 @@ void* ModuleRegistry::open(const QString& path,
         ::dlclose(loaded);
     }
 
-    // Decided from the file, before dlopen runs anything in the module: a
-    // refused module's static constructors never run in this process.
+    // The decision is made from the file, before dlopen runs any code of the
+    // module, so the static constructors of a refused module do not run in
+    // this process.
     const InterfaceRecord record = readInterfaceRecord(absolutePath);
     const InterfaceRecord& own = hostInterface();
     Admission decided;
@@ -377,8 +381,9 @@ ModuleRegistry::LoadedModule* ModuleRegistry::loadSnippet(const QString& path,
         return nullptr;
     }
 
-    // executor_utf8 ends the required prefix. Read the optional replacement
-    // suffix only for a descriptor whose struct_size includes it.
+    // The required part of the descriptor ends with executor_utf8. The
+    // optional replacement field after it is read only for a descriptor whose
+    // struct_size includes it.
     const RuntimeAgentSnippet* descriptor = init();
     if (descriptor == nullptr
         || descriptor->abi_version != RUNTIME_AGENT_ABI
@@ -437,8 +442,8 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
         {QStringLiteral("kind"), module.kind},
         {QStringLiteral("handle"), addressText(module.handle)},
         {QStringLiteral("declaresRelease"), module.declaresRelease()},
-        // The executor the module's descriptor declares, which run and release
-        // keep to; null when it declares none.
+        // The executor declared by the module's descriptor, or null when it
+        // does not declare one. Run and release keep to this executor.
         {QStringLiteral("declaredExecutor"), module.declaredExecutor.isEmpty()
              ? QJsonValue() : QJsonValue(module.declaredExecutor)},
         {QStringLiteral("hadSuccessfulRun"), module.hadSuccessfulRun},
@@ -460,9 +465,9 @@ QJsonObject ModuleRegistry::describe(const LoadedModule& module)
     }
     if (module.hadAttemptedRun) {
         json.insert(QStringLiteral("lastAttemptedExecutor"), module.lastAttemptedExecutor);
-        // Same diagnosis the successful record offers: a release resolving
-        // through this record fails when the object is gone, and a caller can
-        // see that coming instead of being told after the fact.
+        // The same diagnosis as for the successful record: a release that
+        // takes its target from this record fails when the object is gone, and
+        // this field lets a caller see that before the release.
         json.insert(QStringLiteral("lastAttemptedTargetAlive"),
                     !module.lastAttemptedTarget.isNull());
     }

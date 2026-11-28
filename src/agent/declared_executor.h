@@ -1,11 +1,11 @@
 #pragma once
 
-// The executor a module declares in its descriptor (RuntimeAgentSnippet's
-// executor_utf8), kept to by snippet.run and snippet.release: when a request
-// names another, which request is refused, and the refusal's code and words.
-// The host uses it (runtime_agent.cpp).
+// snippet.run and snippet.release keep to the executor declared in a module's
+// descriptor (RuntimeAgentSnippet's executor_utf8). This header decides when a
+// request specifies another executor and is refused, and it gives the
+// refusal's code and message. The host uses it in runtime_agent.cpp.
 //
-// Qt Core only and inline.
+// The header is inline and depends only on Qt Core.
 
 #include <QJsonObject>
 #include <QJsonValue>
@@ -22,11 +22,12 @@ inline const char* verbName(const Verb verb)
     return verb == Verb::Run ? "snippet.run" : "snippet.release";
 }
 
-// Whether a request names an executor other than `declared`, a non-empty
-// declaration. A run that names an empty executor names none and runs where
-// the module declares; a release that names any executor other than the
-// declared one, the empty one included, is refused, because without one it
-// would run where the module was last run instead.
+// Whether a request specifies an executor other than `declared` (a non-empty
+// declaration). A run whose executor is empty counts as a run without an
+// executor and runs on the declared executor. A release that specifies any
+// executor other than the declared one, the empty executor included, is
+// refused, because a release with an empty executor would run on the executor
+// of the module's last run.
 inline bool namesAnother(const QJsonObject& parameters, const QString& declared, const Verb verb)
 {
     const QJsonValue asked = parameters.value(QStringLiteral("executor"));

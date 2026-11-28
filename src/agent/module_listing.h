@@ -9,19 +9,21 @@
 
 namespace runtime_agent {
 
-// The caller supplies the installed mark's writer from the typed stash owner.
+// installedWriter(name) returns the id of the module that wrote the installed
+// mark of the descriptor name `name`, as recorded in the host's stash, or
+// std::nullopt when the stash does not contain that mark.
 template<class InstalledWriter>
 QJsonArray moduleListWithShares(const QJsonArray& modules, InstalledWriter installedWriter)
 {
-    // The shared objects each module joins, from the core's index of joins
-    // (include/agent/shared_object.h), so the cost is the number of joins.
-    // The rule is equality of one identity per object name: a name joined at
-    // two identities is split. A join whose identity was never written is
-    // reported as a module built without the record step, and a join held by
-    // a generation that another generation of its name has replaced as the
-    // installed one (its "<name>/installed" mark, include/agent/module_handover.h)
-    // is a fault of that module, whose keeper outlived its release; neither
-    // counts towards a split.
+    // The joins of each module are read from the core's index of joins
+    // (include/agent/shared_object.h), so the cost grows with the number of
+    // joins. Every object name must be joined at one identity: a name joined
+    // at two identities is split. A join whose identity was never written is
+    // reported as a module built without the record step. A join held by a
+    // generation that was replaced as the installed generation of its name
+    // (by the "<name>/installed" mark, include/agent/module_handover.h) is
+    // reported as a fault of that module, because its keeper outlived its
+    // release. Neither kind of join counts towards a split.
     const QList<qtra::Join> joins = qtra::joins();
     if (joins.isEmpty()) return modules;
     const auto superseded = [&](const QJsonObject& module) {
@@ -36,9 +38,11 @@ QJsonArray moduleListWithShares(const QJsonArray& modules, InstalledWriter insta
         const QJsonObject module = value.toObject();
         byPath.insert(module.value(QStringLiteral("path")).toString(), module);
     }
-    // A successor still calls the resident implementation for unchanged state.
-    // Its joins have the resident file's path. Attribute them to the installed
-    // owner, while keeping the physical file visible as runtimePath.
+    // A generation that took over a runtime (snippet.replace) still calls the
+    // code in the runtime's file for the state that did not change, so the
+    // runtime's joins have that file's path. They are attributed to the
+    // installed generation, and module.list still shows that file as
+    // runtimePath.
     for (const QJsonValue& value : modules) {
         const auto module = value.toObject();
         const auto runtime = module.value(QStringLiteral("runtimePath")).toString();

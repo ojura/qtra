@@ -1,9 +1,9 @@
 #pragma once
 
-// How a loaded module was let in, in one place: the three fields module.list
-// and snippet.load report. The host keeps the verdict in its record of the
-// module (ModuleRegistry::LoadedModule), and its describe and snippet.load's
-// answer write it with insert().
+// How a loaded module was admitted, in one place: the three fields reported by
+// module.list and snippet.load. The host keeps the verdict in its record of the
+// module (ModuleRegistry::LoadedModule), and ModuleRegistry::describe and the
+// answer of snippet.load write it with insert().
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -13,9 +13,9 @@
 namespace runtime_agent {
 
 // "interface" when the module's interface record agreed with the host's,
-// "accepted" when it agreed except for headers the load accepted, and
-// "unchecked" when the host loaded a module without a comparison, as the load
-// asked.
+// "accepted" when it agreed except for headers accepted by the load, and
+// "unchecked" when the host loaded a module without a comparison, because the
+// load request asked for that.
 struct ModuleAdmission {
     QString by;
     int compared = 0;

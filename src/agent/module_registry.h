@@ -1,18 +1,21 @@
 #pragma once
 
-// Loaded native modules: what they are, who they belong to, and where they ran.
+// The registry of loaded native modules: each module's identity, the loader
+// that adopted it, and where it ran.
 //
-// Everything here holds for any application that loads code at runtime. What a
-// module's descriptor means is the caller's business: this opens the object,
-// refuses one built against a different host, gives it an identity nothing
-// reuses, and remembers where it ran so a release can be sent to the same
-// place. It knows nothing about entries or gateways.
+// Everything here holds for any application that loads code at run time. The
+// caller interprets a module's descriptor. The registry opens the object,
+// refuses a module built against a different host, gives the module an id that
+// is not reused while the process runs, and records where the module ran so
+// that its release can run in the same place. The registry does not deal with
+// patched entries or gateways.
 //
-// Separate from what owns a patched entry. That is keyed by the function being
-// patched and lives for the whole process, because the text of the process
-// refers to it. A module's lifetime answers a different question, which is who
-// may still call into it, and putting the two in one object would tie each to
-// the other's rules.
+// The state behind a patched entry has a separate owner (PatchRegistry,
+// src/agent/patch_registry.h). That state is keyed by the patched function and
+// lives for the whole process, because code in the process's text refers to
+// it. A module's lifetime depends on a different question, namely which code
+// may still call into the module, and one object for both would tie each
+// lifetime to the other's rules.
 
 #include "agent/agent_abi.h"
 #include "agent/module_admission.h"
@@ -30,15 +33,17 @@
 
 namespace runtime_agent {
 
-// What a load accepts beyond a record that agrees: a module without a record
-// (unchecked), and a difference in the named headers, which an operator has
-// judged harmless. A difference in the layout options is never accepted.
+// The exceptions accepted by a load besides an agreeing record: a module
+// without a record (unchecked), and a difference in the listed headers, judged
+// harmless by an operator. A load does not accept a difference in the layout
+// options.
 struct ModuleAcceptance {
     bool unchecked = false;
     QStringList headers;
 };
 
-// How a module was let in: ModuleAdmission, in module_admission.h.
+// The record of how a module was admitted is ModuleAdmission, in
+// module_admission.h.
 
 class ModuleRegistry final {
 public:
@@ -47,70 +52,73 @@ public:
         QString path;
         QString name;
 
-        // What the loader that adopted this one calls it. Free text, because
-        // the registry does not interpret descriptors and a fixed set here
-        // would have to grow for every application that adds a kind.
+        // The kind given to the module by the loader that adopted it, as free
+        // text: the registry does not interpret descriptors, and a fixed set of
+        // kinds here would have to grow for every application that adds one.
         QString kind;
 
         void* handle = nullptr;
 
-        // The generic host ABI's descriptor, when the module carries one.
+        // The descriptor of the generic host ABI, when the module has one.
         const RuntimeAgentSnippet* snippet = nullptr;
 
-        // Whatever else the adopting loader resolved, for it to interpret.
+        // Any other descriptor resolved by the adopting loader. Only that
+        // loader interprets it.
         const void* descriptor = nullptr;
 
-        // How this module was last run successfully, which is what its release
-        // runs under unless the caller says otherwise. This is observed and not
-        // declared, so it cannot go stale the way a descriptor field would when
-        // someone changes the install path and forgets to update it.
+        // The executor and target of the module's last successful run. A
+        // release runs under this executor when the descriptor does not declare
+        // one and the request does not specify one. The host records it from the
+        // run itself, so it follows the executor that the install actually used.
         //
-        // The last success and not the first attempt: a snippet needing a GL
-        // context fails under gui with "use executor=render" and is retried,
-        // and a release under the executor that already failed fails the same
-        // way. The target is held weakly because it can be gone by release
-        // time, whether a worker that finished or an object already destroyed,
-        // and a caller is better told that than silently given a different one.
+        // The last success and not the first attempt: a snippet that needs a
+        // GL context fails under gui with "use executor=render" and is retried,
+        // and a release under the executor that already failed would fail the
+        // same way. The target is held through a QPointer because it may be
+        // gone by the time of the release, as a worker that finished or an
+        // object that was destroyed. The release then reports that the target
+        // is gone, and does not run on a different target.
         QString lastExecutor;
         QPointer<QObject> lastTarget;
         bool hadSuccessfulRun = false;
 
         // Where the module's code actually ran, recorded for every attempt
         // whether or not it completed. A run that installs something and then
-        // fails leaves that state behind with no successful record, and it is
-        // the only witness to where the install happened.
+        // fails leaves that state behind without a successful record, and this
+        // record is then the only evidence of where the install happened.
         //
         // Releasing such a module under a guessed executor is worse than not
-        // releasing it at all. Qt is specific about what may not cross threads:
-        // removeEventFilter must run on the watched object's thread, a timer
-        // must be killed from its own, and deleting a QObject from another
-        // thread is forbidden. A release that faithfully undoes a worker-thread
-        // install from the GUI thread breaks those rules, and nothing checks
-        // thread affinity the way the scene snippets check the GL context, so
-        // it fails as a race inside the process and not as an error anyone can
-        // see. An attempt, by definition, is somewhere the install code already
-        // ran.
+        // releasing it. A release that undoes a worker-thread install from the
+        // GUI thread breaks Qt's thread rules: removeEventFilter must run on
+        // the watched object's thread, a timer must be killed from its own
+        // thread, and a QObject must not be deleted from another thread. The
+        // host does not check thread affinity the way a module that needs a GL
+        // context checks for the context, so such a release fails as a race
+        // inside the process and not as a reported error. The executor of an
+        // attempt is, by definition, one where the install code already ran.
         //
-        // Both records are heuristics under a mixed history, in the same way
-        // and with the same consequence. An old success under one executor
-        // followed by a newer failed install under another resolves to the old
-        // one; an install under one executor followed by a refused attempt
-        // under another resolves to the refused one. Either way a release that
-        // checks its context refuses loudly and the handover aborts, which is
-        // the failure worth having.
+        // When the history mixes executors, either record can lead to the
+        // wrong executor, and the consequence is the same for both. An old
+        // success under one executor followed by a newer failed install under
+        // another resolves to the old executor; an install under one executor
+        // followed by a refused attempt under another resolves to the refused
+        // one. Either way, a release that checks its context refuses with an
+        // error and the handover stops, and an error that stops the handover
+        // can be seen and handled, unlike a race.
         QString lastAttemptedExecutor;
         QPointer<QObject> lastAttemptedTarget;
         bool hadAttemptedRun = false;
 
-        // How the module was let in: "interface" when its record agreed with
-        // this process's, "accepted" when it agreed except for headers the load
-        // accepted (acceptedHeaders), "unchecked" when the load took it without
-        // a record.
+        // How the module was admitted: "interface" when its record agreed with
+        // this process's, "accepted" when it agreed except for headers accepted
+        // by the load (acceptedHeaders), and "unchecked" when the load took it
+        // without a record.
         QString admittedBy;
         int interfaceCompared = 0;
         QStringList acceptedHeaders;
-        // The executor the descriptor declares (executor_utf8), empty when it
-        // declares none. snippet.run and snippet.release keep to it.
+        // The executor declared by the descriptor (executor_utf8), or empty
+        // when the descriptor does not declare one. snippet.run and
+        // snippet.release keep to it.
         QString declaredExecutor;
 
         [[nodiscard]] const RuntimeAgentReplacement* replacement() const
@@ -119,27 +127,34 @@ public:
                 ? snippet->replacement : nullptr;
         }
 
-        // Whether the module carries a release entry point. The loader refuses
-        // any descriptor whose layout does not match this host exactly, so the
-        // field is always present and only its value is in question.
+        // Whether the module has a release entry point. The loader refuses a
+        // descriptor whose abi_version differs from this host's or whose
+        // struct_size does not cover executor_utf8, so the release field is
+        // always present and only its value matters.
         [[nodiscard]] bool declaresRelease() const
         {
             return snippet != nullptr && snippet->release != nullptr;
         }
     };
 
-    // The one every adapter shares, allocated once and never destroyed.
+    // Returns the registry selected by a historical handover when one has
+    // been published, and otherwise the default registry. Every adapter
+    // shares the default registry, and it is allocated once and never
+    // destroyed.
     //
-    // For the same reason the patched entries have one. A generation names the
-    // module that bound it, and generations outlive whoever installed them, so
-    // a registry that died with its adapter would leave a selected binding
-    // whose owner nothing could name and nothing could release. The code those
-    // modules hold is never unloaded either, so there is nothing here to
-    // reclaim even in principle.
+    // The registry of patched entries is never destroyed either, for the same
+    // reason (PatchRegistry::instance). A generation records the id of the
+    // module that bound it, and generations outlive the modules that installed
+    // them, so a registry destroyed with its adapter would leave a selected
+    // binding whose owner id does not correspond to any record, and that
+    // binding could not be released. The host does not unload the code of
+    // those modules either, so destroying the registry would not free their
+    // code.
     [[nodiscard]] static ModuleRegistry& instance();
-    // Only application-thread dispatch reads the selection. A callback uses
-    // the owner it was given, and does not consult the application selector.
-    // During historical validation the candidate is selected but closed.
+    // Only dispatch on the application thread reads the selection. A callback
+    // uses the registry it was given, and does not read the application's
+    // selection. During historical validation, the candidate is selected but
+    // closed.
     [[nodiscard]] static ModuleRegistry* historicalSelection();
     [[nodiscard]] static ModuleRegistry& selected(ModuleRegistry& fallback);
 
@@ -149,11 +164,11 @@ public:
     ModuleRegistry& operator=(const ModuleRegistry&) = delete;
 
     // Deliberately does not dlclose. A module may have installed callbacks
-    // whose machine code and static storage live in it, and a patched entry may
-    // still reach code it owns.
+    // whose machine code and static storage are in the module, and a patched
+    // entry may still reach the module's code.
     ~ModuleRegistry() = default;
 
-    // Loads a module carrying the generic host ABI's descriptor.
+    // Loads a module that has the descriptor of the generic host ABI.
     using Acceptance = ModuleAcceptance;
     using Admission = ModuleAdmission;
 
@@ -162,35 +177,39 @@ public:
                                             const Acceptance& accept = {});
 
     // Opens a module after checking, from its file, that it was compiled
-    // against the interface this process was built from (module_interface.h),
-    // leaving what its descriptor means to the caller.
+    // against the interface that this process was built from
+    // (module_interface.h), and leaves the interpretation of its descriptor to
+    // the caller.
     //
-    // On success the handle belongs to the caller until it either adopts a
-    // module holding it or gives it back through closeUnadopted. A caller that
-    // resolves no usable descriptor must do the latter, because a handle
-    // nothing refers to is the one case where closing is right.
+    // On success the handle belongs to the caller until the caller either
+    // adopts a module that holds it or gives it back through closeUnadopted.
+    // A caller that does not find a usable descriptor must give the handle
+    // back, because closing is right only for a handle that no record refers
+    // to.
     [[nodiscard]] void* open(const QString& path,
                              QString& error,
                              const Acceptance& accept = {},
                              Admission* admission = nullptr);
     static void closeUnadopted(void* handle);
 
-    // Takes ownership of a module the caller has finished describing. If the
-    // dynamic loader returned a handle already registered here, balances the
-    // extra loader reference and returns that existing record instead of minting
-    // a second identity for one module instance.
+    // Takes ownership of a module that the caller has finished describing. If
+    // the dynamic loader returned a handle already registered here, adopt()
+    // closes the extra loader reference and returns the existing record, so
+    // one loaded module does not get a second identity.
     [[nodiscard]] LoadedModule* adopt(std::unique_ptr<LoadedModule> module);
 
-    // An id nothing reuses for the life of the process. A binding outlives the
-    // registry that made its module: what owns a patched entry keeps
-    // generations whatever happens to whoever installed them, and a generation
-    // names its owner. Numbering from one again would hand a new module the
-    // identity of one whose binding is still selected.
+    // Returns an id that is not reused while the process runs. A binding
+    // outlives the registry that made its module: the owner of a patched entry
+    // keeps its generations whatever happens to the modules that installed
+    // them, and a generation records the id of its owner. Numbering from one
+    // again would give a new module the identity of a module whose binding is
+    // still selected.
     [[nodiscard]] static quint64 nextId();
     [[nodiscard]] quint64 allocateId() const { return m_ids(); }
 
     // A slot stays at the same address for the life of the registry. A caller
-    // may retain the slot, but may read its record only while holding a Borrow.
+    // may keep a pointer to the slot, but may read its record only while it
+    // holds a Borrow.
     using Slot = std::unique_ptr<LoadedModule>;
 
     class Borrow final {
@@ -202,8 +221,9 @@ public:
         ~Borrow();
         explicit operator bool() const noexcept { return owner != nullptr; }
 
-        // The callbacks of already admitted native code may borrow while it
-        // runs, even when migration is waiting for that invocation to finish.
+        // The callbacks of native code that is already admitted may borrow
+        // while that code runs, even when a migration is waiting for the
+        // invocation to finish.
         class NativeCall final {
         public:
             NativeCall(const Borrow& borrow, const Slot* slot);
@@ -225,7 +245,7 @@ public:
     [[nodiscard]] Borrow borrowForCallback(const Slot* slot);
     [[nodiscard]] const Slot* slot(quint64 id) const;
 
-    // Inspect the tentative selection without obtaining a writer lease.
+    // Inspects the tentative selection without obtaining a writer lease.
     using Validator = std::function<bool(const QJsonArray&, QString&)>;
     using Converter = std::function<std::unique_ptr<LoadedModule>(const LoadedModule&)>;
     enum class Publish { Waiting, Published, Refused };
@@ -245,12 +265,14 @@ public:
         ModuleRegistry* owner = nullptr;
     };
 
-    // Begin and publish on the application thread. Waiting does not call the
-    // converter or wait on that thread; retry after pending operations finish.
-    // Destroying the migration token without publishing reopens the registry.
+    // Begin and publish on the application thread. While tryPublish answers
+    // Waiting, it neither calls the converter nor blocks that thread; retry
+    // after the pending operations finish. Destroying the migration token
+    // without publishing reopens the registry.
     [[nodiscard]] Migration beginMigration();
 
-    // Callers keep a borrow while accessing records returned by these lookups.
+    // A caller holds a borrow while it reads records returned by these
+    // lookups.
     [[nodiscard]] LoadedModule* module(quint64 id) const;
     [[nodiscard]] LoadedModule* moduleForHandle(void* handle) const;
     [[nodiscard]] QJsonArray list() const;

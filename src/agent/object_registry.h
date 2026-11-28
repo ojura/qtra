@@ -14,10 +14,11 @@ public:
     explicit ObjectRegistry(QObject* root, QObject* parent = nullptr);
 
     [[nodiscard]] QObject* root() const noexcept { return m_root.data(); }
-    // Where objects are looked up and listed: the root, then every child of the
-    // application object other than the registry's own owner (the agent, with
-    // its server and sockets), so an object an application or a module parents
-    // to the application object is found by name and listed too.
+    // Returns the roots for looking up and listing objects: the root, then
+    // every child of the application object except the registry's owner (the
+    // agent, with its server and sockets), so an object parented to the
+    // application object by an application or a module is also found by name
+    // and listed.
     [[nodiscard]] QList<QObject*> roots() const;
     [[nodiscard]] quint64 idFor(QObject* object);
     [[nodiscard]] QObject* byId(quint64 id) const;
