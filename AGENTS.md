@@ -36,10 +36,11 @@ it needs a reason good enough to state in the report.
   guideline, and a good reason overrides it: give the reason in the report,
   and that worktree then stays until the host ends.
 - qtra can replace any part of the running application, all of it if needed.
-  When a live reload looks out of reach, say what blocks it and what would
+  When a live reload does not look feasible, say what blocks it and what would
   remove the block. When one module cannot be replaced alone, replace the set
-  of modules that must change with it, hand their state over to the new
-  generations, and build the missing tooling along the way.
+  of modules that must change with it and hand their state over to the new
+  generations; if the replacement needs tooling that does not exist yet, build
+  it.
 - The agent has two means of changing the host, and they work together:
   modules compiled and loaded while the host runs add new capabilities, and
   the agent's endpoint changes how the loaded code is connected. Design every
