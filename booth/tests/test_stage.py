@@ -3338,8 +3338,8 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.client.request("object.invoke", {"objectName": "partyChat", "method": "setFocus"})
             subprocess.run(["xdotool", "key", "--clearmodifiers", combination], env=self.environment, check=True)
 
-        # The desk reports each smooth scroll of the transcript: why it ran,
-        # from which value to which, and how it ended. The checks read those
+        # The desk reports each smooth scroll of the transcript: its reason,
+        # its start and end values, and how it ended. The checks read those
         # facts, so a slow machine does not make them miss an animation.
         def scrolls(after=0):
             return [run for run in self.run_stage()["chatScrolls"] if run["id"] > after]

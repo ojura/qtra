@@ -1282,9 +1282,10 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(darkened, 0, "the confetti darkened the photograph")
 
     def test_hidden_front_layer_survives_fullscreen_stage_release(self):
-        # Releasing the stage restores the menu and status bars, which lays the
-        # fullscreen window out again and repaints the cube. That must still
-        # work after the dance's front layer has been shown and hidden.
+        # Releasing the stage restores the menu and status bars, and that lays
+        # the fullscreen window out again and repaints the cube. The release
+        # must still work after the dance's front layer has been shown and
+        # hidden.
         self.stage.run_stage(stateFile=str(self.stage.state_file), fullscreen=True)
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="kolo")
         self.stage.eventually(lambda: self.stage.run_stage()["sceneDepth"]["front"]["visible"], "the front layer did not show")
@@ -1334,9 +1335,9 @@ class PartyDance(unittest.TestCase):
                                       f"{act} {theme}: the carriers did not report {sorted(expected)}")
                 # A held prop on its way out of something's path, or to its
                 # other hand, moves by the booth's motion rule (scene::motion)
-                # and may cross the region it leaves, so a prop is judged only
-                # while it is still, and the test waits until it has seen each
-                # carrier's prop still.
+                # and may still overlap its old region on the way, so a prop is
+                # judged only while it is still, and the test waits until it has
+                # seen each carrier's prop still.
                 still = set()
                 for sample in range(40):
                     if sample >= 3 and still >= expected:

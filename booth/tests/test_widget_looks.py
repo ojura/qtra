@@ -83,7 +83,7 @@ class WidgetLooksTest(unittest.TestCase):
                 self.assertEqual(raises, [], f"{module.name} raises a widget outside raiseInOrder")
                 # A widget that gets its HTML from showLook is also emptied
                 # through showLook, so the HTML kept beside the widget stays
-                # equal to the HTML it shows.
+                # equal to the widget's shown HTML.
                 html_widgets = set(re.findall(r"showLook\((\w+), \{[^}]*\.html =", source))
                 cleared = [(line, text) for name in html_widgets
                            for line, text in statement_lines(source, rf"\b{name}->(clear|setDocument|append|insertHtml|insertPlainText)\(")]

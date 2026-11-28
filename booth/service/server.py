@@ -917,8 +917,8 @@ class Party:
         if (len(self.search_requests) >= SEARCH_RETAINED_LIMIT
                 or sum(request['active'] for request in self.search_requests.values()) >= SEARCH_ACTIVE_LIMIT):
             raise self._search_capacity_error(identifier)
-        # An active entry occupies the slot that it keeps as a tombstone after
-        # the search finishes, so it must not be evicted;
+        # An active entry occupies a slot and keeps it as a tombstone after the
+        # search finishes, so the entry must not be evicted;
         # _prune_search_requests removes only finished entries whose retention
         # has expired.
         request = {'active': True, 'cancelled': False, 'event': threading.Event(), 'expiresAt': None}
