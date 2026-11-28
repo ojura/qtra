@@ -1,10 +1,16 @@
-// Calls runtime_agent::readCoverageManifest in the host, for
-// tests/test_inline_patch.py: the one member of the set it patches in the
-// running host that no request reaches on the path where the copy runs.
+// Calls runtime_agent::readCoverageManifest in the host, for RunningHostPatch
+// in tests/test_inline_patch.py. That test patches
+// QArrayDataPointer<QString>::detachAndGrow, and the copy of it inlined into
+// readCoverageManifest runs on the path that collects a record's unanswered
+// modalities into a list. The host's requests read the manifest for the build
+// ID of the object that contains the target, so whether a request reaches that
+// path depends on the build. Through this module the test calls
+// readCoverageManifest with a manifest written by the test.
 //
-// Request: {"manifest": path, "buildId": id, "target": name}. Answers the
-// reason the host's function gives, and under "function" the symbol it called,
-// so the test reads the function's name here instead of writing it again.
+// Request: {"manifest": path, "buildId": id, "target": name}. The answer
+// contains the reason and the allow flag returned by the host's function, and,
+// under "function", the symbol of the called function, so the test reads the
+// symbol here and does not write it a second time.
 
 #include "agent/agent_abi.h"
 #include "agent/coverage_manifest.h"

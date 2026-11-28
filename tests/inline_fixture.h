@@ -1,6 +1,7 @@
 #pragma once
 
-// The functions of tests/inline_fixture.cpp the host and the test reach.
+// Declarations for tests/inline_fixture.cpp. inline_fixture_host calls these
+// functions, and tests/test_inline_patch.py refers to them by their symbols.
 
 namespace inline_fixture {
 

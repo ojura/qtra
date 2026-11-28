@@ -1,22 +1,29 @@
-// Functions the compiler certainly inlined, for tests/test_inline_patch.py.
+// Fixtures for tests/test_inline_patch.py: functions that are always inlined,
+// and the functions that hold their copies.
 //
-// Built into inline_fixture_host with the flags every host translation unit
-// gets (-O3, -fPIC, the PATCH_READY dumps), so the inline graph and the
-// replacements see what they would see in any host. always_inline makes the
-// inlining certain whatever the optimizer would otherwise decide.
+// This file is compiled into inline_fixture_host with the flags of every host
+// translation unit (-O3, -fPIC, and the debug information and the clone dump
+// added by PATCH_READY), so the inline graph recorded for the host and the
+// replacements compiled from this unit come from code built the same way as
+// in any other host. always_inline makes GCC inline those functions whatever
+// its optimizer would otherwise decide.
 //
-// scaled() is the function the test patches. Its copies are in:
-//   alpha     a function in the dynamic symbol table: an entry member;
-//   beta      another, which builds an object with a vtable;
-//   helper    a static function, so a rebuilt member, reached through gamma.
-// Each holder uses one kind of name a replacement has to bind to the host's own
-// definition rather than to a copy of its own: a global, a file-local static, a
-// function-local static, another function, a vtable.
+// The test patches scaled(). Its copies are in:
+//   alpha     a function in the dynamic symbol table, so an entry member;
+//   beta      another entry member; it builds an object with a vtable;
+//   helper    a function in an anonymous namespace, so a rebuilt member.
+//             gamma calls helper, so gamma joins the set as an entry member.
+// Between them the holders use five kinds of symbol, and a replacement has to
+// bind each such symbol to the host's own definition, not to a copy of its
+// own: a global (g_calls), a file-local static (s_file_calls), a
+// function-local static (alpha's calls), another function (other) and a
+// vtable (Square's).
 //
-// doubled(), tripled() and quadrupled() are each inlined into one function the
-// set cannot be built for, one per refusal: a static function whose address is
-// taken, a function whose first instruction is one byte long, and a function
-// using a file-local thread_local.
+// doubled(), tripled() and quadrupled() are each inlined into one function
+// that makes the tools refuse the set, one function for each refusal:
+// viaPointer, a local function whose address is taken; oneByte, whose first
+// instruction is one byte long; and threadLocal, a function that uses a
+// file-local thread_local.
 
 #include "inline_fixture.h"
 
@@ -24,8 +31,15 @@
 
 #include <cstdlib>
 
-// Used by the default delivery test. The initializer can change the live
-// byte without changing the initial image or leaving a callable writer.
+// qtraRetiredByte and qtraRetiredRead are for the test
+// test_default_delivery_checks_the_retired_file_image_before_binding in
+// tests/test_inline_patch.py. It delivers qtraRetiredRead from a tree without
+// the byte, so the delivery retires the byte. When QTRA_TEST_CHANGE_RETIRED_BYTE
+// is set, the initializer of changedRetired stores 11 into the byte at
+// start-up: the live byte then differs from its initial image, while the
+// executable file still holds 7. The initializer is the only code besides
+// qtraRetiredRead that refers to the byte, and the delivery does not count it
+// as a user of the byte, because a unit's initializer runs only at start-up.
 extern "C" {
 unsigned char qtraRetiredByte = 7;
 __attribute__((noipa)) int qtraRetiredRead() { return qtraRetiredByte; }
@@ -112,9 +126,10 @@ __attribute__((noinline)) int helper(int x)
 }
 } // namespace
 
-// Reads g_seed before it calls helper, so its opening instruction is a load:
-// the core moves opening instructions that name memory by a distance, and
-// refuses to move a branch.
+// Reads g_seed before it calls helper, so its first instruction addresses
+// g_seed relative to the instruction pointer, and the call to helper comes
+// after the bytes moved by the core. The core corrects the distance of such an
+// operand in the copy, and refuses to move a call.
 int gamma(int x)
 {
     return helper(x ^ g_seed) + 7;
@@ -133,14 +148,19 @@ int delta(int x)
     return pointerTable[0](x);
 }
 
-// Keeps a frame pointer, so the function opens with push %rbp, one byte long.
+// This function keeps a frame pointer, so its first instruction is the
+// one-byte push %rbp.
 __attribute__((noinline, optimize("no-omit-frame-pointer"))) int oneByte(int x)
 {
     return tripled(x) + other(x);
 }
 
-// The host reaches this function through a relocated word. The stack local
-// forces the frame-pointer prologue, which starts with a one-byte push.
+// The host reaches this function only through a relocated word,
+// wordOnlyPointer. With the frame pointer kept, the volatile local makes GCC
+// set up a frame, so the function opens with the one-byte push %rbp, and the
+// core refuses to redirect its entry. A delivery redirects the word instead
+// (test_planner_delivers_an_entry_and_a_word_only_function in
+// tests/test_inline_patch.py).
 extern "C" __attribute__((noipa, optimize("no-omit-frame-pointer"))) int qtraWordOnly(int x)
 {
     volatile int result = x + 17;

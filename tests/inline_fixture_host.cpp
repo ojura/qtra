@@ -1,9 +1,11 @@
-// A host for tests/test_inline_patch.py: the agent and the functions of
-// tests/inline_fixture.cpp, with one command that calls each of them.
+// A host for tests/test_inline_patch.py, with the agent, the functions of
+// tests/inline_fixture.cpp and one command that calls each of them.
 //
-// fixture.call {x} answers what alpha, beta, gamma, delta, oneByte and
-// threadLocal return for x, the fixture's state as its own code reads it, and
-// the vtable pointer of a square beta built.
+// fixture.call {x} returns the results of alpha, beta, gamma, delta, oneByte,
+// threadLocal and callWordOnly for x, and the results of the two host_twin
+// functions, called through twinPointer and callOtherTwin. It also returns the
+// fixture's state, read by the fixture's own code (inline_fixture::state), and
+// the vtable pointer of the Square built by beta.
 
 #include "agent/address_text.h"
 #include "agent/runtime_agent.h"
@@ -16,8 +18,9 @@
 
 namespace {
 
-// One of the two host_twin functions; the other is in tests/host_twin.cpp
-// (tests/test_patch_any_function.py, MainProgramLocalNames).
+// One of the two local functions with the name host_twin; the other is in
+// tests/host_twin.cpp. tests/test_patch_any_function.py (MainProgramLocalNames)
+// and MixedDeliveryRelease in tests/test_inline_patch.py tell the two apart.
 __attribute__((used, noinline)) int host_twin(int x)
 {
     return x * 5 + 1;
