@@ -1,30 +1,34 @@
 """Put new code into a running Python process without restarting it.
 
 A service built on Server runs its code in generations. A reload checks that
-the new code can take the current state over, then the running generation
-stops accepting, lets running requests finish, writes its in-memory state to a
-private file and executes the new code in the same process. The PID and the
-listening socket stay; connections that arrive meanwhile wait in the socket's
-queue. The next generation reads the state back.
+the new code can take the current state over. Then the running generation
+stops accepting connections, lets running requests finish, writes its
+in-memory state to a private file and executes the new code in the same
+process. The PID and the listening socket stay; connections that arrive
+meanwhile wait in the socket's queue. The next generation reads the state
+back.
 
-The service supplies the policy, everything that knows what it is:
+The service supplies the parts that are specific to it:
 - state(): its in-memory state as plain data (Python's literals, deque,
   defaultdict, OrderedDict), so values keep their types; monotonic times stay
   valid because the next generation runs in the same process on the same boot;
-- busy(): reasons a reload has to wait, such as work that holds resources only
-  this process image can release;
+- busy(): the reasons a reload has to wait, such as work that holds resources
+  that can be released only by this process image;
 - quiesce() and resume(): stopping and restarting its background work;
-- release(): closing what the next generation opens again;
-- argv(handover_file, listen_fd): the command line of the next generation,
-  which passes both on to Server(listen_fd=...) and decode();
-- a --check-handover FILE mode in the new script, which builds the service
-  from the state in a scratch location and prints a JSON report on success.
+- release(): closing the resources that are opened again by the next
+  generation;
+- argv(handover_file, listen_fd): the command line of the next generation. It
+  passes both values on, and the next generation gives the descriptor to
+  Server(listen_fd=...) and the file to read_once();
+- a --check-handover FILE mode in the new script. In this mode the script
+  builds the service from the state in a scratch location and prints a JSON
+  report on success.
 
 A process that serves something other than HTTP takes the same two steps
 itself: preflight() checks the new code on its state, and execute() makes the
-process the next generation, keeping the file descriptors it names open, such
-as a listening socket and a lock. `name` keeps the files of two processes
-that share a folder apart.
+process the next generation and keeps the file descriptors listed in `keep`
+open, such as a listening socket and a lock. Two processes that share a folder
+pass different values of `name`, so that each one gets its own handover files.
 """
 from __future__ import annotations
 
@@ -59,9 +63,9 @@ def decode(data):
 
 
 def encode(state):
-    """Encode `state`, checking that the next generation can read it back.
-    A generation that changes the format raises VERSION and reads the
-    versions before it."""
+    """Encode `state`, and decode the result to check that the next generation
+    can read it back. A generation that changes the format increments VERSION
+    and still reads the earlier versions."""
     try:
         data = pickle.dumps({**state, 'version': VERSION}, protocol=pickle.HIGHEST_PROTOCOL)
         decode(data)
@@ -72,7 +76,8 @@ def encode(state):
 
 def write_private(filename, data):
     """Write `data` to `filename`, readable only by this user, through a
-    temporary file beside it that a failure removes."""
+    temporary file beside it. The temporary file is removed when the write
+    fails."""
     filename = Path(filename)
     temporary = filename.with_name(filename.name + '.tmp')
     try:
@@ -88,7 +93,7 @@ def write_private(filename, data):
 
 
 def read_once(filename):
-    """The state a previous generation left, deleting its file."""
+    """Return the state left by a previous generation, and delete its file."""
     filename = Path(filename)
     try:
         return decode(filename.read_bytes())
@@ -97,7 +102,7 @@ def read_once(filename):
 
 
 def interpreter_flags():
-    """The options this interpreter was started with, such as -u."""
+    """Return the options given to this interpreter at startup, such as -u."""
     try:
         return sys.orig_argv[1:sys.orig_argv.index(sys.argv[0])]
     except ValueError:
@@ -125,9 +130,10 @@ def preflight(script, state, folder, name='service'):
 
 
 class Kept(ValueError):
-    """The handover stopped before this generation released anything, so the
-    generation goes on as it was once it resumes its work. A ValueError, which
-    callers that only check the state's encoding already catch."""
+    """The handover stopped before this generation released any resource, so
+    the generation goes on as it was once it resumes its work. Kept is a
+    ValueError, so callers that only check the state's encoding catch it
+    already."""
 
 
 class Undone(Exception):
@@ -140,13 +146,15 @@ class Undone(Exception):
 
 def execute(script, state, *, argv, keep, release, folder, name='service'):
     """Make this process the next generation: write `state` to a private file
-    in `folder`, call release() for what the next generation opens again, and
-    execute `script` with the arguments argv(handover_file), keeping the file
-    descriptors in `keep` open for it. It returns only by raising, and every
-    failure takes one of two ways: Kept when it came before release(), such as
-    a state that cannot be carried or a write of its file that failed, with
-    the file removed; Undone when it came in release() or after it, up to the
-    exec, with what the process rebuilds from."""
+    in `folder`, call release() to close the resources that are opened again
+    by the next generation, and execute `script` with the arguments
+    argv(handover_file), keeping the file descriptors in `keep` open for it.
+    On success the process runs `script` and the call does not return. Every
+    failure raises one of two exceptions. Kept is raised for a failure before
+    release(), such as a state that cannot be encoded or a failed write of its
+    file, and the file is removed first. Undone is raised for a failure in
+    release() or after it, up to the exec, and it includes the state to
+    rebuild the process from."""
     path = Path(folder) / f'{name}-handover.pickle'
     step = 'Encoding the state'
     try:
@@ -160,9 +168,9 @@ def execute(script, state, *, argv, keep, release, folder, name='service'):
         if step == 'Encoding the state' and isinstance(error, ValueError):
             raise Kept(str(error)) from error
         raise Kept(f'{step} failed: {type(error).__name__}: {error}') from error
-    # From here the process becomes the next generation, or rebuilds from the
-    # state when a step fails, since release() may have closed part of what it
-    # runs on.
+    # From here on, the process either becomes the next generation or, when a
+    # step fails, rebuilds from the state, because release() may have closed
+    # some of the resources it runs on.
     try:
         release()
         print(f'Generation {state.get("generation")} hands over to {script}', flush=True)
@@ -181,9 +189,10 @@ def execute(script, state, *, argv, keep, release, folder, name='service'):
 
 
 class Server(ThreadingHTTPServer):
-    """An HTTP server whose process can change code. It counts running
-    requests, takes over a listening socket from the previous generation, and
-    carries out an accepted reload when its serving loop ends (run())."""
+    """An HTTP server that can replace the code of its process. It counts
+    running requests, takes over a listening socket from the previous
+    generation, and performs an accepted reload when its serving loop ends
+    (run())."""
     daemon_threads = True
     request_queue_size = 128
 
@@ -256,12 +265,12 @@ class Server(ThreadingHTTPServer):
                     'script': str(script), 'check': check['report']}, 202
 
     def run(self, *, quiesce, resume, busy, state, release, argv, folder, rebuild):
-        """Serve until interrupted or shut down without a reload, carrying out
-        accepted reloads. On a reload that does not happen the service goes on
-        with its code, whatever failed between the preflight and the exec:
-        resume() when nothing was released yet, rebuild(state) when release()
-        had begun. Either way the failure goes into status() as reloadError
-        and onto standard output."""
+        """Serve until interrupted or shut down without a reload, and perform
+        each accepted reload. When a step between the preflight and the exec
+        fails, the service keeps running its current code: through resume()
+        when the failure came before release(), and through rebuild(state)
+        when release() had begun. In both cases the failure is reported in
+        status() as reloadError and printed on standard output."""
         while True:
             self.serve_forever(poll_interval=.5)
             if self.reload is None:
@@ -281,8 +290,9 @@ class Server(ThreadingHTTPServer):
                 pass
 
     def _hand_over(self, script, quiesce, busy, state, release, argv, folder):
-        """The handover after the preflight: its failure as text, for which
-        the caller resumes this generation, or Undone, for which it rebuilds."""
+        """Perform the handover after the preflight. A failure is returned as
+        text, and the caller then resumes this generation; a failure after
+        release() began raises Undone, and the caller then rebuilds."""
         try:
             error = quiesce()
             if error:
