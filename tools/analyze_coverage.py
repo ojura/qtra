@@ -1,53 +1,60 @@
 #!/usr/bin/env python3
 """Decide, at build time, whether replacing a function can be complete.
 
-Replacing a function by rewriting its entry only reaches calls that arrive
-there. Anything the compiler inlined, cloned, folded with another function, or
-optimized around keeps running the original, and none of that is recoverable
-from an optimized binary once it is built. It is all known while building.
+Replacing a function by rewriting its entry reaches only the calls that arrive
+at the entry. Where the compiler inlined the function, cloned it, folded it
+with another function or optimized a caller around its body, that code keeps
+running the original. The optimized binary keeps only traces of these
+decisions, such as two names at one address or the symbol of a clone, and the
+compiler knows all of them while it builds.
 
-This reads what the build knows and writes a manifest keyed by the executable's
-build id. The runtime checks that the binary it is in matches the manifest and
-reports what the manifest says. Nothing rediscovers the compiler's decisions
-from memory.
+This tool reads the build's records and writes a manifest keyed by the
+executable's build id. The runtime checks that its own binary matches the
+manifest, and it reports the manifest's findings. The runtime does not try to
+rediscover the compiler's decisions from the code in memory.
 
-Evidence, and what each piece rules out:
+The tool reads these pieces of evidence, and each one answers one question:
 
-  final ELF symbols        two names at one address, so patching one silently
+  final ELF symbols        two names at one address, so patching one also
                            patches the other
   patchable entries        whether the function has a reserved area at all
   IPA clone dumps          inlined copies and specialized clones, recorded by
                            the compiler as it made them
-  preparation provider     how the build stopped callers reasoning about the
-                           body, which is what makes DWARF unnecessary here
-  build id                 that all of the above describes the binary in front
-                           of you
-  caller execution domain  which threads the callers run on, which none of the
-                           above answers
+  preparation provider     how the build kept callers from depending on the
+                           body; this is why DWARF is not needed here
+  build id                 that all of the above describes the binary being
+                           analyzed
+  caller execution domain  which threads the callers run on; the other
+                           evidence does not answer this
 
-Coverage is complete only when every modality that could hide a copy has been
-answered. A target prepared as an opaque non-LTO translation unit needs no
-inline evidence from DWARF: callers in other units could only see the
-declaration, so there is nothing for them to have inlined.
+Coverage is complete only when every piece of evidence that could reveal a
+copy (each "modality" in the report) is answered. A target prepared as an
+opaque non-LTO translation unit does not need inline evidence from DWARF:
+callers in other units could only see the declaration, so they could not have
+inlined the body.
 
-Knowing every call site is not knowing when they run. A complete call graph
-says who calls a function and never on which thread, so the execution domain of
-the callers is recorded as its own field. Nothing in an ELF file answers it.
+A complete call graph shows the callers of a function, but not the threads
+that run those callers, so the execution domain of the callers is recorded in
+a field of its own. An ELF file does not record the threads.
 
-How well it is known matters as much as what is claimed, so the field carries a
-strength:
+The field also records how well the domain is known, as one of four
+strengths:
 
-  proved     every caller is enumerated and each one's thread is established
-  declared   the embedding states it and takes responsibility for the claim
-  observed   only this was seen happening, which is not the same as this being
-             all that can happen
-  unknown    nobody has said
+  proved     every caller is enumerated and each caller's thread is
+             established
+  declared   the application that embeds the agent states the domain and
+             takes responsibility for the claim
+  observed   the callers were seen running on these threads; other threads
+             may still reach them
+  unknown    the domain was not stated
 
-Only proved and declared may stand in for stopping execution at a request
-boundary. Observed cannot: watching a function and seeing one thread reach it
-does not rule out a worker that reaches it under a condition nobody exercised,
-so it selects stop-all or refusal unless a caller has explicitly asked for
-best effort.
+Only a proved or a declared domain allows the patch service to write the entry
+at a request boundary on the patching thread (authorizesRequestBoundary). An
+observed domain does not: seeing one thread reach a function does not rule
+out a worker that reaches it under a condition that was never exercised. For
+every strength other than proved and declared, the patch service writes the
+entry with spin-and-drain (src/agent/spin_drain.h), and spin-and-drain does
+not need a claim about the callers.
 """
 
 from __future__ import annotations
@@ -59,8 +66,9 @@ import re
 import subprocess
 import sys
 
-# Run as a script, this file is also the module analyze_coverage, so a module that
-# imports analyze_coverage gets this one, with the same classes.
+# When this file runs as a script, it registers itself as the module
+# analyze_coverage, so a module that imports analyze_coverage gets this module,
+# not a second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("analyze_coverage", sys.modules[__name__])
 
@@ -78,7 +86,8 @@ def build_id(binary: pathlib.Path) -> str | None:
 
 
 def symbols(binary: pathlib.Path) -> list[tuple[int, str, str]]:
-    """Address, type and name for every defined symbol."""
+    """Return the address, type and name of every defined symbol, as listed by
+    nm --defined-only."""
     found = []
     for line in run(["nm", "--defined-only", str(binary)]).splitlines():
         parts = line.split()
@@ -91,11 +100,11 @@ def symbols(binary: pathlib.Path) -> list[tuple[int, str, str]]:
 
 
 def aliases_at(binary: pathlib.Path, name: str) -> list[str]:
-    """Every other name sharing this function's address.
+    """Return every other name at this function's address.
 
-    Two names at one address means the compiler folded two functions together,
-    and patching the entry reaches callers of both. That is a coverage fact, not
-    a failure, but a caller has to be told.
+    Two names at one address mean that the compiler folded two functions
+    together, and patching the entry reaches the callers of both. That is a
+    fact about coverage, not a failure, but the caller has to be told.
     """
     table = symbols(binary)
     address = next((a for a, _, n in table if n == name), None)
@@ -105,12 +114,13 @@ def aliases_at(binary: pathlib.Path, name: str) -> list[str]:
 
 
 def patchable_addresses(binary: pathlib.Path) -> list[int]:
-    """Every address this binary reserved an entry area at.
+    """Return the addresses of the entry areas reserved in this binary
+    (__patchable_function_entries).
 
-    Counting them says only that something was prepared. Which addresses they
-    are is what says whether this target was, and that is the difference between
-    reporting on a function and reporting on a binary that happens to contain
-    one.
+    Their number only shows that the build prepared some functions. Whether
+    this target was prepared is shown by its address in the list, so the
+    report is about the function and not about a binary that happens to
+    contain it.
     """
     words: list[int] = []
     for line in run(["readelf", "-x", "__patchable_function_entries",
@@ -127,15 +137,15 @@ def patchable_addresses(binary: pathlib.Path) -> list[int]:
     return words
 
 
-# One copy GCC made of a function, with the position of the copied
-# function's name where it is defined.
+# A record of one copy of a function made by GCC, with the source position of
+# the copied function's definition.
 CLONE = re.compile(
     r"^Callgraph clone;(?P<from>[^;]+);[^;]*;(?P<file>[^;]*);(?P<line>\d+);(?P<col>\d+);"
     r"(?P<to>[^;]+);.*;(?P<what>[a-z ]+)$"
 )
 
-# A function whose out-of-line body the compiler dropped, because every call
-# to it was inlined or none was left.
+# A record of a function whose out-of-line body was dropped by the compiler,
+# because every call to it was inlined or removed.
 REMOVAL = re.compile(
     r"^Callgraph removal;(?P<name>[^;]+);[^;]*;(?P<file>[^;]*);(?P<line>\d+);(?P<col>\d+)$"
 )
@@ -145,20 +155,23 @@ def inline_graph(binary: pathlib.Path,
                  objects: list[dict[str, object]],
                  dumps: dict[str, pathlib.Path | None],
                  defined_in: dict[str, list[str]]) -> dict[str, object]:
-    """Every copy the compiler made of every function, for the whole binary.
+    """Return every copy of every function made by the compiler, for the whole
+    binary.
 
-    The coverage reports name the copies of the functions a host can name as a
-    target. Patching an inlined function means rebuilding every function that
-    holds a copy of it, and the functions those were inlined into in turn, so
-    the tooling needs the copies of every function, including the local ones
-    and the ones whose out-of-line body was dropped. The dumps are rewritten by
-    the next build, so this is kept per build id beside the manifest.
+    The coverage reports list copies only for the functions accepted as
+    targets by a host. Patching an inlined function means rebuilding every
+    function that holds a copy of it, and in turn every function that holds a
+    copy of those, so the tooling needs the copies of every function,
+    including the local functions and the functions whose out-of-line body was
+    dropped. The next build rewrites the dumps, so the graph is kept for each
+    build id beside the manifest.
 
-    functions[name] gives where the function is defined (at), each copy as
-    [into, kind, object index] where kind is "inlining to" for an inlined copy
-    and the clone suffix (part, constprop, isra) otherwise, the objects whose
-    compilation dropped its out-of-line body (removed), and the objects that
-    define it out of line (definedIn), in the order of the objects list.
+    functions[name] holds the source position of the function's definition
+    (at); each copy as [into, kind, object index], where kind is "inlining to"
+    for an inlined copy and the clone suffix (part, constprop, isra)
+    otherwise; the objects whose compilation dropped its out-of-line body
+    (removed); and the objects that define it out of line (definedIn).
+    Objects are given as indexes into the objects list.
     """
     listed = []
     functions: dict[str, dict[str, object]] = {}
@@ -202,13 +215,14 @@ def inline_graph(binary: pathlib.Path,
 def owning_object(compile_db: pathlib.Path,
                   binary: pathlib.Path,
                   source_hint: str) -> str | None:
-    """The object file that this binary's build compiled the target from.
+    """Return the object file compiled from the target's source for this
+    binary.
 
-    More than one target can compile the same source, as an application and its
-    self-test do when both build the file that defines the target, each
-    producing its own object and its own dump. Matching on the source name alone picks
-    whichever comes first, so the answer could describe a translation unit that
-    is not in the binary being analyzed.
+    More than one CMake target can compile the same source file, as an
+    application and its self-test do when both build the file that defines
+    the function, and each produces its own object and its own dump. Matching
+    on the source name alone would pick the first entry, so the answer could
+    describe a translation unit that is not in the binary being analyzed.
     """
     try:
         entries = json.loads(compile_db.read_text())
@@ -224,10 +238,11 @@ def owning_object(compile_db: pathlib.Path,
 
 
 def clone_dump_for(build_dir: pathlib.Path, object_path: str) -> pathlib.Path | None:
-    """The dump GCC wrote beside that object.
+    """Return the clone dump written by GCC beside that object.
 
-    Named from the output path with the object suffix replaced, so it is found
-    by where it sits and not by searching for anything that looks like one.
+    The dump's file name is the object's output path with the object suffix
+    replaced, so the dump is found by its location and not by searching for
+    any file that looks like a dump.
     """
     obj = build_dir / object_path
     stem = obj.with_suffix("")
@@ -236,10 +251,11 @@ def clone_dump_for(build_dir: pathlib.Path, object_path: str) -> pathlib.Path | 
 
 
 def clone_records_in(dump: pathlib.Path, name: str) -> list[dict[str, str]]:
-    """What that one dump recorded the compiler doing to this function.
+    """Return the records in this one dump of the copies that the compiler
+    made of this function.
 
-    An inline or a clone is a copy the entry never sees, so each one is a hole
-    in what replacing the entry covers.
+    An inlined copy or a clone does not run through the function's entry, so
+    replacing the entry does not reach it.
     """
     records = []
     for line in dump.read_text(errors="replace").splitlines():
@@ -257,11 +273,12 @@ def clone_records_in(dump: pathlib.Path, name: str) -> list[dict[str, str]]:
 def preparation(compile_db: pathlib.Path,
                 source_hint: str,
                 owning: str | None) -> dict[str, object]:
-    """How the build stopped callers from reasoning about the body.
+    """Return how the build kept callers from depending on the function's
+    body, read from the compile command of this binary's object.
 
-    Read from the object this binary was built from. Two targets compiling the
-    same source can compile it differently, and taking whichever entry comes
-    first answers about one of them at random.
+    Two CMake targets that compile the same source can compile it differently,
+    and taking the first matching entry would answer for one of them at
+    random.
     """
     flags: list[str] = []
     try:
@@ -308,9 +325,9 @@ def analyze(binary: pathlib.Path,
             domain_strength: str,
             domain_caveat: str | None,
             accept_aliases: bool) -> dict[str, object]:
-    # A target that is not in the binary cannot be reported on. Without this its
-    # absence reads as the absence of aliases and the absence of clones, and a
-    # function nobody ever compiled comes back allowed.
+    # A target that is not in the binary is refused. Without this check, its
+    # absence would look like the absence of aliases and clones, and a function
+    # that was never compiled would be allowed.
     target_address = address_of(binary, target)
     if target_address is None:
         return {
@@ -328,20 +345,19 @@ def analyze(binary: pathlib.Path,
             "clones": [],
         }
 
-    # Tied to the object this binary was built from, so neither a dump nor a set
-    # of flags belonging to some other target answers for this one.
+    # The dump and the flags come from the object built for this binary, so the
+    # dump or the flags of another CMake target do not answer for this one.
     owning = owning_object(compile_db, binary, source_hint)
     prepared = preparation(compile_db, source_hint, owning)
     found_aliases = aliases_at(binary, target)
     dump = clone_dump_for(build_dir, owning) if owning else None
     clones = clone_records_in(dump, target) if dump else []
 
-    # This target's own reserved area, not merely the existence of somebody's.
-    # The compiler records the address of the area, which is the function's own
-    # address or four bytes past it where a CET landing pad comes first.
-    # The compiler records the function's own address, or four bytes past it
-    # where a CET landing pad comes first. Those are the two the runtime accepts,
-    # so accepting a wider window here would approve a site it will refuse.
+    # Only this target's own reserved area counts, not an area of some other
+    # function. The compiler records the function's own address, or four bytes
+    # past it where a CET landing pad comes first. The runtime accepts exactly
+    # these two addresses, so a wider window here would approve a site refused
+    # by the runtime.
     recorded = [a for a in patchable_addresses(binary)
                 if a in (target_address, target_address + 4)]
 
@@ -365,9 +381,9 @@ def analyze(binary: pathlib.Path,
          "finding": prepared["provider"]},
     ]
 
-    # Callers in other translation units saw only the declaration, so there was
-    # nothing for them to inline and no inline instance for DWARF to record.
-    # This is why the running binary needs no debug information.
+    # Callers in other translation units saw only the declaration, so they
+    # could not inline the body, and DWARF does not contain an inline instance
+    # of it. This is why the running binary does not need debug information.
     dwarf_required = not prepared.get("opaqueToCallers", False)
     evidence.append({
         "modality": "split DWARF inline instances",
@@ -377,15 +393,15 @@ def analyze(binary: pathlib.Path,
                    else "required: callers could see this body and may hold copies",
     })
 
-    # Declared, never derived. A build system can see every call site and still
-    # know nothing about which thread reaches them, so this is recorded as
-    # somebody's claim with their caveat attached, and it is deliberately not
-    # folded into the coverage verdict: it answers whether the target can be
-    # written safely at a given moment, which is a different question from
-    # whether replacing it reaches everything.
-    # Only a claim somebody takes responsibility for, or one established over
-    # every caller, may stand in for stopping execution. Having watched a
-    # function and seen one thread reach it is a different and weaker thing.
+    # The caller domain comes from a declaration and is not derived from the
+    # build. A build system can see every call site and still not know which
+    # threads reach them, so the domain is recorded as a claim with its caveat.
+    # It is kept out of the coverage verdict on purpose: the domain answers
+    # whether the target's entry can be written safely at a given moment, and
+    # coverage answers whether replacing the target reaches every call.
+    # Only a declared claim, whose author takes responsibility for it, or a
+    # claim proved for every caller allows the write at a request boundary.
+    # Seeing one thread reach a function is weaker evidence.
     strength = domain_strength if caller_domain else "unknown"
     domain = {
         "strength": strength,
@@ -397,10 +413,11 @@ def analyze(binary: pathlib.Path,
     unknown = [e["modality"] for e in evidence if not e["answered"]]
     skipped = [{"what": c["into"], "why": c["kind"]} for c in clones]
 
-    # Two names at one address means the compiler folded two functions together,
-    # and rewriting the entry changes what both of them do. Reporting that while
-    # allowing would quietly alter something the caller never named, so it is a
-    # refusal unless the request says it accepts every name at that address.
+    # Two names at one address mean that the compiler folded two functions
+    # together, and rewriting the entry changes both of them. Allowing the write
+    # while only reporting this would change a function not requested by the
+    # caller, so each alias is listed as skipped and the target is refused,
+    # unless the request accepts every name at that address (--accept-aliases).
     if found_aliases and not accept_aliases:
         skipped.extend({"what": alias, "why": "shares this address, so replacing "
                                               "this target replaces it too"}
@@ -436,8 +453,8 @@ def objects_and_dumps(binary: pathlib.Path,
                       build_dir: pathlib.Path,
                       compile_db: pathlib.Path
                       ) -> tuple[list[dict[str, object]], dict[str, pathlib.Path | None]]:
-    """The compile database entries this binary's objects came from, in the
-    database's order, and the clone dump GCC wrote beside each."""
+    """Return the compile database entries of this binary's objects, in the
+    database's order, and the clone dump written by GCC beside each object."""
     marker = f"CMakeFiles/{binary.name}.dir/"
     try:
         database = json.loads(compile_db.read_text())
@@ -450,7 +467,8 @@ def objects_and_dumps(binary: pathlib.Path,
 
 def defined_functions(objects: list[dict[str, object]],
                       build_dir: pathlib.Path) -> dict[str, list[str]]:
-    """Every function each object defines, local ones included, by name."""
+    """Return, for each function name, the objects that define a function of
+    that name, local functions included."""
     defined_in: dict[str, list[str]] = {}
     for entry in objects:
         output = str(entry["output"])
@@ -463,14 +481,15 @@ def defined_functions(objects: list[dict[str, object]],
 
 
 def local_key(name: str, offset: int) -> str:
-    """The key a local function's report is kept under: its name and its value
-    in the file, as the runtime forms it for a function found in .symtab
+    """Return the key of a local function's report: its name and its value in
+    the file, in the form used by the runtime for a function found in .symtab
     (PatchService::coverageFor, with hexText's form of the offset)."""
     return f"{name}@0x{offset:x}"
 
 
 def graph_path(output_dir: pathlib.Path, build: str) -> pathlib.Path:
-    """Where the inline graph of one build is kept, beside its manifest."""
+    """Return the path of the inline graph of one build, beside its
+    manifest."""
     return output_dir / f"{build}.inline-graph.json"
 
 
@@ -479,35 +498,38 @@ def analyze_all(binary: pathlib.Path,
                 compile_db: pathlib.Path,
                 domains: dict[str, tuple[str, str, str | None]],
                 accept_aliases: bool) -> dict[str, object]:
-    """One report for every function a running host can name as a target.
+    """Return one report for every function accepted as a target by a running
+    host.
 
     Every function in the dynamic symbol table is a target, and so is every
-    function with a prepared area; each is reported under its name. The
-    runtime also takes a function with local binding from the binary's
-    .symtab (src/agent/elf_object.h), and a local name can belong to several
-    functions of different translation units, so each local function is
-    reported under "<name>@0x<offset>", its value in the file, which is the
-    key the runtime's decision looks up first for a function found in .symtab
-    (PatchService::coverageFor). Its owning objects and clone records are
-    found by name, so for a local name defined in several translation units
-    they cover all of them together, which can only make the answer more
-    cautious. Each report answers the coverage question for that
-    function alone: whether the compiler left copies of it (inlined into a
-    caller, or specialized into a clone) that a redirect of its entry does not
-    reach. The answer comes from every object's clone dump, because a function
-    defined in a header can be inlined in any translation unit that includes it.
+    function with a prepared area; each of these is reported under its name.
+    The runtime also accepts a function with local binding from the binary's
+    .symtab (src/agent/elf_object.h). A local name can belong to several
+    functions in different translation units, so each local function is
+    reported under "<name>@0x<offset>", with its value in the file. The
+    runtime's decision looks up this key first for a function found in .symtab
+    (PatchService::coverageFor). The objects that define a local function and
+    its clone records are found by name, so for a local name defined in
+    several translation units they cover all of those functions together.
+    This can only make the answer more cautious. Each report answers the
+    coverage question for that function alone: whether the compiler left
+    copies of it, inlined into a caller or specialized into a clone, that are
+    not reached by a redirect of its entry. The answer comes from every
+    object's clone dump, because a function defined in a header can be
+    inlined in any translation unit that includes it.
 
-    Whether the entry can be redirected is not decided here. A prepared area is
-    recorded as a fact; without one, the runtime relocates the prologue, which
-    it checks against the live bytes.
+    This function does not decide whether the entry can be redirected. A
+    prepared area is recorded as a fact; without one, the runtime relocates
+    the prologue and checks the relocation against the live bytes.
     """
     objects, dumps = objects_and_dumps(binary, build_dir, compile_db)
 
     table = symbols(binary)
     function_symbols = [(address, kind, name) for address, kind, name in table
                         if kind in "TtWwi"]
-    # A global name names one function; a local one ("t") may name several,
-    # one per translation unit, so only the global ones are kept by name.
+    # A global name refers to one function; a local name ("t") may refer to
+    # several, one per translation unit, so only the global names are kept in
+    # this map.
     functions = {name: address for address, kind, name in function_symbols if kind != "t"}
     by_address: dict[int, list[str]] = {}
     for address, _, name in function_symbols:
@@ -542,8 +564,9 @@ def analyze_all(binary: pathlib.Path,
                    or functions[name] + 4 in prepared_addresses)
     entries: list[tuple[str, str, int, bool]] = [
         (name, name, functions[name], False) for name in named]
-    # Every local function is reported under its name and value, a prepared one
-    # too: a prepared area does not make its name name one function.
+    # Every local function is reported under its name and value, a prepared
+    # one too, because a prepared area does not make a local name refer to only
+    # one function.
     entries.extend(sorted(
         (local_key(name, address), name, address, True)
         for address, kind, name in function_symbols
@@ -658,9 +681,9 @@ def main() -> int:
                                     defined_functions(objects, args.build_dir)),
                        separators=(",", ":"))
             + "\n")
-        # A running host reads the manifest of its own build, which a rebuild
-        # leaves in place; only the oldest beyond --keep go, each with its
-        # inline graph.
+        # A running host reads the manifest of its own build, so a rebuild
+        # leaves the older manifests in place. Only the manifests older than
+        # the newest --keep are deleted, each with its inline graph.
         manifests = sorted((p for p in args.output_dir.glob("*.json")
                             if not p.name.endswith(".inline-graph.json")),
                            key=lambda p: p.stat().st_mtime)
