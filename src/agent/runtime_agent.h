@@ -121,8 +121,8 @@ public:
     // or another registration already writes that field.
     [[nodiscard]] bool registerHelloField(QString name, std::function<QJsonValue()> value);
 
-    // Protocol integers accept either an exact JSON number or its decimal string
-    // form. Application handlers use the same parser as the core.
+    // A protocol integer may be given as an exact JSON number or as its
+    // decimal string. Application handlers use the same parser as the core.
     [[nodiscard]] static bool parseUnsignedInteger(const QJsonValue& value,
                                                    quint64& result);
 
