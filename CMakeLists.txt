@@ -586,9 +586,10 @@ set_target_properties(agent_snippet_about_signature PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_about_signature")
 agent_module(agent_snippet_about_signature)
 
-# Captions over the cube: soliloquies, intermissions and an epilogue with a
-# curtain. The module uses widgets only, and it reads the cube's private frame
-# count and clock for the numbers on screen, hence -fno-access-control.
+# This module draws captions over the cube: soliloquies, intermissions and an
+# epilogue with a curtain. It uses widgets only, and it reads the cube's
+# private frame count and clock for the numbers on screen, hence
+# -fno-access-control.
 add_library(agent_snippet_soliloquy_intermission MODULE snippets/soliloquy_intermission.cpp)
 target_include_directories(agent_snippet_soliloquy_intermission PRIVATE include src)
 target_link_libraries(agent_snippet_soliloquy_intermission PRIVATE

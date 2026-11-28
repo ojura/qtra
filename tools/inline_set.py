@@ -589,10 +589,11 @@ def survey(image: HostImage, graph: dict[str, Any], manifest: dict[str, Any],
 
 
 def host_evidence(client: Any) -> tuple[HostImage, dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """The running host's executable, its build's inline graph and coverage
-    manifest, and its hello. Where the manifest is, and the graph beside it,
-    is the host's to say (coverageManifest in hello, from the runtime's
-    coverageManifestPath), so this reads it there."""
+    """Return the running host's executable, its build's inline graph and
+    coverage manifest, and its hello. The host reports the location of the
+    manifest and of the graph beside it (coverageManifest in hello, from the
+    runtime's coverageManifestPath), so the function reads the location from
+    the host."""
     hello = client.request("hello")
     manifest_path = pathlib.Path(hello["coverageManifest"])
     image = HostImage(pathlib.Path(f"/proc/{hello['pid']}/exe"))
@@ -608,7 +609,7 @@ def host_evidence(client: Any) -> tuple[HostImage, dict[str, Any], dict[str, Any
 
 
 if __name__ == "__main__":
-    # Its command line is agentctl's.
+    # agentctl provides the command line for this module.
     print("inline_set.py is a library. The commands are: python3 tools/agentctl.py patch "
           "--inline <symbol> --dry-run, and python3 tools/agentctl.py patch --inline-survey",
           file=sys.stderr)
