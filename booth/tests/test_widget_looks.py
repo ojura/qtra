@@ -1,19 +1,21 @@
-"""The stage, its desk and the dance change what a widget shows besides what
-it paints only through showLook, and stack widgets only through raiseInOrder
-(booth/stage/widget_looks.h). showLook writes a widget's style sheet, text,
-plain text, HTML and tooltip only when each differs from what the widget
-holds, the HTML compared with the HTML it last wrote there:
-Qt's setStyleSheet restyles a widget on every call, an equal sheet included,
-and the repaint and the layouts that run again after it repaint the window
-outside the frame that asked. raiseInOrder raises widgets only when their
-stacking order is wrong: QWidget::raise moves a widget past any later child
-of its parent, and each move repaints what lies under it. Every editable
-text field blinks its caret through FrameCarets, which holds Qt's blink of the
-field's input control and hands it over in its owner's frame step, so the
-caret's repaint joins the cube's frame; Qt's own blink timer repaints the
-caret's rectangle between two frames, even at a caret width of 0. This test
-reads the source and needs no host; test_stage.py's
-test_a_focused_fields_caret_blinks_with_the_frame runs the fields."""
+"""The stage, its desk and the dance change a widget's look, everything the
+widget shows apart from its own painting, only through showLook, and they
+stack widgets only through raiseInOrder (booth/stage/widget_looks.h).
+showLook writes a widget's style sheet, text, plain text, HTML and tooltip
+only when the new value differs from the widget's current one, and it
+compares the HTML with the HTML last written there by showLook. Qt's
+setStyleSheet restyles a widget on every call, an equal sheet included, and
+the repaint and the layouts that run again after it repaint the window
+outside the frame that asked for the change. raiseInOrder raises widgets only
+when their stacking order is wrong: QWidget::raise moves a widget past any
+later child of its parent, and each move repaints what lies under it. Every
+editable text field blinks its caret through FrameCarets. FrameCarets holds
+each blink of the field's input control and hands it to the control in its
+owner's frame step, so the caret's repaint joins the cube's frame; Qt's own
+blink timer repaints the caret's rectangle between two frames, even at a
+caret width of 0. This test reads the source and does not need a host;
+test_stage.py's test_a_focused_fields_caret_blinks_with_the_frame exercises
+the fields on a host."""
 import re
 import unittest
 from pathlib import Path
@@ -21,14 +23,17 @@ from pathlib import Path
 STAGE_DIR = Path(__file__).resolve().parents[1] / "stage"
 HEADER = STAGE_DIR / "widget_looks.h"
 MODULES = [STAGE_DIR / "stage.cpp", STAGE_DIR / "dance.cpp"]
-# Every source of the stage's, the desk's and the dance's modules.
+# SOURCES lists every source file of the stage's, the desk's and the dance's
+# modules.
 SOURCES = sorted(STAGE_DIR.glob("*.cpp")) + sorted(p for p in STAGE_DIR.glob("*.h") if p.name != "widget_looks.h")
-# The widgets whose own child is Qt's input control (QWidgetLineControl,
-# QWidgetTextControl), which blinks the caret; FrameCarets::add takes these.
+# CARET_FIELDS are the widgets whose own child is Qt's input control
+# (QWidgetLineControl, QWidgetTextControl). That control blinks the caret, and
+# FrameCarets::add takes these widgets.
 CARET_FIELDS = ("QLineEdit", "QPlainTextEdit", "QTextEdit")
-# Widgets with a caret one level further down (a spin box's or an editable
-# combo box's line edit), which FrameCarets does not reach yet: a module that
-# makes one needs FrameCarets to learn it first.
+# NESTED_CARET_FIELDS are widgets with a caret one level further down (a spin
+# box's or an editable combo box's line edit). FrameCarets::add looks for the
+# input control only among the widget's own children, so before a module makes
+# such a widget, FrameCarets has to be extended to find the nested control.
 NESTED_CARET_FIELDS = ("QAbstractSpinBox", "QSpinBox", "QDoubleSpinBox", "QDateTimeEdit", "QDateEdit", "QTimeEdit",
                        "QKeySequenceEdit", "QComboBox")
 
@@ -56,8 +61,9 @@ class WidgetLooksTest(unittest.TestCase):
         compared = re.findall(r"->(styleSheet|text|toPlainText|toolTip)\(\) != \*look\.(sheet|text|plainText|tip)\)", look)
         self.assertEqual(sorted(compared), [("styleSheet", "sheet"), ("text", "text"), ("toPlainText", "plainText"), ("toolTip", "tip")],
                          "showLook compares each field with what the widget holds before writing it")
-        # toHtml() is Qt's rendering, not what was written: the HTML is kept
-        # beside the widget when it is written, and compared with that.
+        # toHtml() returns Qt's own rendering of the document and not the HTML
+        # that was written, so showLook keeps the written HTML beside the
+        # widget and compares the new HTML with it.
         self.assertIn("shown->property(lookHtmlProperty).toString() != *look.html", look)
         self.assertIn("shown->setHtml(*look.html); shown->setProperty(lookHtmlProperty, *look.html);", look)
         raise_ = function_body(header, "inline void raiseInOrder(const QList<QWidget*>& widgets)")
@@ -75,8 +81,9 @@ class WidgetLooksTest(unittest.TestCase):
                 raises = [(line, text) for line, text in statement_lines(source, r"(?<![\w.>])raise\(\)|->raise\(\)")
                           if not re.search(r"\bwindow->raise\(\)", text)]
                 self.assertEqual(raises, [], f"{module.name} raises a widget outside raiseInOrder")
-                # A widget whose HTML showLook writes is emptied through it
-                # too, so the HTML kept beside it stays what it shows.
+                # A widget that gets its HTML from showLook is also emptied
+                # through showLook, so the HTML kept beside the widget stays
+                # equal to the HTML it shows.
                 html_widgets = set(re.findall(r"showLook\((\w+), \{[^}]*\.html =", source))
                 cleared = [(line, text) for name in html_widgets
                            for line, text in statement_lines(source, rf"\b{name}->(clear|setDocument|append|insertHtml|insertPlainText)\(")]
@@ -103,7 +110,7 @@ class WidgetLooksTest(unittest.TestCase):
             with self.subTest(source=path.name):
                 carets = set(re.findall(r"FrameCarets\*\s*(\w+)", source))
                 # Each field is made inside FrameCarets::add of a FrameCarets
-                # the same source declares.
+                # declared in the same source.
                 for line, text in statement_lines(source, r"\bnew\s+(?:" + "|".join(sorted(fields)) + r")\b"):
                     made += 1
                     wrapped = re.search(r"\b(\w+)->add\(new\s+\w+\b", text)
@@ -114,10 +121,10 @@ class WidgetLooksTest(unittest.TestCase):
                 # A text browser is read-only; one made editable has a caret.
                 editable = list(statement_lines(source, r"setReadOnly\(false\)|Qt::TextEditable"))
                 self.assertEqual(editable, [], f"{path.name} makes a read-only text widget editable outside FrameCarets")
-                # Every FrameCarets is stepped, so the blinks it holds are handed over.
+                # Every FrameCarets is stepped, so each blink held by it is handed over.
                 for name in carets:
                     self.assertTrue(re.search(rf"\b{name}->step\(\)", source), f"{path.name} never steps {name}")
-                # The flash time is the whole application's.
+                # The cursor flash time is a setting of the whole application.
                 self.assertNotIn("setCursorFlashTime", source, f"{path.name} changes the application's flash time")
         self.assertGreater(made, 0, "the modules make no editable field, so this test checks nothing")
 

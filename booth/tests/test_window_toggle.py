@@ -1,4 +1,5 @@
-"""Real Ctrl+Tab grabs and native draft restoration on an isolated X display."""
+"""Tests of the real Ctrl+Tab grabs and of the native draft restoration on an
+isolated X display."""
 from __future__ import annotations
 
 import os
@@ -139,12 +140,12 @@ class WindowToggle(unittest.TestCase):
         self.await_ready()
         self.eventually(lambda: self.status().get('windows') == [self.spotify.id], 'the Spotify-only grab did not appear')
 
-    # How long the fixture waits for the switcher to take the test host as
-    # ready (its status "readiness"). The host answers between software-rendered
-    # frames, and under other agents' load a test host left every request
-    # unanswered for 2 s at a time over 15 s. This waits on what the tests
-    # depend on, the host answering, so the checks after it test the
-    # switcher and keep their own timings.
+    # READY_SECONDS is how long the fixture waits for the switcher to find the
+    # test host ready (its status "readiness"). The host answers between
+    # software-rendered frames, and under other agents' load a test host left
+    # every request unanswered for 2 s at a time over 15 s. The tests depend on
+    # the host answering, so the fixture waits for that here, and the checks
+    # after it test the switcher and keep their own timings.
     READY_SECONDS = 120
 
     def await_ready(self):
@@ -186,11 +187,11 @@ class WindowToggle(unittest.TestCase):
         except (OSError, ValueError, RuntimeError):
             return {}
 
-    # How long a check waits. Each step here waits for the test host, which
-    # answers between software-rendered frames: after the stage starts, the
-    # helper's first requests went unanswered for 2 s at a time at a load of
-    # about 8, so 6 s did not always cover the first grab. A check that
-    # passes returns at once.
+    # WAIT_SECONDS is how long a check waits. Each step here waits for the
+    # test host, and the host answers between software-rendered frames. After
+    # the stage starts, the helper's first requests went unanswered for 2 s at
+    # a time at a load average of about 8, so a wait of 6 s was sometimes too
+    # short for the first grab. A check that passes returns at once.
     WAIT_SECONDS = 15
 
     def eventually(self, check, message, seconds=WAIT_SECONDS):
@@ -249,18 +250,18 @@ class WindowToggle(unittest.TestCase):
         result = window_toggle.reload(self.data)
         self.assertEqual((result['pid'], result['generation'], result['previousGeneration']), (self.process.pid, 2, 1))
         self.assertIsNone(self.process.poll())
-        # The grabs left with the old X connection; the next generation makes them again.
+        # The grabs ended with the old X connection, and the next generation makes them again.
         self.eventually(lambda: self.status().get('windows') == [self.spotify.id], 'the next generation did not grab Ctrl+Tab')
         self.eventually(lambda: self.status().get('fullscreenWindows') == [self.spotify.id], 'the next generation did not grab F11')
         for leftover in ('window-toggle-handover.pickle', 'window-toggle-handover.check'):
             self.assertFalse((self.data / leftover).exists(), leftover)
-        # The lock stayed with the process, so a second helper leaves at once.
+        # The lock stayed with the process, so a second helper exits at once.
         second = subprocess.run([sys.executable, str(script), 'serve', '--data', str(self.data), '--socket', str(self.socket)],
                                 env=self.native.environment, capture_output=True, text=True, timeout=10)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.status()['pid'], self.process.pid)
         self.round_trip('after the reload')
-        # Code that cannot take the state over is refused, and the helper keeps its own.
+        # Code that cannot take the state over is refused, and the helper keeps running its own code.
         broken = self.native.folder / 'broken_toggle.py'
         broken.write_text('raise SystemExit("refuses on purpose")\n')
         with self.assertRaisesRegex(RuntimeError, 'cannot take over the window switcher: refuses on purpose'):
@@ -334,7 +335,7 @@ class WindowToggle(unittest.TestCase):
             self.key(self.other, key)
             self.eventually(lambda: self.received_tab(self.other), f'an unrelated application lost {key}')
             self.assertEqual(self.x.get_input_focus().focus.id, self.other.id)
-        # Only Ctrl+Tab is grabbed, so Spotify keeps plain and Shift+Tab.
+        # Only Ctrl+Tab is grabbed, so Spotify keeps plain Tab and Shift+Tab.
         for key in ('Tab', 'shift+Tab'):
             self.key(self.spotify, key)
             self.eventually(lambda: self.received_tab(self.spotify), f'{key} was captured in Spotify')
@@ -391,7 +392,8 @@ class WindowToggle(unittest.TestCase):
 
 
 class WindowToggleKeys(unittest.TestCase):
-    """Pure key/grab fixtures; Desktop.__init__ and all native connections stay unused."""
+    """Tests of the key handling and the grabs with fixtures only. The tests do
+    not call Desktop.__init__ or open a native connection."""
     def make_desktop(self):
         desktop = window_toggle.Desktop.__new__(window_toggle.Desktop)
         desktop.X = SimpleNamespace(KeyPress=2, GrabModeAsync=1, ControlMask=4)
