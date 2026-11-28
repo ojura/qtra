@@ -17,7 +17,11 @@ rules in the repository's `AGENTS.md`.
   `booth/service/launch.py start` passes the booth's manifest to
   `tools/agentctl.py up`. `agentctl up` replaces the changed modules in the
   running host, and it starts a host only when the party's host is not
-  running, to recover a crashed one. A single module is replaced with
+  running, to recover a crashed one. When the changed set includes the stage
+  or the audio module and the change goes beyond their draw routines,
+  `agentctl up` keeps the running modules until it is told to release them
+  first: run `launch.py start --release-first` (`booth/docs/stage.md`,
+  "Replacing modules in a running host"). A single module is replaced with
   `agentctl reload`; each stage module hands its state to its next generation
   through the host's stash.
 - A change to the party service is also deployed while the service runs.

@@ -168,7 +168,15 @@ def start_stage(data, args):
     not running there. A module without a predecessor starts from the
     manifest's defaults and request. Every other module comes up with the
     state handed over by its predecessor, plus the defaults missing from that
-    state."""
+    state.
+
+    agentctl up replaces a set of changed modules that includes the stage or
+    the audio module without releasing them only when the whole change is
+    confined to their draw routines. For any other such set it keeps the
+    running modules and reports them as coordinated-refused. With
+    args.release_first set, it releases the changed modules first and then
+    installs their new generations (booth/docs/stage.md, "Replacing modules
+    in a running host")."""
     runtime = Path(os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}'))
     socket = (runtime if runtime.is_dir() else data) / 'larics-dj-qtra.sock'
     variables = {'stateFile': str(data / 'state.json'), 'baseUrl': f'http://127.0.0.1:{args.port}',
@@ -181,6 +189,8 @@ def start_stage(data, args):
     command = [sys.executable, str(REPO / 'tools/agentctl.py'), '--socket', str(socket), '--timeout', '30', '--compact',
                'up', str(MANIFEST), '--log', str(data / 'qtra.log'),
                '--pid-file', str(data / 'qtra.pid'), '--stash-file', str(data / 'qtra-stash.json')]
+    if args.release_first:
+        command.append('--release-first')
     build = stage_build_dir(data, args.build_dir)
     command += ['--build-dir', str(build)]
     for name, value in variables.items():
@@ -191,12 +201,15 @@ def start_stage(data, args):
     stage = json.loads(process.stdout)
     if process.returncode:
         failed_checks = [c for c in (stage.get('checks') or {}).get('results', []) if c.get('outcome') == 'failed']
-        modules = [{key: row[key] for key in ('path', 'action', 'id', 'installed', 'error', 'note') if key in row}
+        modules = [{key: row[key] for key in ('path', 'action', 'id', 'installed', 'mode', 'error', 'note') if key in row}
                    for row in stage.get('modules', [])]
         report = {'exitCode': process.returncode, 'modules': modules, 'failedChecks': failed_checks}
         for key in ('error', 'note'):
             if key in stage:
                 report[key] = stage[key]
+        if any(row.get('mode') == 'coordinated-refused' for row in modules):
+            report['retry'] = ('The running modules were kept. To replace them by releasing them first, '
+                               'run launch.py start --release-first.')
         raise RuntimeError('The request service is running, but the native stage needs attention: '
                            + json.dumps(report, ensure_ascii=False))
     # Only this launcher knows which host runs the party's stage, so it records
@@ -220,6 +233,10 @@ def main():
     parser.add_argument('--build-dir', type=Path, help='Build tree for the native stage host and its manifest modules')
     parser.add_argument('--fullscreen', action='store_true')
     parser.add_argument('--panel', action='store_true')
+    parser.add_argument('--release-first', action='store_true',
+                        help='Release the changed stage modules before their new generations are installed '
+                             '(agentctl up --release-first). A change to the stage or the audio module beyond '
+                             'their draw routines needs this option.')
     args = parser.parse_args()
     data = args.data.expanduser().resolve()
     data.mkdir(parents=True, exist_ok=True)

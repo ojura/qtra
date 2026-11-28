@@ -1486,10 +1486,13 @@ coordinated replacement, so a set that includes either of them and changes
 anything besides their draw routines needs `--release-first`. Without that
 option, `reload` and `up` report `coordinated-refused` for the modules of the
 set and leave the running set as it was (README, "Editing a loaded snippet
-without restarting"). The launcher does not pass `--release-first`, so such a
-change goes in with `agentctl reload --release-first` for the modules it
-changes. A set that contains neither the stage nor the audio module, such as
-the dance alone, takes the release-first path without the option.
+without restarting"). The launcher passes the option to `agentctl up`: such a
+change goes in with `python3 booth/service/launch.py start --release-first`,
+or with `agentctl reload --release-first` for the modules it changes. When
+`up` refuses a set, the launcher's error gives each module's `mode` and says
+how to retry (`retry`). A set that contains neither the stage nor the audio
+module, such as the dance alone, takes the release-first path without the
+option.
 
 The manifest (`booth/stage/modules.json`) lists six modules. Five of them hand
 over their own state through the host's stash

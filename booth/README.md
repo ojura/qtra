@@ -142,6 +142,7 @@ and a performance confirmed by a listener are three separate results.
 python3 booth/service/launch.py status
 python3 booth/service/launch.py reload
 python3 booth/service/launch.py start --restart --fullscreen
+python3 booth/service/launch.py start --release-first
 python3 booth/service/launch.py start --request-url http://192.168.1.115:8787
 python3 booth/service/launch.py stop
 ```
@@ -173,6 +174,11 @@ qtra host keeps rendering, and other modules may be loaded in it as well. The
 service keeps requests, chat and settings in SQLite, so a restart keeps them
 too. `--service-only` starts the request service and its page without the qtra
 stage. `--data` and `--port` select another state directory and HTTP port.
+`start --release-first` releases the changed stage modules before their new
+generations are installed. A change to the stage or the audio module beyond
+their draw routines needs the option: without it, the command keeps the
+running modules and reports them as `coordinated-refused`
+([replacing modules](docs/stage.md#replacing-modules-in-a-running-host)).
 
 ### Prerequisites
 

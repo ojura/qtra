@@ -39,7 +39,7 @@ class LaunchTests(unittest.TestCase):
             {'path': 'audio.so', 'installed': False, 'error': 'audio device refused'},
             {'path': 'stage.so', 'installed': True, 'id': '9'},
         ]}
-        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, build_dir=None)
+        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, release_first=False, build_dir=None)
         with patch.object(launch.subprocess, 'run', return_value=subprocess.CompletedProcess(
                 [], 1, json.dumps(failed), '')) as run:
             with self.assertRaises(RuntimeError) as raised:
@@ -52,7 +52,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_successful_stage_start_publishes_candidate_and_starts_switcher(self):
         good = {'pid': 34, 'socket': 'candidate.sock', 'modules': [{'path': 'stage.so', 'installed': True}]}
-        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, build_dir=None)
+        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, release_first=False, build_dir=None)
         with patch.object(launch.subprocess, 'run', side_effect=[
                 subprocess.CompletedProcess([], 0, json.dumps(good), ''),
                 subprocess.CompletedProcess([], 0, '{"ok": true}', ''),
@@ -69,7 +69,7 @@ class LaunchTests(unittest.TestCase):
         for label, pid in (("candidate", 34), ("fallback", 35)):
             with self.subTest(build=label):
                 build = self.root / label
-                args = SimpleNamespace(port=8787, fullscreen=False, panel=False, build_dir=build)
+                args = SimpleNamespace(port=8787, fullscreen=False, panel=False, release_first=False, build_dir=build)
                 result = {'pid': pid, 'socket': f'{label}.sock', 'modules': [{'path': 'stage.so', 'installed': True}]}
                 with patch.object(launch.subprocess, 'run', side_effect=[
                         subprocess.CompletedProcess([], 0, json.dumps(result), ''),
@@ -82,13 +82,62 @@ class LaunchTests(unittest.TestCase):
                 self.assertEqual(json.loads((self.data / 'qtra-host.json').read_text()),
                                  {'pid': pid, 'socket': f'{label}.sock', 'buildDir': str(build)})
 
+    def test_release_first_reaches_the_up_command_only_when_asked_for(self):
+        for release_first in (False, True):
+            with self.subTest(release_first=release_first):
+                args = SimpleNamespace(port=8787, fullscreen=False, panel=False, release_first=release_first,
+                                       build_dir=None)
+                good = {'pid': 34, 'socket': 'candidate.sock', 'modules': [{'path': 'stage.so', 'installed': True}]}
+                with patch.object(launch.subprocess, 'run', side_effect=[
+                        subprocess.CompletedProcess([], 0, json.dumps(good), ''),
+                        subprocess.CompletedProcess([], 0, '{}', ''),
+                ]) as run:
+                    launch.start_stage(self.data, args)
+                command = run.call_args_list[0].args[0]
+                self.assertEqual('--release-first' in command, release_first)
+                if release_first:
+                    self.assertGreater(command.index('--release-first'), command.index('up'))
+
+    def test_a_coordinated_refusal_reports_the_mode_and_how_to_release_first(self):
+        # agentctl up keeps the running modules when a changed stage cannot be
+        # replaced without releasing it, and says so in each module's mode.
+        refused = {'pid': 34, 'socket': 'party.sock', 'modules': [
+            {'path': 'agent_snippet_party_stage.so', 'action': 'replaced', 'id': '9', 'installed': False,
+             'mode': 'coordinated-refused',
+             'note': 'candidate 9 remains loaded but was not installed; Use --release-first for a full reinstall'},
+            {'path': 'agent_snippet_party_dance.so', 'action': 'reused', 'id': '7'},
+        ]}
+        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, release_first=False, build_dir=None)
+        with patch.object(launch.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                [], 1, json.dumps(refused), '')):
+            with self.assertRaises(RuntimeError) as raised:
+                launch.start_stage(self.data, args)
+        report = json.loads(str(raised.exception).partition('needs attention: ')[2])
+        self.assertEqual(report['modules'][0]['mode'], 'coordinated-refused')
+        self.assertIn('launch.py start --release-first', report['retry'])
+        self.assertFalse((self.data / 'qtra-host.json').exists())
+
+    def test_the_command_line_option_reaches_the_stage_start(self):
+        (self.data / 'state.json').write_text('{"requestUrl": "http://127.0.0.1:8787/"}')
+        for option, expected in ((), False), (('--release-first',), True):
+            with self.subTest(option=option), ExitStack() as context:
+                arguments = ['launch.py', 'start', '--data', str(self.data), *option]
+                context.enter_context(patch.object(launch.sys, 'argv', arguments))
+                context.enter_context(patch.object(launch, 'owned_server', return_value=12345))
+                context.enter_context(patch.object(launch, 'answering', return_value={'ok': True}))
+                context.enter_context(patch.object(launch, 'health', return_value={'ok': True}))
+                context.enter_context(patch('builtins.print'))
+                start = context.enter_context(patch.object(launch, 'start_stage', return_value={}))
+                launch.main()
+                self.assertEqual(start.call_args.args[1].release_first, expected)
+
     def test_recovery_reuses_last_successful_build_even_after_the_host_is_gone(self):
         first = self.root / 'first'
         fallback = self.root / 'fallback'
         launch.publish_stage(self.data, {'pid': 100, 'socket': 'old.sock'}, first)
         self.assertEqual(launch.stage_build_dir(self.data), first)
         self.assertEqual(launch.stage_build_dir(self.data, fallback), fallback)
-        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, build_dir=fallback)
+        args = SimpleNamespace(port=8787, fullscreen=False, panel=False, release_first=False, build_dir=fallback)
         failed = {'pid': 102, 'socket': 'candidate.sock', 'modules': []}
         with patch.object(launch.subprocess, 'run', return_value=subprocess.CompletedProcess(
                 [], 1, json.dumps(failed), '')):
