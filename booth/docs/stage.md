@@ -22,7 +22,7 @@ Build the party's modules in the host's own build tree, so that each module
 matches the interface the host was built from:
 
 ```sh
-cmake --build build/release --target runtime_agent_coverage \
+cmake --build build/release --target \
   agent_snippet_audio_pulse agent_snippet_party_stage agent_snippet_party_dance \
   agent_snippet_orbit_sphere agent_snippet_mobius_ring --parallel 3
 ```
