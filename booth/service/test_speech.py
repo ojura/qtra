@@ -1,4 +1,5 @@
-"""Speech scheduling and stream mixing tests, without audible output."""
+"""Tests of how speech is scheduled and mixed into the stream, without audible
+output."""
 import copy
 import json
 import math
@@ -152,7 +153,9 @@ class FakePulse:
 class SilentTestCase(unittest.TestCase):
     def setUp(self):
         super().setUp()
-        # Accidental real transports fail closed, even if a worker catches the error.
+        # A test that reaches a real process or socket by accident fails: the
+        # patched call raises, and assert_not_called fails the test at cleanup
+        # even when a worker thread catches the error.
         for name in ('subprocess.run', 'subprocess.Popen', 'socket.socket'):
             boundary = patch(name, side_effect=AssertionError('Forbidden test boundary: ' + name))
             guarded = boundary.start()

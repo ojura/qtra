@@ -1,4 +1,5 @@
-"""Run the real bridge against isolated Spotify/Connect fixtures in Node."""
+"""Run the real bridge in Node against isolated fixtures of Spotify and
+Connect."""
 from __future__ import annotations
 
 import os
@@ -254,8 +255,9 @@ class BridgeTransportTests(unittest.TestCase):
 
     def test_a_search_route_is_the_routers_in_the_desktop_app_and_the_address_in_a_browser_tab(self):
         # The desktop app keeps its address at /index.html and moves only its
-        # router; a browser tab's address follows the router. In each, a
-        # search's own route counts as the same, and another route as changed.
+        # router; a browser tab's address follows the router. In each, the
+        # search's own route counts as the same route, and any other route as
+        # a change.
         self.run_js(r'''
           for (const kind of [{desktop: true}, {routerLocation: true}, {}]) {
             const label = JSON.stringify(kind);

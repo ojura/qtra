@@ -1,4 +1,5 @@
-"""Silent integration coverage for reusable DJ and guest workflows."""
+"""Integration tests of the reusable DJ and guest workflows. Spotify is a fake,
+the service does not bind a socket, and it does not play audio."""
 from __future__ import annotations
 
 import copy
@@ -75,7 +76,8 @@ class ServiceWorkflows(unittest.TestCase):
         return self.party.message({'guestId': guest, 'text': text})['message']
 
     def http(self, path, body=None, *, authorized=False, operator=None, peer=('203.0.113.7', 41001)):
-        """Exercise actual request parsing and Handler methods using memory only."""
+        """Run the real request parsing and Handler methods in memory, without a
+        socket."""
         class MemoryHandler(server.Handler):
             def log_message(self, *args):
                 pass
@@ -731,7 +733,8 @@ class ServiceWorkflows(unittest.TestCase):
         """The service reads the lines of the songs that can start next by
         their recording URI before they start (SONGS_AHEAD of them), keeps
         them by that URI, and attaches them to the occurrence when it plays,
-        so the stage's first read for a new song answers at once."""
+        so the stage's first read of a new song's lines gets its answer at
+        once."""
         uris = ['spotify:track:' + letter * 22 for letter in 'cdefgh']
         self.client.queue = [{**track(uri), 'uid': f'queued-{i}', 'artUrl': f'https://fixture.invalid/art/{i}'}
                              for i, uri in enumerate(uris)]
@@ -752,7 +755,7 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertEqual((health['bound'], [kept['uri'] for kept in health['kept']]), (server.SONGS_AHEAD, uris[:server.SONGS_AHEAD]))
         self.assertNotIn('Lines of', json.dumps(health), 'the health answer showed lyric text')
 
-        # Two skips: the song that starts is the third queued one.
+        # After two skips, the song that starts is the third queued one.
         self.client.current = {**track(uris[2]), 'uid': 'started-occurrence', 'playing': True, 'paused': False,
                                'buffering': False, 'progressMs': 0, 'artUrl': 'https://fixture.invalid/art/2'}
         self.client.queue = self.client.queue[3:]
@@ -762,8 +765,9 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertEqual(status, 200, result)
         self.assertEqual(result['target'], {'uid': 'started-occurrence', 'uri': uris[2], 'deviceId': 'fixture-device'})
         self.assertEqual(result['lines'][0]['text'], 'Lines of e.')
-        # The store keeps the song playing and the next SONGS_AHEAD queued; each
-        # call reads one song, so the two that came onto the set take two.
+        # The store keeps the song playing and the next SONGS_AHEAD queued
+        # songs. Each call reads one song, so the two songs that entered the
+        # set take two calls.
         with patch.object(self.party.lyrics_reader, 'read_recording', side_effect=read_recording):
             for _ in range(server.SONGS_AHEAD + 1):
                 if not self.party.read_lyrics_ahead():
@@ -772,7 +776,8 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertNotIn(uris[0], self.party.lyrics_ahead)
 
         # Lines kept under the playing URI but read for another recording are
-        # never attached: the attach requires the recording to be the one playing.
+        # not attached, because attach requires the answer's recording to be
+        # the one playing.
         self.party.lyrics_ahead[uris[2]] = self.ahead_result(uris[0], 'Lines of another song.')
         status, result = self.http(self.lyrics_path(), authorized=True)
         self.assertEqual(status, 409, result)
@@ -780,10 +785,11 @@ class ServiceWorkflows(unittest.TestCase):
         self.assertEqual(self.client.control_calls, [])
 
     def test_the_state_publishes_the_songs_ahead_that_the_lyrics_are_read_for(self):
-        """The service owns the songs ahead (Party.songs_ahead): the state
-        publishes them as 'ahead', which the stage reads covers for, and the
-        read ahead of lyrics takes the same songs, so the two cannot
-        disagree."""
+        """The service is the single source of truth for the songs ahead
+        (Party.songs_ahead). The state publishes them as 'ahead', the stage
+        reads the covers of the published songs, and the read ahead of lyrics
+        takes its songs from the same function, so the published songs and the
+        songs read for lyrics are the same."""
         uris = ['spotify:track:' + letter * 22 for letter in 'mnopqr']
         queue = [{**track(uri), 'uid': f'ahead-{i}', 'artUrl': f'https://fixture.invalid/art/{i}'} for i, uri in enumerate(uris)]
         queue.insert(1, {**queue[0], 'uid': 'ahead-again'})  # the same recording twice counts once
@@ -1042,8 +1048,9 @@ class ServiceWorkflows(unittest.TestCase):
             self.assertEqual(self.http('/api/admin/skip', self.skip_body('next'), authorized=True)[0], 503)
 
     def test_guarded_skip_accepts_desktop_player_state_only_over_the_native_connection(self):
-        # The desktop client has no Harmony; its bridge confirms a skip against
-        # the desktop player's own state and names that transport.
+        # The desktop client does not have Harmony, so its bridge confirms a
+        # skip against the desktop player's own state and reports that
+        # transport as 'desktop'.
         desktop = self.skip_result()
         desktop['transport'] = 'desktop'
         desktop['status']['playbackState']['source'] = 'player-api'

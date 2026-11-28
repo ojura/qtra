@@ -1,4 +1,5 @@
-"""Launcher ownership and cleanup checks without real processes or network."""
+"""Tests of the launcher's check that a recorded process is its own service,
+and of its cleanup, without real processes or network."""
 from __future__ import annotations
 
 from contextlib import ExitStack
@@ -122,7 +123,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_start_waits_for_the_service_while_it_reloads_its_code(self):
         # A reload keeps the PID and queues connections, so /health answers
-        # only once the next generation accepts.
+        # only after the next generation accepts them.
         with patch.object(launch, 'health', side_effect=[None, None, {'ok': True}]), \
              patch.object(launch.time, 'monotonic', side_effect=itertools.count()), \
              patch.object(launch.time, 'sleep') as sleep:

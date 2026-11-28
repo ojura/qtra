@@ -1,4 +1,5 @@
-"""Connection recovery checks with an in-memory CDP daemon and no Spotify calls."""
+"""Tests of connection recovery with an in-memory CDP daemon. The tests do not
+call Spotify."""
 from __future__ import annotations
 
 import io

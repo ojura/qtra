@@ -1,4 +1,5 @@
-"""Karaoke clocks use an original short cue fixture, without a music service."""
+"""Tests of the karaoke clocks with an original short cue fixture, without a
+music service."""
 import unittest
 
 from karaoke import Karaoke

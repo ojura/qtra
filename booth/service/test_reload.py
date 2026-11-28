@@ -1,7 +1,8 @@
-"""The service's reload: the same process and listening socket go on with the
-new code and the in-memory state, or with the old code when the new code cannot
-take over. The service here is private: its own code copy, state directory and
-port, and Spotify endpoints nothing listens on."""
+"""Tests of the service's reload: the same process and listening socket go on
+with the new code and the in-memory state, or with the old code when the new
+code cannot take over. The service here is private: it has its own copy of the
+code, its own state directory and port, and its Spotify endpoints point at free
+ports, so every Spotify connection is refused."""
 from __future__ import annotations
 
 import json
@@ -40,7 +41,8 @@ class PrivateService:
         self.code = root / 'booth' / 'service'
         shutil.copytree(HERE, self.code, ignore=shutil.ignore_patterns('__pycache__', 'test_*.py'))
         # The service and its launcher import qtra's tools (pyhandover, file_lock),
-        # so the copy takes every tool module rather than a list of them.
+        # so the copy includes every module in tools/, and the test does not
+        # have to follow the service's imports.
         (root / 'tools').mkdir()
         for tool in (HERE.parents[1] / 'tools').glob('*.py'):
             shutil.copy(tool, root / 'tools')
@@ -182,8 +184,9 @@ class ServiceReload(unittest.TestCase):
 
         after = service.call('/api/state')[1]
         self.assertGreater(after['revision'], before['revision'])
-        # Without the caption the new generation would show the next queued
-        # one, and without either it would show none.
+        # If the caption were not handed over, the new generation would show
+        # the next queued caption, and if the queue were not handed over
+        # either, it would not show a caption.
         self.assertEqual(after['caption'], before['caption'])
         self.assertEqual(after['dj']['llm']['activeCount'], 1)
         # The rate limit, the presence watermark and the cancelled search
@@ -197,7 +200,7 @@ class ServiceReload(unittest.TestCase):
         self.assertIn('older', refused['error'])
         self.assertEqual(service.call('/api/search?q=abc&searchId=tombstone-1')[1],
                          {'tracks': [], 'cancelled': True, 'searchId': 'tombstone-1'})
-        # And the next generation can be reloaded in turn.
+        # The next generation can be reloaded in turn.
         self.assertEqual(service.call('/api/admin/reload', {}, admin=True, timeout=150)[0], 202)
         deadline = time.monotonic() + 60
         while (service.health() or {}).get('service', {}).get('generation') != 3:

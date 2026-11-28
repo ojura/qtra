@@ -1,4 +1,5 @@
-"""Where the booth's dependencies are found, from a main checkout and a worktree."""
+"""Test where the booth's dependencies are found, from a main checkout and from
+a worktree."""
 from __future__ import annotations
 
 import os

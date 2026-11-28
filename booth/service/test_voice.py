@@ -1,7 +1,7 @@
-"""The Croatian voice with real processes: a stand-in edge_tts package in a
-private dependency folder, real ffmpeg and, for the fallback, espeak-ng. The
-stand-in answers like Microsoft's service or fails like the network does;
-nothing leaves the machine."""
+"""Tests of the Croatian voice with real processes: a fake edge_tts package in
+a private dependency folder, real ffmpeg and, for the fallback, espeak-ng. The
+fake package answers like Microsoft's service or fails like the network does,
+so the tests do not send data off the machine."""
 from __future__ import annotations
 
 import json
@@ -98,7 +98,8 @@ class CroatianVoiceProcesses(unittest.TestCase):
         self.assertEqual(len(self.requests()), 1)
 
     def test_edge_tts_imports_only_from_the_voice_folder(self):
-        # The stand-in reports the import path it ran with.
+        # The fake edge_tts writes the PYTHONPATH of its process to the file in
+        # STAND_IN_RECORD.
         (self.root / 'deps' / 'edge_tts' / '__main__.py').write_text(
             'import json, os, sys\n'
             'open(os.environ["STAND_IN_RECORD"], "w").write(json.dumps(os.environ.get("PYTHONPATH")))\n'

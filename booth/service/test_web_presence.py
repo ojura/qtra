@@ -1,4 +1,5 @@
-"""Run the actual web presence consumer with private DOM, clock and HTTP fakes."""
+"""Run the guest page's real presence code (web/app.js) with fakes of the DOM,
+the clock and HTTP."""
 from __future__ import annotations
 
 import os

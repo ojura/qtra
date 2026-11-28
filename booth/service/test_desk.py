@@ -1,4 +1,5 @@
-"""Operational DJ desk fixtures: no Spotify, browser, audio or live service calls."""
+"""Tests of the DJ desk's operations with fixtures. The tests do not call
+Spotify, a browser, audio or the live service."""
 from __future__ import annotations
 
 import contextlib
@@ -39,7 +40,9 @@ def observation(queue=()):
 
 
 class ScriptedClient:
-    """Each read/write must match the test's explicit sequence exactly once."""
+    """A service client that answers each call with the next step of the
+    test's explicit sequence. Every call must match its step, and each step is
+    used once."""
     def __init__(self, *steps):
         self.steps = list(steps)
         self.calls = []
@@ -79,8 +82,9 @@ class DeskTests(unittest.TestCase):
 
     def native_fixture(self, result, *, pid=731, module_name='LARICS / LYRICS party stage', extra_modules=(),
                        installed='55', ran=True):
-        """A host whose stage generation 55 ran under gui, unless `ran` is
-        false, and, by default, wrote the stage's installed entry."""
+        """Return a fake host whose stage generation 55 ran under gui, unless
+        `ran` is false, and wrote the stage's installed entry, unless
+        `installed` is None."""
         (self.data / 'qtra-host.json').write_text(json.dumps({'pid': 731, 'socket': str(self.data / 'fixture.sock')}))
         client = MagicMock()
         client.__enter__.return_value = client

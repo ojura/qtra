@@ -1,4 +1,5 @@
-"""Recovery decisions use a fake desktop/controller; no live browser is opened."""
+"""Tests of the reconnect helper's recovery decisions with a fake desktop and
+controller. The tests do not open a live browser."""
 from __future__ import annotations
 
 import json

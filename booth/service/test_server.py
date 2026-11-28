@@ -1,4 +1,5 @@
-"""Request and conversation regressions using isolated state and no Spotify session."""
+"""Regression tests of requests and conversations, with isolated state and
+without a Spotify session."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -320,7 +321,7 @@ class PartyTests(unittest.TestCase):
                         SpotifyError('Confirmation lost', dispatched=True), None):
             with self.subTest(failure=failure):
                 self.client.move_error = failure
-                self.client.move_result = {'ok': True}  # Missing verified state must also fail.
+                self.client.move_result = {'ok': True}  # A result without a verified status must also fail.
                 calls = len(self.client.move_calls)
                 with self.assertRaises(SpotifyError) as raised:
                     self.party.admin('move', {'uid': 'second', 'beforeUid': 'first',
@@ -731,8 +732,8 @@ class PartyTests(unittest.TestCase):
             self.party.message({'requestId': 'one-message-id', 'text': 'Hello DJ'}, role='assistant')
 
     def test_the_state_publishes_the_bounds_the_service_enforces(self):
-        """The stage's desk and the guest page read what the service takes
-        from a guest from its state; these are the bounds it enforces."""
+        """The stage's desk and the guest page read the bounds on guest input
+        from the service's state, and the service enforces these same bounds."""
         bounds = server.GUEST_INPUT
         published = self.party.snapshot()
         self.assertEqual(published['limits'], {'guestInput': bounds})
@@ -753,8 +754,9 @@ class PartyTests(unittest.TestCase):
         self.assertEqual(len(self.row('dedicated')['dedication']), bounds['dedication']['longest'])
 
     def test_the_state_names_the_admin_token_file(self):
-        """The stage reads the admin token from the file the service's state
-        file names; it is the one the service wrote."""
+        """The stage reads the admin token from the file whose path is in the
+        service's state file, and that file holds the token written by the
+        service."""
         named = Path(self.party.snapshot()['adminTokenFile'])
         self.assertEqual(named, server.admin_token_file(self.party.data))
         self.assertEqual(named.read_text().strip(), self.party.admin_token)
@@ -798,7 +800,8 @@ class PartyTests(unittest.TestCase):
         directory = self.party.data / 'book'
         directory.mkdir()
         filename = 'fixture-photo.jpg'
-        # The server checks existence; these tests never decode or render images.
+        # The server only checks that the image file exists, and these tests do
+        # not decode or render images.
         (directory / filename).write_bytes(b'fixture-image')
         (directory / 'cards.json').write_text(json.dumps([
             {'path': filename, 'kind': 'photo', 'caption': 'Fixture photo'}]))
@@ -825,8 +828,8 @@ class PartyTests(unittest.TestCase):
         self.assertIsNone(reopened.snapshot()['bookMoment'])
 
     def test_auto_jokes_defaults_true_and_switches_and_persists(self):
-        # The stage's own jokes when it has been quiet (/vic uključeno,
-        # /vic isključeno) are the service's autoJokes setting.
+        # The service's autoJokes setting turns the stage's own jokes after a
+        # quiet spell on and off (/vic uključeno, /vic isključeno).
         self.assertTrue(self.party.snapshot()['autoJokes'])
         self.assertTrue(self.party.admin('configure', {})['autoJokes'])
         result = self.party.admin('configure', {'autoJokes': False})
@@ -929,7 +932,8 @@ class PartyTests(unittest.TestCase):
         self.assertEqual(self.party.scene['effect'], 6)
 
     def test_the_robots_size_is_kept_as_asked_and_a_number_that_is_no_size_leaves_the_scene_intact(self):
-        # The stage owns the size's range, so the service does not bound it.
+        # The stage holds the range of the size, so the service does not bound
+        # it.
         for asked in (.4, 1, 3.2, 4):
             self.party.admin('scene', {'graphicsScale': asked})
             self.assertEqual(self.party.scene['graphicsScale'], asked)
@@ -1041,8 +1045,8 @@ class PartyTests(unittest.TestCase):
 
 
 class CaptionSecondsTests(unittest.TestCase):
-    """Every caption shows by one rule, which plugins/scene-defaults.json holds
-    for the service and the stage modules alike."""
+    """Every caption shows by one rule, and plugins/scene-defaults.json holds
+    that rule for the service and the stage modules alike."""
 
     def test_the_service_reads_the_file_the_stage_modules_embed(self):
         booth = Path(server.__file__).resolve().parent.parent

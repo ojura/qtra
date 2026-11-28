@@ -1,4 +1,6 @@
-"""Pure file-render regressions: fake executors, private PCM and denied live boundaries."""
+"""Regression tests of the file renderer with fake executors and private PCM.
+The tests patch subprocess.run, subprocess.Popen and socket.socket to fail, so
+they do not start a real process or open a socket."""
 from array import array
 import math
 from pathlib import Path
@@ -42,8 +44,8 @@ class FakeExecutor:
         if self.failure:
             raise self.failure
         if argv[0] == renderer.executables.get('python'):
-            # edge_tts: Microsoft's service answers with an MP3, or the
-            # network or the service fails.
+            # The fake edge_tts answers with an MP3 as Microsoft's service
+            # does, or fails as the network or the service can.
             if self.neural_failure is not None:
                 return subprocess.CompletedProcess(argv, 1, stdout=b'', stderr=self.neural_failure.encode())
             self.neural_text = options['input']

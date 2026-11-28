@@ -1,4 +1,5 @@
-"""Exercise the actual lyric holder with a private DOM/provider/clock in Node."""
+"""Run the real page script for lyrics (spotify_lyrics.js) in Node with a
+private DOM, provider and clock."""
 from __future__ import annotations
 
 import json

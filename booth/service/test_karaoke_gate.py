@@ -1,7 +1,8 @@
-"""The external karaoke gate with a stub Spotify: a track sung from a timing
-file an agent prepares stays out of the queue, and next, skip and resume do not
-start it, until that timing file for the exact recording is loaded and the
-stage reports showing it. Nothing reaches a real Spotify."""
+"""Tests of the checks for external karaoke tracks, with a stub Spotify. A
+track sung from a timing file prepared by an agent stays out of the queue, and
+next, skip and resume do not start it, until that timing file for the exact
+recording is loaded and the stage reports showing it. The tests do not reach a
+real Spotify."""
 from __future__ import annotations
 
 import io
@@ -49,7 +50,8 @@ class KaraokeGate(unittest.TestCase):
                                      **({'trackUri': RASPUTIN} if active else {})})
 
     def gate(self):
-        """The gate as the published state file holds it."""
+        """Return the externalKaraoke field as the published state file holds
+        it."""
         with self.party.lock:
             self.party._publish()
         return json.loads((self.party.data / 'state.json').read_text())['externalKaraoke']

@@ -1,4 +1,5 @@
-"""Private current-lyrics protocol fixtures: no sockets, providers or audio."""
+"""Tests of the protocol for reading the current lyrics, with private fixtures.
+The tests do not open sockets, call providers or play audio."""
 from __future__ import annotations
 
 import copy
