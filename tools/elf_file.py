@@ -1,11 +1,7 @@
-"""Read the sections and symbols of an ELF file from its bytes, and find where
-a defined symbol's bytes are in the file.
+"""Read ELF files for build identification, object comparison and delivery.
 
-The module reads 64-bit little-endian ELF files. Tools use it to read or write
-an object's bytes in a module or host file without loading the file: the join
-records of the interface record (tools/module_interface.py) and the delivery
-of a host change. It reads the file's own tables, and it does not map or run
-the file.
+Image owns the file bytes and the tables read from them. Relocation arithmetic
+is for x86-64; identifying a build supports either ELF class and byte order.
 """
 
 from __future__ import annotations
@@ -15,8 +11,16 @@ import struct
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cached_property
+from io import BytesIO
 from pathlib import Path
 from typing import Callable, Iterable, Iterator
+
+from elftools.elf import enums
+from elftools.elf.constants import SHN_INDICES, SH_FLAGS
+from elftools.elf.elffile import ELFFile
+from elftools.elf.notes import iter_notes
+from elftools.elf.relocation import RelrRelocationSection
 
 # When this file runs as a script, it registers itself as the module elf_file,
 # so a module that imports elf_file gets this module and its classes, not a
@@ -24,36 +28,38 @@ from typing import Callable, Iterable, Iterator
 if __name__ == "__main__":
     sys.modules.setdefault("elf_file", sys.modules[__name__])
 
-SHT_SYMTAB = 2
-SHT_RELA = 4
-SHT_NOBITS = 8
-SHT_DYNSYM = 11
-SHT_RELR = 19
-SHF_WRITE = 0x1  # the program writes the section
-SHF_ALLOC = 0x2  # the loader maps the section
-SHF_EXECINSTR = 0x4  # the section holds instructions
-SHF_MERGE = 0x10  # the linker may merge equal entries of entry_size bytes
-SHF_STRINGS = 0x20  # the entries are zero-terminated strings
-PT_LOAD = 1
-PT_NOTE = 4
-R_X86_64_RELATIVE = 8
-SHN_UNDEF = 0  # the section index of an undefined symbol
-SHN_ABS = 0xFFF1  # the section index of an absolute symbol, such as a FILE symbol
-# The names that readelf prints for a symbol's type and binding. The tools
-# compare symbols by these names.
-SYMBOL_TYPES = {0: "NOTYPE", 1: "OBJECT", 2: "FUNC", 3: "SECTION", 4: "FILE", 5: "COMMON", 6: "TLS",
-                10: "IFUNC"}
-SYMBOL_BINDINGS = {0: "LOCAL", 1: "GLOBAL", 2: "WEAK", 10: "UNIQUE"}
-# The x86-64 relocation types, by number, with the names readelf prints.
-RELOCATION_TYPES = {
-    0: "NONE", 1: "64", 2: "PC32", 3: "GOT32", 4: "PLT32", 5: "COPY", 6: "GLOB_DAT", 7: "JUMP_SLOT",
-    8: "RELATIVE", 9: "GOTPCREL", 10: "32", 11: "32S", 12: "16", 13: "PC16", 14: "8", 15: "PC8",
-    16: "DTPMOD64", 17: "DTPOFF64", 18: "TPOFF64", 19: "TLSGD", 20: "TLSLD", 21: "DTPOFF32", 22: "GOTTPOFF",
-    23: "TPOFF32", 24: "PC64", 25: "GOTOFF64", 26: "GOTPC32", 27: "GOT64", 28: "GOTPCREL64", 29: "GOTPC64",
-    30: "GOTPLT64", 31: "PLTOFF64", 32: "SIZE32", 33: "SIZE64", 34: "GOTPC32_TLSDESC", 35: "TLSDESC_CALL",
-    36: "TLSDESC", 37: "IRELATIVE", 38: "RELATIVE64", 41: "GOTPCRELX", 42: "REX_GOTPCRELX",
-    43: "CODE_4_GOTPCRELX", 44: "CODE_4_GOTTPOFF", 45: "CODE_4_GOTPC32_TLSDESC",
-}
+SHT_NULL, SHT_SYMTAB, SHT_STRTAB, SHT_RELA, SHT_NOBITS, SHT_REL, SHT_DYNSYM, SHT_SYMTAB_SHNDX, SHT_RELR = (
+    enums.ENUM_SH_TYPE_BASE[name] for name in ("SHT_NULL", "SHT_SYMTAB", "SHT_STRTAB", "SHT_RELA", "SHT_NOBITS",
+                                              "SHT_REL", "SHT_DYNSYM", "SHT_SYMTAB_SHNDX", "SHT_RELR"))
+SHF_WRITE, SHF_ALLOC, SHF_EXECINSTR = SH_FLAGS.SHF_WRITE, SH_FLAGS.SHF_ALLOC, SH_FLAGS.SHF_EXECINSTR
+SHF_MERGE, SHF_STRINGS = SH_FLAGS.SHF_MERGE, SH_FLAGS.SHF_STRINGS
+PT_LOAD, PT_NOTE = (enums.ENUM_P_TYPE_BASE[name] for name in ("PT_LOAD", "PT_NOTE"))
+SHN_UNDEF, SHN_ABS = SHN_INDICES.SHN_UNDEF, SHN_INDICES.SHN_ABS
+
+# Some x86-64 relocation names in the psABI are missing from pyelftools.
+_X64_TYPES = {"R_X86_64_SIZE32": 32, "R_X86_64_SIZE64": 33, "R_X86_64_RELATIVE64": 38,
+              "R_X86_64_GOTPCRELX": 41, "R_X86_64_CODE_4_GOTPCRELX": 43, "R_X86_64_CODE_4_GOTTPOFF": 44,
+              "R_X86_64_CODE_4_GOTPC32_TLSDESC": 45} | enums.ENUM_RELOC_TYPE_x64
+_X64_NAMES = {value: name for name, value in _X64_TYPES.items() if isinstance(value, int)}
+R_X86_64_RELATIVE = _X64_TYPES["R_X86_64_RELATIVE"]
+
+# Number of bytes occupied by the field at r_offset, from the AMD64 psABI.
+# COPY has a symbol-dependent size; TLSDESC_CALL marks code, not a data field.
+_WIDTHS = {"R_X86_64_" + name: width for width, names in (
+    (1, "8 PC8"), (2, "16 PC16"),
+    (4, "32 32S PC32 PLT32 GOT32 GOTPCREL TLSGD TLSLD DTPOFF32 GOTTPOFF TPOFF32 GOTPC32 SIZE32 "
+        "GOTPC32_TLSDESC GOTPCRELX REX_GOTPCRELX CODE_4_GOTPCRELX CODE_4_GOTTPOFF CODE_4_GOTPC32_TLSDESC"),
+    (8, "64 PC64 GLOB_DAT JUMP_SLOT RELATIVE RELATIVE64 DTPMOD64 DTPOFF64 TPOFF64 GOTOFF64 GOT64 "
+        "GOTPCREL64 GOTPC64 GOTPLT64 PLTOFF64 SIZE64 IRELATIVE"), (16, "TLSDESC"),
+) for name in names.split()}
+_RELA64 = struct.Struct("<QQq")
+
+
+def relocation_width(type_name: str) -> int:
+    try:
+        return _WIDTHS[type_name]
+    except KeyError:
+        raise ElfError(f"{type_name} does not have a supported fixed field width") from None
 
 
 class ElfError(RuntimeError):
@@ -143,24 +149,15 @@ class Symbol:
     size: int
     section: int  # the section index, or SHN_UNDEF, SHN_ABS and the other special indexes
     table: str  # ".symtab" or ".dynsym"
-    info: int = 0  # st_info: the type in the low four bits, the binding in the high four
-    other: int = 0  # st_other: the visibility in the low two bits
-
-    @property
-    def kind(self) -> str:
-        """The type as readelf prints it: FUNC, OBJECT, TLS, FILE and so on."""
-        return SYMBOL_TYPES.get(self.info & 0xF, f"type {self.info & 0xF}")
-
-    @property
-    def binding(self) -> str:
-        """The binding as readelf prints it: LOCAL, GLOBAL, WEAK or UNIQUE."""
-        return SYMBOL_BINDINGS.get(self.info >> 4, f"binding {self.info >> 4}")
+    kind: str
+    binding: str
+    in_section: bool  # st_shndx identifies a section, possibly through SHT_SYMTAB_SHNDX
 
 
 @dataclass(frozen=True)
 class Relocation:
     table: str  # the relocation section, such as ".rela.dyn", ".rela.plt", ".rela.text" or ".relr.dyn"
-    applies_to: int  # the index of the section relocated by the table (sh_info), 0 for a linked file's tables
+    applies_to: int  # sh_info of a relocation section, or zero for a table read through PT_DYNAMIC
     offset: int  # r_offset: the relocated word's address in a linked file, its offset in its section in an object
     type: int
     symbol: Symbol | None  # None when the relocation does not refer to a symbol
@@ -170,7 +167,31 @@ class Relocation:
     @property
     def type_name(self) -> str:
         """The type as readelf prints it, such as R_X86_64_GLOB_DAT."""
-        return "R_X86_64_" + RELOCATION_TYPES.get(self.type, str(self.type))
+        return _X64_NAMES.get(self.type, f"R_X86_64_{self.type}")
+
+    @property
+    def pointer_target(self) -> tuple[str | None, int] | None:
+        """A load-base-relative pointer, or a symbol and its effective addend.
+        A PLT slot can still refer to the loader's lazy resolver."""
+        if self.type_name in ("R_X86_64_RELATIVE", "R_X86_64_RELATIVE64"):
+            return None, self.addend
+        if self.symbol_name and self.type_name in ("R_X86_64_64", "R_X86_64_GLOB_DAT"):
+            return self.symbol_name, self.addend if self.type_name == "R_X86_64_64" else 0
+        return None
+
+    @property
+    def link_address(self) -> int | None:
+        """The pointer's link-time target in this image. Interposition and
+        indirect function resolution take place at run time."""
+        target = self.pointer_target
+        if target is None:
+            return None
+        name, addend = target
+        if name is None:
+            return addend
+        if self.symbol and (self.symbol.in_section or self.symbol.section == SHN_ABS) and self.symbol.kind != "IFUNC":
+            return self.symbol.value + addend
+        return None
 
 
 @dataclass(frozen=True)
@@ -185,185 +206,479 @@ class ProgramHeader:
     alignment: int
 
 
-def _check_header(data: bytes) -> None:
-    if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
-        raise ElfError("not a 64-bit little-endian ELF file")
+@contextmanager
+def _parsing(what: str):
+    """Translate errors from the ELF library at the boundary of the reader."""
+    try:
+        yield
+    except ElfError:
+        raise
+    except Exception as exc:
+        raise ElfError(f"could not read {what}: {exc}") from exc
+
+
+def _range(offset: int, size: int, limit: int, what: str) -> None:
+    if offset < 0 or size < 0 or offset + size > limit:
+        raise ElfError(f"{what} extends past its containing range ({offset:#x}+{size:#x}, size {limit:#x})")
+
+
+def _number(value, names) -> int:
+    return value if isinstance(value, int) else names[value]
+
+
+_SECTION_TYPES = (enums.ENUM_SH_TYPE_AMD64 | enums.ENUM_SH_TYPE_ARM | enums.ENUM_SH_TYPE_MIPS
+                  | enums.ENUM_SH_TYPE_RISCV)
+_SEGMENT_TYPES = (enums.ENUM_P_TYPE_BASE | enums.ENUM_P_TYPE_ARM | enums.ENUM_P_TYPE_MIPS
+                  | enums.ENUM_P_TYPE_AARCH64 | enums.ENUM_P_TYPE_RISCV)
+
+
+class Image:
+    """One ELF file. Cached tables belong to these bytes, not to a pathname."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = bytes(data)
+        with _parsing("the ELF header"):
+            self._elf = ELFFile(BytesIO(self.data))
+            for label, count, offset, stride, record in (
+                    ("section", self._elf.num_sections(), self._elf['e_shoff'], self._elf['e_shentsize'],
+                     self._elf.structs.Elf_Shdr),
+                    ("program", self._elf.num_segments(), self._elf['e_phoff'], self._elf['e_phentsize'],
+                     self._elf.structs.Elf_Phdr)):
+                if count:
+                    if not offset or stride < record.sizeof():
+                        raise ElfError(f"invalid {label} header table offset or entry size")
+                    _range(offset, count * stride, len(self.data), f"the {label} header table")
+            if self._elf.get_shstrndx() and self._elf.get_shstrndx() >= self._elf.num_sections():
+                raise ElfError("the section-name string table index is outside the section table")
+        self._symbol_tables: dict[int, list[Symbol | None]] = {}
+
+    def _require_x64(self) -> None:
+        if self._elf.elfclass != 64 or not self._elf.little_endian or self._elf['e_machine'] != 'EM_X86_64':
+            raise ElfError("relocation interpretation requires a 64-bit little-endian x86-64 ELF file")
+
+    @cached_property
+    def sections(self) -> list[Section]:
+        with _parsing("the ELF section headers"):
+            named = self._elf.get_shstrndx() != SHN_UNDEF
+            found = [Section(i, s.name if named else '', _number(s['sh_type'], _SECTION_TYPES),
+                             s['sh_flags'], s['sh_addr'], s['sh_offset'], s['sh_size'], s['sh_link'],
+                             s['sh_entsize'], s['sh_info'], s['sh_addralign'])
+                     for i, s in enumerate(self._elf.iter_sections())]
+        for s in found:
+            if s.type not in (SHT_NULL, SHT_NOBITS):
+                _range(s.offset, s.size, len(self.data), s.name or f"section {s.index}")
+            if s.link >= len(found) or s.type in (SHT_RELA, SHT_REL) and s.info >= len(found):
+                raise ElfError(f"{s.name} refers outside the section table")
+        return found
+
+    @cached_property
+    def _segments(self):
+        with _parsing("the ELF program headers"):
+            result = list(self._elf.iter_segments())
+        for seg in result:
+            _range(seg['p_offset'], seg['p_filesz'], len(self.data), str(seg['p_type']))
+            if seg['p_type'] == 'PT_LOAD' and seg['p_filesz'] > seg['p_memsz']:
+                raise ElfError("a PT_LOAD file extent is larger than its memory extent")
+        return result
+
+    @cached_property
+    def program_headers(self) -> list[ProgramHeader]:
+        return [ProgramHeader(_number(s['p_type'], _SEGMENT_TYPES), s['p_flags'], s['p_offset'], s['p_vaddr'],
+                              s['p_paddr'], s['p_filesz'], s['p_memsz'], s['p_align']) for s in self._segments]
+
+    @cached_property
+    def _loads(self) -> list[ProgramHeader]:
+        loads = sorted((h for h in self.program_headers if h.type == PT_LOAD and h.memory_size),
+                       key=lambda h: h.address)
+        if any(a.address + a.memory_size > b.address for a, b in zip(loads, loads[1:])):
+            raise ElfError("overlapping PT_LOAD byte ranges make the load image ambiguous")
+        return loads
+
+    def _extents(self, address: int, length: int):
+        """Yield (file offset or None for zero-fill, size) to the first gap."""
+        if address < 0 or length < 0:
+            raise ElfError("a load-image address and length must be nonnegative")
+        end = address + length
+        for seg in self._loads:
+            if address < seg.address or address >= end:
+                break
+            if address >= seg.address + seg.memory_size:
+                continue
+            stored_end = min(end, seg.address + seg.file_size)
+            if address < stored_end:
+                yield seg.offset + address - seg.address, stored_end - address
+                address = stored_end
+            memory_end = min(end, seg.address + seg.memory_size)
+            if address < memory_end:
+                yield None, memory_end - address
+                address = memory_end
+
+    def virtual_bytes(self, address: int, length: int, *, partial: bool = False) -> bytes | None:
+        """Read the initial PT_LOAD memory image, including bytes filled with
+        zeros by the loader. A partial read can end at the first unmapped byte."""
+        parts = [bytes(n) if at is None else self.data[at:at + n] for at, n in self._extents(address, length)]
+        result = b''.join(parts)
+        return result if len(result) == length or partial and result else None
+
+    def _table_offset(self, address: int, size: int, what: str) -> int:
+        spans = list(self._extents(address, size))
+        if (not spans or any(at is None for at, _ in spans) or sum(n for _, n in spans) != size
+                or any(a + n != b for (a, n), (b, _) in zip(spans, spans[1:]))):
+            raise ElfError(f"{what} at {address:#x} is not a contiguous file-backed table of {size} bytes")
+        return spans[0][0]
+
+    def build_id(self) -> str | None:
+        """Read a GNU build ID from a note segment or section in either ELF class."""
+        def note_ranges():
+            yield from ((s['p_offset'], s['p_filesz']) for s in self._segments if s['p_type'] == 'PT_NOTE')
+            yield from ((s.offset, s.size) for s in self.sections if s.type == enums.ENUM_SH_TYPE_BASE['SHT_NOTE'])
+
+        seen = set()
+        with _parsing("ELF notes"):
+            for offset, size in note_ranges():
+                if (offset, size) in seen:
+                    continue
+                seen.add((offset, size))
+                for note in iter_notes(self._elf, offset, size):
+                    _range(note['n_offset'] - offset, note['n_size'], size, "ELF note")
+                    if note['n_type'] == 'NT_GNU_BUILD_ID' and note['n_namesz'] == 4 and note['n_name'] == 'GNU':
+                        if not note['n_descsz'] or len(note['n_descdata']) != note['n_descsz']:
+                            raise ElfError("the GNU build ID descriptor is empty or incomplete")
+                        return note['n_descdata'].hex()
+        return None
+
+    def _symbol(self, raw, table: str, number: int, string_offset: int, string_size: int, extended=None) -> Symbol:
+        name_offset = raw['st_name']
+        if name_offset >= string_size or self.data.find(b'\0', string_offset + name_offset,
+                                                        string_offset + string_size) == -1:
+            raise ElfError(f"{table} symbol {number} does not have a name within its string table")
+        idx = _number(raw['st_shndx'], enums.ENUM_ST_SHNDX)
+        in_section = 0 < idx < SHN_INDICES.SHN_LORESERVE
+        if idx == SHN_INDICES.SHN_XINDEX:
+            if extended is None:
+                raise ElfError(f"{table} symbol {number} needs a SHT_SYMTAB_SHNDX table")
+            idx = extended.get_section_index(number)
+            if idx == 0:
+                raise ElfError(f"{table} symbol {number} has an empty extended section index")
+            in_section = True
+        if in_section and self.sections and idx >= len(self.sections):
+            raise ElfError(f"{table} symbol {number} refers outside the section table")
+        info = raw['st_info']
+        # GNU ELF uses the OS-specific type and binding for IFUNC and UNIQUE.
+        kind = str(info['type']).removeprefix('STT_'); binding = str(info['bind']).removeprefix('STB_')
+        return Symbol(raw.name, raw['st_value'], raw['st_size'], idx, table,
+                      'IFUNC' if kind == 'LOOS' else kind, 'UNIQUE' if binding == 'LOOS' else binding, in_section)
+
+    def _symbol_table(self, index: int) -> list[Symbol | None]:
+        if index not in self._symbol_tables:
+            sections = self.sections
+            if not 0 < index < len(sections) or sections[index].type not in (SHT_SYMTAB, SHT_DYNSYM):
+                raise ElfError(f"section {index} is not a symbol table")
+            st = sections[index]
+            strings = sections[st.link]
+            if strings.type != SHT_STRTAB or st.entry_size != self._elf.structs.Elf_Sym.sizeof():
+                raise ElfError(f"{st.name} has an invalid string table or entry size")
+            n = st.size // st.entry_size
+            if not n or n * st.entry_size != st.size:
+                raise ElfError(f"{st.name} must contain complete symbol entries including the null entry")
+            extended = [s for s in sections if s.type == SHT_SYMTAB_SHNDX and s.link == index]
+            word_size = self._elf.structs.Elf_word('').sizeof()
+            if len(extended) > 1 or any(s.size != word_size * n or s.entry_size != word_size for s in extended):
+                raise ElfError(f"invalid extended section indexes for {st.name}")
+            with _parsing(st.name):
+                tab = self._elf.get_section(index)
+                ext = self._elf.get_section(extended[0].index) if extended else None
+                self._symbol_tables[index] = [None, *(self._symbol(tab.get_symbol(i), st.name, i,
+                                                                   strings.offset, strings.size, ext)
+                                                       for i in range(1, n))]
+        return self._symbol_tables[index]
+
+    def table_symbols(self, name: str) -> list[Symbol]:
+        kind = {'.symtab': SHT_SYMTAB, '.dynsym': SHT_DYNSYM}[name]
+        return [entry for s in self.sections if s.type == kind for entry in self._symbol_table(s.index)[1:]]
+
+    def _resolve_rela(self, at: int, info: int, addend: int, table: str, target: int,
+                      symbol_at: Callable[[int], Symbol]) -> Relocation:
+        index, kind = info >> 32, info & 0xffffffff
+        symbol = symbol_at(index) if index else None
+        name = symbol.name if symbol else ''
+        if symbol and symbol.kind == 'SECTION':
+            if not symbol.in_section or symbol.section >= len(self.sections):
+                raise ElfError(f"{table}: a section symbol needs its section header")
+            name = self.sections[symbol.section].name
+        return Relocation(table, target, at, kind, symbol, name, addend)
+
+    @staticmethod
+    def _resolve(entries: list[Symbol | None], index: int) -> Symbol:
+        if not 0 < index < len(entries):
+            raise ElfError(f"relocation refers outside its symbol table (index {index})")
+        return entries[index]
+
+    def _rela(self, offset: int, size: int, stride: int, table: str):
+        # struct.iter_unpack decodes the fixed-size psABI records in bulk. A
+        # DWARF relocation table can hold hundreds of thousands of entries.
+        if stride != _RELA64.size or size % _RELA64.size:
+            raise ElfError(f"{table} contains a partial or incorrectly sized ELF64 RELA entry")
+        _range(offset, size, len(self.data), table)
+        return _RELA64.iter_unpack(memoryview(self.data)[offset:offset + size])
+
+    def _packed(self, offset: int, size: int, stride: int, table: str) -> Iterator[Relocation]:
+        word = self._elf.structs.Elf_Relr.sizeof()
+        if stride != word or size % word:
+            raise ElfError(f"{table} contains a partial or incorrectly sized RELR entry")
+        _range(offset, size, len(self.data), table)
+        # PT_DYNAMIC identifies the table even if its section header was stripped.
+        header = dict(sh_type='SHT_RELR', sh_offset=offset, sh_size=size, sh_addralign=word, sh_flags=0)
+        with _parsing(table):
+            for record in RelrRelocationSection(header, table, self._elf).iter_relocations():
+                address = record['r_offset']
+                raw = self.virtual_bytes(address, word)
+                if raw is None:
+                    raise ElfError(f"{table}: the word at {address:#x} does not fit in PT_LOAD memory")
+                yield Relocation(table, 0, address, R_X86_64_RELATIVE, None, '', int.from_bytes(raw, 'little'))
+
+    def relocations(self) -> list[Relocation]:
+        """Read relocation sections in file order, including link-time records."""
+        self._require_x64()
+        found = []
+        for s in self.sections:
+            if s.type == SHT_RELA:
+                entries = self._symbol_table(s.link)
+                found.extend(self._resolve_rela(at, info, add, s.name, s.info, lambda i: self._resolve(entries, i))
+                             for at, info, add in self._rela(s.offset, s.size, s.entry_size, s.name))
+            elif s.type == SHT_RELR:
+                found.extend(self._packed(s.offset, s.size, s.entry_size, s.name))
+            elif s.type == SHT_REL and s.size:
+                raise ElfError(f"{s.name}: implicit-addend REL relocations are not implemented for x86-64 objects")
+        return found
+
+    def loader_relocations(self) -> list[Relocation]:
+        """Read just the tables listed by PT_DYNAMIC. Retained relocations
+        from the static link can describe the same address and do not run again."""
+        self._require_x64()
+        dyns = [s for s in self._segments if s['p_type'] == 'PT_DYNAMIC']
+        if not dyns:
+            return []
+        if len(dyns) != 1:
+            raise ElfError("expected one PT_DYNAMIC segment")
+        dynamic, = dyns
+        tags = {}
+        with _parsing('PT_DYNAMIC'):
+            for i in range(dynamic['p_filesz'] // self._elf.structs.Elf_Dyn.sizeof()):
+                tag = dynamic.get_tag(i)
+                key = tag['d_tag']
+                if key == 'DT_NULL':
+                    break
+                tags[key] = tag['d_val']
+            else:
+                raise ElfError("PT_DYNAMIC ends without DT_NULL")
+        if tags.get('DT_RELSZ', 0):
+            raise ElfError("DT_REL implicit-addend relocations are not implemented for x86-64 images")
+        if tags.get('DT_PLTRELSZ', 0) and tags.get('DT_PLTREL') != enums.ENUM_D_TAG['DT_RELA']:
+            raise ElfError("the x86-64 DT_JMPREL table requires a RELA encoding")
+
+        symbol_cache: dict[int, Symbol] = {}
+        def symbol_at(index: int) -> Symbol:
+            if index in symbol_cache:
+                return symbol_cache[index]
+            if 'DT_SYMTAB' not in tags or 'DT_STRTAB' not in tags or not tags.get('DT_STRSZ'):
+                raise ElfError("a loader relocation names a symbol but its dynamic tables are missing")
+            stride = self._elf.structs.Elf_Sym.sizeof()
+            if tags.get('DT_SYMENT') != stride:
+                raise ElfError("DT_SYMENT disagrees with the ELF symbol size")
+            table = next((s for s in self.sections if s.type == SHT_DYNSYM and s.address == tags['DT_SYMTAB']), None)
+            strings = self._table_offset(tags['DT_STRTAB'], tags['DT_STRSZ'], 'DT_STRTAB')
+            if table is not None:
+                if (table.offset != self._table_offset(table.address, table.size, 'DT_SYMTAB')
+                        or strings != self.sections[table.link].offset or tags['DT_STRSZ'] != self.sections[table.link].size):
+                    raise ElfError("the dynamic symbol section and the loader's tables disagree")
+                symbol = self._resolve(self._symbol_table(table.index), index)
+            else:
+                self._table_offset(tags['DT_SYMTAB'], (index + 1) * stride, 'DT_SYMTAB')
+                with _parsing('DT_SYMTAB'):
+                    if index >= dynamic.num_symbols():
+                        raise ElfError(f"dynamic relocation refers outside DT_SYMTAB (index {index})")
+                    symbol = self._symbol(dynamic.get_symbol(index), '.dynsym', index, strings, tags['DT_STRSZ'])
+            symbol_cache[index] = symbol
+            return symbol
+
+        found = []
+        seen: set[int] = set()
+        for table, size_tag, entry_tag in (('DT_RELA', 'DT_RELASZ', 'DT_RELAENT'),
+                                           ('DT_JMPREL', 'DT_PLTRELSZ', 'DT_RELAENT'),
+                                           ('DT_RELR', 'DT_RELRSZ', 'DT_RELRENT')):
+            if table in tags and size_tag not in tags or tags.get(size_tag, 0) and table not in tags:
+                raise ElfError(f"incomplete {table} address and size")
+            size = tags.get(size_tag, 0)
+            if not size:
+                continue
+            offset = self._table_offset(tags[table], size, table)
+            if table == 'DT_RELR':
+                found.extend(self._packed(offset, size, tags.get(entry_tag, 0), table))
+            else:
+                # A JMPREL-only image need not publish DT_RELAENT. DT_PLTREL
+                # specifies the encoding. Part of DT_RELA may also be in JMPREL.
+                stride = tags.get(entry_tag, _RELA64.size if table == 'DT_JMPREL' else 0)
+                for i, (at, info, add) in enumerate(self._rela(offset, size, stride, table)):
+                    pos = offset + i * stride
+                    if pos not in seen:
+                        found.append(self._resolve_rela(at, info, add, table, 0, symbol_at))
+                        seen.add(pos)
+        return found
 
 
 def sections(data: bytes) -> list[Section]:
-    """Return the section headers, with their names."""
-    _check_header(data)
-    header_offset, = struct.unpack_from("<Q", data, 0x28)
-    entry_size, count, names_index = struct.unpack_from("<HHH", data, 0x3A)
-    raw = [struct.unpack_from("<IIQQQQIIQQ", data, header_offset + i * entry_size) for i in range(count)]
-    names_at = raw[names_index][4] if names_index < count else 0
-    found = []
-    for index, (name, kind, flags, address, offset, size, link, info, alignment, entry) in enumerate(raw):
-        end = data.index(b"\0", names_at + name) if names_at else names_at
-        found.append(Section(index, data[names_at + name:end].decode("ascii", "replace") if names_at else "",
-                             kind, flags, address, offset, size, link, entry, info, alignment))
-    return found
-
-
-def _entries(data: bytes, table: list[Section], symtab: Section) -> Iterator[Symbol]:
-    """Yield the entries of one symbol table in table order, without the null
-    entry at index 0."""
-    strings = table[symtab.link]
-    label = ".symtab" if symtab.type == SHT_SYMTAB else ".dynsym"
-    for index in range(1, symtab.size // symtab.entry_size):
-        name_at, info, other, section, value, size = struct.unpack_from(
-            "<IBBHQQ", data, symtab.offset + index * symtab.entry_size)
-        start = strings.offset + name_at
-        name = data[start:data.index(b"\0", start)].decode("ascii", "replace")
-        yield Symbol(name, value, size, section, label, info, other)
+    return Image(data).sections
 
 
 def table_symbols(data: bytes, table_name: str) -> list[Symbol]:
-    """Return every entry of the symbol table `table_name` (".symtab" or
-    ".dynsym") in table order, without the null entry: undefined symbols,
-    absolute symbols and FILE symbols are included. A file without that table
-    returns an empty list."""
-    kind = {".symtab": SHT_SYMTAB, ".dynsym": SHT_DYNSYM}[table_name]
-    table = sections(data)
-    return [symbol for symtab in table if symtab.type == kind and symtab.entry_size
-            for symbol in _entries(data, table, symtab)]
+    return Image(data).table_symbols(table_name)
 
 
 def symbols(data: bytes, wanted: Callable[[str], bool] = lambda _name: True) -> Iterator[Symbol]:
-    """Yield the symbols of .symtab and .dynsym that are defined in a section
-    of the file and whose names are accepted by `wanted`."""
-    table = sections(data)
-    for symtab in (s for s in table if s.type in (SHT_SYMTAB, SHT_DYNSYM) and s.entry_size):
-        for symbol in _entries(data, table, symtab):
-            if symbol.section != SHN_UNDEF and symbol.section < len(table) and wanted(symbol.name):
-                yield symbol
+    image = Image(data)
+    for s in image.sections:
+        if s.type in (SHT_SYMTAB, SHT_DYNSYM):
+            yield from (sym for sym in image._symbol_table(s.index)[1:] if sym.in_section and wanted(sym.name))
 
 
 def file_offset(data: bytes, symbol: Symbol) -> int:
-    """Return the file offset of a defined symbol's first byte. A symbol in a
-    section that has no bytes in the file (.bss) is refused with ElfError: its
-    value is created at load time, so a write into the file would not reach
-    it."""
+    if not symbol.in_section:
+        raise ElfError(f"{symbol.name} does not have a section in this file")
     section = sections(data)[symbol.section]
     if section.type == SHT_NOBITS:
-        raise ElfError(f"{symbol.name} is in {section.name or 'a section'} that does not have bytes in the file: "
-                       "its value is made at load time")
-    return section.offset + symbol.value - section.address
+        raise ElfError(f"{symbol.name} is in {section.name}, whose bytes are filled at load time")
+    relative = symbol.value - section.address
+    _range(relative, symbol.size, section.size, symbol.name)
+    return section.offset + relative
 
 
 def program_headers(data: bytes) -> list[ProgramHeader]:
-    """Return the program headers in table order. An object file has none."""
-    _check_header(data)
-    table_offset, = struct.unpack_from("<Q", data, 0x20)
-    entry_size, count = struct.unpack_from("<HH", data, 0x36)
-    return [ProgramHeader(*struct.unpack_from("<IIQQQQQQ", data, table_offset + i * entry_size))
-            for i in range(count)]
+    return Image(data).program_headers
 
 
-def _relr_addresses(raw: bytes) -> Iterator[int]:
-    """Yield the addresses relocated by a packed relative relocation table. An
-    even entry is an address, and it sets the base to the word after it. Bit n
-    of an odd entry, for n from 1 to 63, relocates the word n - 1 words after
-    the base, and the entry then moves the base 63 words on."""
-    where = 0
-    for entry, in struct.iter_unpack("<Q", raw):
-        if not entry & 1:
-            yield entry
-            where = entry + 8
-        else:
-            bits = entry >> 1
-            for word in range(63):
-                if bits >> word & 1:
-                    yield where + word * 8
-            where += 63 * 8
+def virtual_bytes(data: bytes, address: int, length: int, *, partial: bool = False) -> bytes | None:
+    return Image(data).virtual_bytes(address, length, partial=partial)
 
 
-def _word_at(data: bytes, table: list[Section], address: int) -> int:
-    """Return the eight-byte word stored in the file at a linked address."""
-    for section in table:
-        if (section.flags & SHF_ALLOC and section.type != SHT_NOBITS
-                and section.address <= address < section.address + section.size):
-            return struct.unpack_from("<Q", data, section.offset + address - section.address)[0]
-    raise ElfError(f"no section of the file holds the address {address:#x}")
-
-
-def _rela_entries(data: bytes, section: Section) -> Iterator[tuple[int, int, int, int]]:
-    """Yield each entry of an SHT_RELA table as (offset, symbol index, type,
-    addend)."""
-    end = section.offset + section.size
-    for offset, info, addend in struct.iter_unpack("<QQq", data[section.offset:end - (end - section.offset) % 24]):
-        yield offset, info >> 32, info & 0xFFFFFFFF, addend
-
-
-# The relocation types written into DWARF sections, with the number of bytes
-# each writes: the symbol's value plus the addend.
-_DEBUG_RELOCATION_SIZES = {1: 8, 10: 4, 11: 4, 17: 8, 21: 4}   # 64, 32, 32S, DTPOFF64, DTPOFF32
-
-
-def relocated_debug_sections(data: bytes) -> bytes:
-    """Return the file's bytes with the relocations of its debug sections
-    (.debug_*) applied, so that a DWARF reader can read those sections without
-    relocating them. An object file's DWARF refers to strings, other debug
-    sections and code through these relocations. A linked file has none, and
-    its bytes are returned unchanged. A relocation of another type raises
-    ElfError."""
-    table = sections(data)
-    debug = [s for s in table if s.type == SHT_RELA and s.entry_size and 0 < s.info < len(table)
-             and table[s.info].name.startswith(".debug")]
-    if not debug:
-        return data
-    patched = bytearray(data)
-    values: dict[int, list[int]] = {}
-    for section in debug:
-        if section.link not in values:
-            linked = table[section.link]
-            values[section.link] = [0, *(symbol.value for symbol in _entries(data, table, linked))]
-        known = values[section.link]
-        target = table[section.info]
-        for offset, index, kind, addend in _rela_entries(data, section):
-            size = _DEBUG_RELOCATION_SIZES.get(kind)
-            if size is None:
-                raise ElfError(f"{section.name} has a relocation of type {RELOCATION_TYPES.get(kind, kind)}, "
-                               "which is not applied to debug sections")
-            value = (known[index] if index < len(known) else 0) + addend
-            struct.pack_into("<Q" if size == 8 else "<I", patched, target.offset + offset,
-                             value & (0xFFFFFFFFFFFFFFFF if size == 8 else 0xFFFFFFFF))
-    return bytes(patched)
+def build_id(data: bytes) -> str | None:
+    return Image(data).build_id()
 
 
 def relocations(data: bytes) -> list[Relocation]:
-    """Return the relocations of every SHT_RELA and SHT_RELR table, table by
-    table in file order. A packed relative relocation (SHT_RELR) is returned as
-    an R_X86_64_RELATIVE relocation whose addend is the address held by the
-    word in the file, since the table keeps its addends there."""
-    table = sections(data)
-    symbol_tables: dict[int, list[Symbol | None]] = {}
-    found = []
-    for section in table:
-        if section.type == SHT_RELA and section.entry_size:
-            entries = symbol_tables.get(section.link)
-            if entries is None:
-                linked = table[section.link] if 0 < section.link < len(table) else None
-                entries = ([None, *_entries(data, table, linked)]
-                           if linked is not None and linked.type in (SHT_SYMTAB, SHT_DYNSYM) and linked.entry_size
-                           else [None])
-                symbol_tables[section.link] = entries
-            for offset, index, kind, addend in _rela_entries(data, section):
-                symbol = entries[index] if 0 < index < len(entries) else None
-                name = ""
-                if symbol is not None:
-                    name = (table[symbol.section].name if symbol.kind == "SECTION" and symbol.section < len(table)
-                            else symbol.name)
-                found.append(Relocation(section.name, section.info, offset, kind, symbol, name, addend))
-        elif section.type == SHT_RELR:
-            for address in _relr_addresses(section_contents(data, section)):
-                found.append(Relocation(section.name, 0, address, R_X86_64_RELATIVE, None, "",
-                                        _word_at(data, table, address)))
-    return found
+    return Image(data).relocations()
+
+
+def loader_relocations(data: bytes) -> list[Relocation]:
+    return Image(data).loader_relocations()
+
+
+def _check_debug_format(image: Image) -> None:
+    image._require_x64()
+    names = [s.name for s in image.sections]
+    if any(n in {'.debug_info.dwo', '.zdebug_info.dwo', '.debug_types.dwo', '.debug_cu_index', '.debug_tu_index'}
+           for n in names):
+        raise ElfError("split-DWARF .dwo file or package: the layout reader needs the unit with complete DWARF")
+    if any(n.startswith('.zdebug') for n in names):
+        # GNU compression can mix .zdebug_* and ordinary .debug_* sections.
+        # A reader selecting just the prefix of .debug_info loses some tables.
+        raise ElfError("GNU .zdebug sections need decompression (objcopy --decompress-debug-sections)")
+    if '.debug_types' in names or names.count('.debug_info') > 1:
+        raise ElfError("separate DWARF type units need signature and section-group resolution; "
+                       "compile with -fno-debug-types-section")
+    if '.debug_info' not in names:
+        raise ElfError("the file does not contain .debug_info; compile the unit with complete DWARF")
+    if '.debug_sup' in names or '.gnu_debugaltlink' in names:
+        raise ElfError("the unit refers to supplementary debug information; provide self-contained DWARF")
+
+
+def _apply_debug_table(image: Image, table: Section, target: Section, dest, size: int) -> None:
+    """Apply ET_REL debug relocations within the *logical* target section.
+
+    Resolving symbols once per table matters here: a unit can have hundreds
+    of thousands of debug relocations, most referring to the same sections.
+    DTPOFF relocations encode a TLS offset, not a process address. In an
+    unlinked unit the offset is relative to the symbol's TLS section.
+    """
+    if table.type != SHT_RELA:
+        raise ElfError(f"{table.name}: expected explicit-addend ELF64 RELA relocations")
+    syms = image._symbol_table(table.link)
+    for at, info, addend in image._rela(table.offset, table.size, table.entry_size, table.name):
+        idx, kind = info >> 32, info & 0xffffffff
+        name = _X64_NAMES.get(kind)
+        if name == 'R_X86_64_NONE':
+            continue
+        if name not in ('R_X86_64_64', 'R_X86_64_32', 'R_X86_64_32S', 'R_X86_64_DTPOFF32', 'R_X86_64_DTPOFF64',
+                        'R_X86_64_PC32', 'R_X86_64_PC64'):
+            raise ElfError(f"{table.name} has an unsupported DWARF relocation {name or kind}")
+        width = relocation_width(name)
+        _range(at, width, size, table.name)
+        value = addend + (image._resolve(syms, idx).value if idx else 0)
+        if name in ('R_X86_64_PC32', 'R_X86_64_PC64'):
+            value -= target.address + at
+        struct.pack_into('<Q' if width == 8 else '<I', dest, at, value % (1 << (8 * width)))
+
+
+def relocated_debug_sections(data: bytes) -> bytes:
+    """Apply section relocations to the file bytes of an uncompressed object."""
+    image = Image(data)
+    _check_debug_format(image)
+    if image._elf['e_type'] != 'ET_REL':
+        return data  # the linker already applied even the relocations retained by --emit-relocs
+    patched = bytearray(data)
+    for t in image.sections:
+        if t.type in (SHT_RELA, SHT_REL):
+            target = image.sections[t.info]
+            if target.name.startswith('.debug_'):
+                if target.flags & SH_FLAGS.SHF_COMPRESSED:
+                    raise ElfError(f"{target.name} is compressed; use the uncompressed DWARF section stream")
+                _apply_debug_table(image, t, target, memoryview(patched)[target.offset:target.offset + target.size],
+                                   target.size)
+    return bytes(patched)
+
+
+def debug_info(data: bytes):
+    """Return self-contained DWARF with its section references resolved.
+
+    pyelftools decodes ELF compression and supplies a stream for each logical
+    DWARF section. Relocation offsets refer to that stream, not to offsets in
+    the compressed file. sh_info selects the exact target section.
+    """
+    image = Image(data)
+    _check_debug_format(image)
+    with _parsing('DWARF section data'):
+        dwarf = image._elf.get_dwarf_info(relocate_dwarf_sections=False, follow_links=False)
+        if image._elf['e_type'] != 'ET_REL':
+            return dwarf
+        seen = set()
+        for s in image.sections:
+            if getattr(dwarf, s.name[1:] + '_sec', None) is not None and s.name.startswith(('.debug_', '.eh_frame')):
+                if s.name in seen:
+                    raise ElfError(f"several sections named {s.name} need section-group resolution")
+                seen.add(s.name)
+        for t in image.sections:
+            if t.type not in (SHT_RELA, SHT_REL):
+                continue
+            target = image.sections[t.info]
+            if target.name not in seen:
+                continue  # this section is not part of the returned DWARFInfo
+            descriptor = getattr(dwarf, target.name[1:] + '_sec')
+            stream = descriptor.stream
+            if isinstance(stream, BytesIO):
+                with stream.getbuffer() as buf:
+                    _apply_debug_table(image, t, target, buf, len(buf))
+            else:
+                stream.seek(0)
+                buf = bytearray(stream.read())
+                _apply_debug_table(image, t, target, buf, len(buf))
+                stream.seek(0)
+                stream.write(buf)
+            stream.seek(0)
+        return dwarf
 
 
 def section_contents(data: bytes, section: Section) -> bytes:
-    if section.type == SHT_NOBITS:
+    if section.type in (SHT_NULL, SHT_NOBITS):
         return b""
     if section.offset + section.size > len(data):
         raise ElfError(f"{section.name} extends past the end of the file")
@@ -391,7 +706,7 @@ def compare_sections(original: bytes, replay: bytes) -> list[dict]:
     report = []
     # SHT_RELA and SHT_REL store the relocated section's index in sh_info.
     def info(entry: Section, entries: list[Section]) -> str | int:
-        return entries[entry.info].name if entry.type in (4, 9) else entry.info
+        return entries[entry.info].name if entry.type in (SHT_RELA, SHT_REL) else entry.info
 
     for key in sorted(a_by_name.keys() | b_by_name.keys()):
         first, second = a_by_name.get(key), b_by_name.get(key)
@@ -412,7 +727,7 @@ def compare_sections(original: bytes, replay: bytes) -> list[dict]:
                 differences.append("bytes")
         report.append({"section": key[0], "occurrence": key[1],
                        "allocated": any(s and s.flags & SHF_ALLOC for s in (first, second)),
-                       "relocatesAllocated": any(s and s.type in (4, 9) and table[s.info].flags & SHF_ALLOC
+                       "relocatesAllocated": any(s and s.type in (SHT_RELA, SHT_REL) and table[s.info].flags & SHF_ALLOC
                                                  for s, table in ((first, a), (second, b))),
                        "differences": differences})
     return report

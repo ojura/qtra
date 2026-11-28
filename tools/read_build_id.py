@@ -8,15 +8,12 @@ change the binary. tools/module_interface.py reports the build id of a host
 executable beside its interface record, and the running host reports its own
 build id in its answer to hello.
 
-This module parses the build id note itself, from the note segments listed in
-the program headers read by tools/elf_file.py, so the tools do not depend on
-readelf or objcopy being installed.
+tools/elf_file.py reads the note from the program or section headers.
 """
 
 from __future__ import annotations
 
 import argparse
-import struct
 import sys
 from pathlib import Path
 
@@ -29,9 +26,6 @@ import elf_file  # noqa: E402
 if __name__ == "__main__":
     sys.modules.setdefault("read_build_id", sys.modules[__name__])
 
-NT_GNU_BUILD_ID = 3
-
-
 class BuildIdError(RuntimeError):
     pass
 
@@ -39,30 +33,11 @@ class BuildIdError(RuntimeError):
 def read_build_id(path: Path) -> str:
     """Return the build id of an ELF file as lowercase hex."""
     try:
-        data = path.read_bytes()
-    except OSError as exc:
-        raise BuildIdError(f"cannot read {path}: {exc}") from exc
-
-    try:
-        headers = elf_file.program_headers(data)
-    except (elf_file.ElfError, struct.error) as exc:
-        raise BuildIdError(f"{path} is not a 64-bit little-endian ELF file") from exc
-
-    for header in headers:
-        if header.type != elf_file.PT_NOTE:
-            continue
-        cursor = header.offset
-        end = header.offset + header.file_size
-        while cursor + 12 <= end:
-            namesz, descsz, ntype = struct.unpack_from("<III", data, cursor)
-            cursor += 12
-            name = data[cursor:cursor + namesz]
-            cursor += (namesz + 3) & ~3
-            desc = data[cursor:cursor + descsz]
-            cursor += (descsz + 3) & ~3
-            if ntype == NT_GNU_BUILD_ID and name.rstrip(b"\0") == b"GNU":
-                return desc.hex()
-
+        identity = elf_file.build_id(path.read_bytes())
+    except (OSError, elf_file.ElfError) as exc:
+        raise BuildIdError(f"cannot read the build id of {path}: {exc}") from exc
+    if identity is not None:
+        return identity
     raise BuildIdError(
         f"{path} does not contain a GNU build id note; link with --build-id to produce one"
     )
