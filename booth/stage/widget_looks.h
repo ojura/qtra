@@ -1,15 +1,18 @@
 #pragma once
 
-// How the stage, its desk and the dance change what a widget shows besides
-// what it paints, how strongly they draw it, how they stack their widgets,
-// and when a text field's caret blinks. Each helper skips redundant writes,
-// and carets blink in their owner's frame step: a widget that Qt restyles, refills,
-// restacks or blinks repaints, and a repaint made outside the scene's frame
-// step makes the window composite apart from the cube's frames
-// (sceneDepth.window.offFrame names the events before such a pass).
-// booth/tests/test_widget_looks.py checks that the modules write these
-// nowhere else, that a widget's opacity has one writer, and that every
-// editable text field blinks through FrameCarets.
+// The stage, its desk and the dance change a widget's content apart from its
+// painting through showLook, its opacity through showOpacity and its stacking
+// through raiseInOrder, and a text field's caret blinks through FrameCarets;
+// this header holds those helpers. Each helper writes a value only when it
+// differs from the widget's current value, and carets blink in their owner's
+// frame step. A widget repaints whenever Qt restyles it, refills it, restacks
+// it or blinks its caret, and a repaint outside the scene's frame step makes
+// the window composite apart from the cube's frames;
+// sceneDepth.window.offFrame lists the events that came before each such pass.
+// booth/tests/test_widget_looks.py checks that the modules make these writes
+// only through these helpers, that showOpacity is the only writer of a
+// widget's opacity, and that every editable text field blinks through
+// FrameCarets.
 
 #include <QAbstractEventDispatcher>
 #include <QCoreApplication>
@@ -38,19 +41,20 @@
 
 namespace booth {
 
-// A widget's (or an action's) style sheet, text, plain text, HTML and
-// tooltip. showLook writes each one given, and only when it differs from what
-// the widget holds; a field the type does not have, such as a dock's text, is
-// not written. It returns whether it wrote any. Qt's setStyleSheet restyles a
-// widget on every call, an equal sheet included: the widget repaints and the
-// layout it is in runs again, and in a later turn of the event loop so does
-// the main window's, which repaints the main window's own area. setPlainText
-// and setHtml replace the whole document and lay it out again. toHtml()
-// returns Qt's own rendering of a document, not the HTML it was given, so
-// showLook keeps the HTML it last wrote to a widget beside it, in the
-// widget's lookHtmlProperty, and compares with that; a widget written so is
-// emptied through showLook too ({.html = QString()}), which keeps the two
-// in step.
+// Look holds a widget's (or an action's) style sheet, text, plain text, HTML
+// and tooltip. showLook writes each field that is set, and only when it
+// differs from the widget's current value; a field missing from the widget's
+// type, such as a dock's text, is not written. showLook returns true when it
+// wrote at least one field. Qt's setStyleSheet restyles a widget on every
+// call, even with an equal sheet: the widget repaints, its layout runs again,
+// and in a later turn of the event loop the main window's layout runs again
+// too and repaints the main window's own area. setPlainText and setHtml
+// replace the whole document and lay it out again. toHtml() returns Qt's own
+// rendering of a document and differs from the HTML given to setHtml, so
+// showLook keeps the HTML last written by it in the widget's lookHtmlProperty
+// and compares the new HTML with that. A widget whose HTML was written this
+// way must also be emptied through showLook ({.html = QString()}), so the
+// property and the document stay consistent.
 inline constexpr const char* lookHtmlProperty = "boothLookHtml";
 struct Look { std::optional<QString> sheet, text, plainText, html, tip; };
 
@@ -73,18 +77,18 @@ bool showLook(const Shown& shown, const Look& look)
     return wrote;
 }
 
-// A widget's opacity is the product of its shares, each kept under the name
-// of the rule that sets it: a wait whose words are coming in (presentWait),
-// an act's cover over a control (the stage's applyControlCover), a panel's or
-// a text's own fade. Qt draws a widget through at most one graphics effect,
-// so a rule that wrote the widget's opacity effect itself would overwrite the
-// other rules' shares: a wait that had come in fully switched the effect off,
-// and the playback status line was drawn in full over the matrix act's board
-// instead of at the cover's share. showOpacity is the one writer of that
-// effect. It sets one share, keeps the shares beside the widget
-// (opacitySharesProperty), and writes the effect only when the product
-// changes; at a product of 1 the effect is off and Qt draws the widget
-// directly. It returns the product.
+// A widget's opacity is the product of its shares, each kept under the name of
+// the rule that sets it: a wait whose words are appearing (presentWait), an
+// act's cover over a control (the stage's applyControlCover), and a panel's or
+// a text's own fade. Qt draws a widget through at most one graphics effect, so
+// a rule that wrote the widget's opacity effect itself would overwrite the
+// other rules' shares: a wait whose words had fully appeared would switch the
+// effect off, and the playback status line would then be drawn at full opacity
+// over the matrix act's board, not at the cover's share. showOpacity is the
+// only writer of that effect. It sets one share, keeps the shares in the
+// widget's opacitySharesProperty, and writes the effect only when the product
+// changes; at a product of 1 the effect is disabled and Qt draws the widget
+// directly. showOpacity returns the product.
 inline constexpr const char* opacitySharesProperty = "boothOpacityShares";
 inline double opacityShare(const QWidget* widget, const QString& share, double absent = 1)
 {
@@ -128,13 +132,14 @@ inline double showOpacity(QWidget* widget, const QString& share, double value)
     return product;
 }
 
-// Puts widgets on top of their parent's other widgets, the last given
-// topmost, and changes nothing when they already stand so. QWidget::raise
-// moves a widget whenever any child of its parent, a timer or a layout
-// included, comes after it, and a raise that moves a widget repaints its
-// region and what lies under it; raising a row of controls one by one moves
-// every one of them each time. A null entry, and a widget without a parent
-// widget, is skipped: a window is raised by the window system.
+// Puts the widgets on top of their parent's other widgets, the last one
+// topmost, and does not call raise() when they are already stacked in that
+// order. QWidget::raise moves a widget whenever any child of its parent comes
+// after it, a timer or a layout included, and a raise that moves a widget
+// repaints the widget's region and the widgets under it; raising a row of
+// controls one by one moves every one of them each time. A null entry is
+// skipped, and so is a widget without a parent widget, because the window
+// system raises windows.
 inline void raiseInOrder(const QList<QWidget*>& widgets)
 {
     QHash<QWidget*, QList<QWidget*>> wanted;   // per parent, bottom to top
@@ -151,24 +156,24 @@ inline void raiseInOrder(const QList<QWidget*>& widgets)
     }
 }
 
-// The carets of a set of text fields blink on the scene's frame clock. Qt
-// blinks a focused field's caret on a timer of the field's input control (a
-// QWidgetLineControl or QWidgetTextControl, the field's child), every half of
-// QStyleHints::cursorFlashTime(), and each blink repaints the caret's
-// rectangle in a window pass of its own between two cube frames. A caret
-// width of 0 hides the caret but repaints the same rectangle on every blink.
-// FrameCarets holds each blink of a field given to add() and hands it to the
-// control in its owner's frame step (step()), so Qt toggles its caret and
-// repaints the caret's rectangle inside the cube's frame. Qt still decides
-// how the caret looks, where it stands, when it shows steadily (while the
-// guest types) and when its blink is due; only the repaint moves, to the
-// frame step that follows, at most one frame later. The flash time itself
-// (QStyleHints) is the whole application's, and is left alone.
+// FrameCarets makes the carets of a set of text fields blink on the scene's
+// frame clock. Qt blinks a focused field's caret on a timer of the field's
+// input control (a QWidgetLineControl or QWidgetTextControl, a child of the
+// field) every half of QStyleHints::cursorFlashTime(), and each blink repaints
+// the caret's rectangle in a window pass of its own between two cube frames. A
+// caret width of 0 hides the caret, but every blink still repaints the same
+// rectangle. FrameCarets holds back each blink of a field passed to add() and
+// hands it to the control in its owner's frame step (step()), so Qt toggles
+// the caret and repaints its rectangle inside the cube's frame. Qt still
+// decides how the caret looks, where it is, when it is shown steadily (while
+// the guest types) and when its blink is due; only the repaint moves, to the
+// next frame step, at most one frame later. The flash time (QStyleHints)
+// applies to the whole application and is left unchanged.
 //
-// A blink is held only while the owner steps: when no step has come for a
-// whole flash time, the control blinks on its own timer again, and status()
-// counts those blinks as unheld, so a field whose owner stops stepping keeps
-// a blinking caret and shows in status.
+// A blink is held back only while the owner steps: when the owner has not
+// stepped for a whole flash time, the control blinks on its own timer again,
+// and status() counts those blinks as unheld, so a field whose owner stops
+// stepping keeps a blinking caret and is visible in status.
 class FrameCarets final : public QObject {
 public:
     explicit FrameCarets(QObject* owner) : QObject(owner) {}
@@ -181,7 +186,7 @@ public:
             if (child->inherits("QInputControl")) { child->installEventFilter(this); fields_.push_back({field, child}); }
         return field;
     }
-    // The owner's frame step: hands each held blink to its control.
+    // Runs in the owner's frame step and hands each held blink to its control.
     void step()
     {
         stepped_.start();
@@ -196,9 +201,10 @@ public:
             ++field.blinks;
         }
     }
-    // Each field: its blinks handed over in a frame step, those it blinked on
-    // its own timer because no step came, whether a blink waits for the next
-    // step, and the field's box in its window.
+    // Reports for each field the blinks handed over in a frame step, the
+    // blinks made on the control's own timer because the owner did not step,
+    // whether a blink waits for the next step, and the field's box in its
+    // window.
     QJsonObject status() const
     {
         QJsonArray fields;
@@ -231,8 +237,10 @@ protected:
     }
 
 private:
-    // Qt runs a control's blink on a timer of half the flash time; its other
-    // timers (a triple click's, a password's echo) pass untouched.
+    // Qt runs a control's blink on a timer with an interval of half the flash
+    // time, so a timer with that interval is taken for the blink; the event
+    // filter lets the control's other timers (for a triple click, for a
+    // password's echo) through.
     static bool isBlink(QObject* control, Qt::TimerId id)
     {
         const int flash = QGuiApplication::styleHints()->cursorFlashTime();

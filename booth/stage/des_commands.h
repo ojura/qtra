@@ -1,21 +1,23 @@
 #pragma once
 
-// A Magic box command whose run is an event on one input of the party's
-// discrete-event controller. A module states each such command's input once,
-// in a DesCommand, and everything else about the pair comes from that binding
-// and from the controller's answer:
+// DesCommand describes a Magic box command whose run posts an event to one
+// input of the party's discrete-event controller. A module declares the input
+// of each such command once, in a DesCommand, and everything else about the
+// command and its input follows from that declaration and from the
+// controller's answer:
 //
 //   - the input's label in the controller's model is the command line, such as
 //     "/dostava" or "/robot VIV";
-//   - the command's blocked hook names what its input lacks when the run would
-//     do nothing now: the event would be refused, or what it lacks will not
-//     come by itself (a condition that does not hold, a resource out of
-//     service). Arguments that do not post to the input, such as /slika's
-//     switch, are never blocked by it;
-//   - a run whose event waits writes "čeka: …" on its console, with " ili "
-//     between alternatives when any one of several rules would take it;
-//   - a run whose event is refused writes a Missing line for each element it
-//     lacked, and its reply says why, from the controller's answer.
+//   - the command's blocked hook returns the labels of the missing elements
+//     when a run now would be refused, or would wait for elements that will
+//     not become available on their own (a condition that does not hold, a
+//     resource out of service). The input does not block arguments whose run
+//     does not post to it, such as the on and off switch of /slika;
+//   - a run whose event waits writes "čeka: …" to its console, with " ili "
+//     between the alternatives when any one of several rules could take the
+//     event;
+//   - a run whose event is refused writes a Missing line for each missing
+//     element, and its reply gives the reason from the controller's answer.
 #include "agent/discrete_events.h"
 #include "agent/painting.h"
 #include "commands.h"
@@ -25,13 +27,16 @@
 
 namespace party {
 
-// The guard the stage and the dance register with the controller: inside a
-// widget's drawing (qtra::drawingWidget()), such as the cube's paintGL() that
-// the render executor runs in, their callbacks would build or delete widgets
-// in the middle of Qt's repaint. The function reads Qt's own marks of a drawing in progress,
-// so it names the cube inside every paintGL(), a paint event's or a frame the
-// cube forces through grabFramebuffer(), and stops naming it when paintGL()
-// returns. `whose` starts the reason, as in "the stage's".
+// The stage and the dance register this guard with the controller. Inside a
+// widget's drawing (qtra::drawingWidget()), such as the cube's paintGL(),
+// where the render executor runs, their callbacks would build or delete
+// widgets in the middle of Qt's repaint, so the guard returns a reason there
+// and the controller holds their callbacks back. The guard reads Qt's own
+// record of a drawing in progress, so its reason refers to the cube inside
+// every paintGL(), whether a paint event or a frame forced through
+// grabFramebuffer() called it, and stops referring to the cube once paintGL()
+// returns. `whose` begins the reason, as in "the stage's callbacks would run
+// inside the cube's paint".
 inline std::function<QString()> drawingGuard(const QString& whose, QPointer<QWidget> cube)
 {
     return [whose, cube] {
@@ -45,9 +50,9 @@ inline std::function<QString()> drawingGuard(const QString& whose, QPointer<QWid
 class DesCommand {
 public:
     DesCommand() = default;
-    // The command /name, posting to input. A command that posts to one input
-    // per argument, such as /robot with one input per robot, gives the
-    // argument too.
+    // Describes the command /name, whose runs post to `input`. A command that
+    // posts to a different input for each argument, such as /robot with one
+    // input per robot, passes the argument too.
     DesCommand(QString name, QString input, QString argument = {})
         : name_(std::move(name)), input_(std::move(input)), argument_(std::move(argument)) {}
 
@@ -62,14 +67,14 @@ public:
         if (des) des->addInput(owner, {input_, line(), group, kind, attrs});
     }
 
-    // Whether a run would do nothing now, by the controller's answer for the
-    // input: the event would be refused, or what it lacks will not come by
-    // itself.
+    // Returns true when a run now would be refused, or would wait for elements
+    // that will not become available on their own, according to the
+    // controller's answer for the input.
     static bool blocks(const qtra::DesOffer& offer) { return !offer.accepted || offer.down; }
-    // The blocked hook for the command registry. `free` lists the arguments
-    // whose run does not post to the input, in any of their spellings; the
-    // input does not block them. Every other argument, and the command alone,
-    // is blocked while the input is.
+    // Returns the blocked hook for the command registry. `free` lists the
+    // arguments whose run does not post to the input, in all of their
+    // spellings, and the input does not block them. Every other argument, and
+    // the command without an argument, is blocked while the input is blocked.
     std::function<QString(const QString&)> blockedHook(qtra::Des* des, const QStringList& free = {}) const
     {
         QStringList folded;
@@ -82,8 +87,8 @@ public:
         };
     }
 
-    // Posts the run's event and writes on the run's console what came of it.
-    // The caller replies; refusal() says why a refused event was refused.
+    // Posts the run's event and writes the outcome to the run's console. The
+    // caller replies, and refusal() gives the reason for a refused event.
     qtra::DesOffer post(qtra::Des* des, const CommandCall& call, const QJsonObject& data = {}) const
     {
         if (!des) { qtra::DesOffer none; none.lacking << QStringLiteral("upravljač"); none.down = true; missing(call, none); return none; }
@@ -93,26 +98,28 @@ public:
         return offer;
     }
 
-    // What an answer lacks, with " ili " between alternatives.
+    // Returns the answer's missing elements as one text, with " ili " between
+    // alternatives.
     static QString joined(const qtra::DesOffer& offer)
     {
         return offer.lacking.join(offer.anyOf ? QStringLiteral(" ili ") : QStringLiteral(", "));
     }
-    // A Missing line for each element the answer lacks.
+    // Writes a Missing line for each element that the answer lists as lacking.
     static void missing(const CommandCall& call, const qtra::DesOffer& offer)
     {
         for (const auto& label : offer.lacking) call.say(label, Output::Missing);
     }
-    // The line of a run whose event waits. An event that lacks nothing waits
-    // behind older events of its input.
+    // Writes the console line of a run whose event waits. When the answer's
+    // list of missing elements is empty, the event waits behind older events
+    // of its input, and the line says "svoj red".
     static void waits(const CommandCall& call, const qtra::DesOffer& offer)
     {
         call.say(QStringLiteral("čeka: ") + (offer.lacking.isEmpty() ? QStringLiteral("svoj red") : joined(offer)), Output::Progress);
     }
-    // Why the answer refuses, as a clause without a final full stop: the
-    // out-of-service resource's own explanation, what is missing, and which
-    // jobs hold the busy resources, such as "Spotify je u upotrebi
-    // (sljedeća pjesma)".
+    // Returns the reason for a refusal as a clause without a final full stop:
+    // the out-of-service resource's own explanation or, without one, the
+    // missing elements, followed by the jobs that hold each busy resource,
+    // such as "Spotify je u upotrebi (sljedeća pjesma)".
     static QString refusal(const qtra::DesOffer& offer)
     {
         QStringList clauses;
@@ -129,7 +136,7 @@ public:
         }
         return clauses.join(QStringLiteral("; "));
     }
-    // The refusal as a reply of its own: a sentence.
+    // Returns the refusal as a sentence, for a reply of its own.
     static QString refusalSentence(const qtra::DesOffer& offer)
     {
         QString words = refusal(offer);

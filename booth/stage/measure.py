@@ -5,21 +5,23 @@ scene's own timings, act by act.
     python3 booth/stage/measure.py act:kolo kolo act:tram tram act:auto
 
 Each argument is a step:
-- act:NAME switches the dance to that act (act:auto returns it to rotation);
+- act:NAME switches the dance to that act (act:auto returns the dance to its
+  rotation of acts);
 - hide:OBJECT and show:OBJECT hide or show a widget by object name, for
-  example hide:partyDance to see what the stage costs without the dance;
-- any other word takes a sample of --seconds and prints it on one line under
-  that label.
+  example hide:partyDance to measure the stage's cost without the dance;
+- any other word takes a sample over --seconds seconds and prints it on one
+  line, labelled with that word.
 
-A sample reads the stage's status before and after: the frames the shared
-scene drew (fps), the overlay's repaints, the scene's raster and per-phase
-timings, and the CPU the host process and its GUI thread used from /proc. It
-also prints the load average, because other agents' software-rendered test
-hosts load the machine and a frame rate means little without it (AGENTS.md).
+A sample reads the stage's status before and after the interval: the number
+of frames drawn by the shared scene (fps), the overlay's repaints, the scene's
+raster and per-phase timings, and, from /proc, the CPU time used by the host
+process and by its GUI thread. It also prints the load average, because
+AGENTS.md asks for every frame rate to be reported with the load average:
+other agents' software-rendered test hosts load the machine heavily.
 
-The host is the one the launcher recorded in qtra-host.json, and the stage and
-dance are the generations the host reports as installed, found by the file
-names booth/stage/modules.json gives them.
+The host is the one recorded by the launcher in qtra-host.json. The stage and
+the dance are the generations reported as installed by the host, found by the
+file names given in booth/stage/modules.json.
 """
 from __future__ import annotations
 
@@ -42,8 +44,10 @@ TICK = os.sysconf('SC_CLK_TCK')
 
 
 def module_name(client: AgentClient, stem: str) -> str:
-    """The descriptor name of the loaded module built from the manifest file
-    whose name starts with `stem`; reloads load it under <stem>-<digest>.so."""
+    """Return the descriptor name of the loaded modules whose file name starts
+    with `stem`. A reload loads a module under <stem>-<digest>.so, so every
+    generation of the module matches, and all of them must have one descriptor
+    name."""
     names = {m.get('name') for m in loaded_snippet_modules(client)
              if Path(str(m.get('path', ''))).name.startswith(stem)}
     names.discard(None)
@@ -53,7 +57,8 @@ def module_name(client: AgentClient, stem: str) -> str:
 
 
 def manifest_stem(part: str) -> str:
-    """The file stem in the manifest whose name ends with `part`."""
+    """Return the stem of the first module file in the manifest whose stem ends
+    with `part`."""
     for module in json.loads(MANIFEST.read_text(encoding='utf-8'))['modules']:
         stem = Path(module['path']).stem
         if stem.endswith(part):

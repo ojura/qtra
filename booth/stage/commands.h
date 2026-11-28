@@ -1,18 +1,22 @@
 #pragma once
 
-// Slash commands for the DJ desk's Magic box. Any loaded module registers the
-// commands it can carry out; the desk lists, completes and dispatches whatever
-// is registered at that moment. Like the scene and formation registries, this
-// one is a named child of the host cube, so separately loaded modules share it,
-// and a module's commands leave with the QObject that registered them. A name
-// registered again replaces the older command: a reloaded module takes over its
-// commands without restarting the desk. Modules of one registry layout share
-// one object (registries.h); the commands registered in an object of
-// another layout are not listed or run here.
+// This header holds the registry of slash commands for the DJ desk's Magic
+// box. Any loaded module can register commands, and the desk lists, completes
+// and dispatches the commands registered at that moment. Like the scene and
+// formation registries, this registry is a child of the host cube with an
+// object name, so separately loaded modules find and share it. A module's
+// commands are removed when the QObject that registered them is destroyed.
+// When a name is registered again, the new command replaces the older one, so
+// a reloaded module takes over its commands without a restart of the desk.
+// Modules compiled from the same code of this header share one registry object
+// (registries.h); commands registered in an object of another identity are not
+// listed or run here.
 //
-// One console at a time watches every run, whoever starts it: the desk, the
-// countdown, a declared command's steps or the DJ agent. It hears the line, the
-// run's nesting, any output lines and the single outcome.
+// At most one console at a time receives the events of every run, whoever
+// starts the run: the desk, the countdown, the steps of a declared command or
+// the DJ agent. When a run starts, the console receives the command line, the
+// run's depth and the number of its parent run; then it receives each output
+// line and the run's one outcome.
 #include "demo/registries.h"
 
 #include <QHash>
@@ -31,61 +35,67 @@
 
 namespace party {
 
-// Case-folded, without Croatian diacritics, so /pomoć and /pomoc match.
+// Returns the words case-folded and without Croatian diacritics, so /pomoć and
+// /pomoc match.
 inline QString foldCommand(QString words)
 {
     words = words.toCaseFolded();
-    words.replace(QChar(0x0111), QLatin1Char('d'));   // đ has no decomposition
+    words.replace(QChar(0x0111), QLatin1Char('d'));   // NFD does not decompose đ
     words = words.normalized(QString::NormalizationForm_D);
     words.removeIf([](QChar c) { return c.category() == QChar::Mark_NonSpacing; });
     return words;
 }
 
-// The kind of a console output line. Missing names a resource the run needs
-// and did not have (Spotify, speech, a playing song); the console shows it with
-// ⊗, the AND of the matrix-based discrete-event control the LARICS lab wrote on.
+// The kind of a console output line. A Missing line reports that the run
+// needed a resource and did not have it (Spotify, speech, a playing song). The
+// console marks such a line with ⊗, the AND operator of matrix-based
+// discrete-event control; the LARICS lab has published work on that method.
 enum class Output : quint8 { Info, Progress, Warning, Error, Missing };
 using CommandPrint = std::function<void(Output kind, const QString& line)>;
 
 struct CommandCall {
     QString word;        // the name or alias as typed, without the slash
     QString arguments;   // everything after the first whitespace, trimmed
-    QString sender;      // the desk's name field, or who else started the run
+    QString sender;      // the text in the desk's name field, or the name of whoever else started the run
     quint64 job = 0;     // the console's number for this run; 0 without a console
-    int depth = 0;       // 0 for a run started from outside, one more per command run by a command
+    int depth = 0;       // 0 for a run started from outside a command; each command run by a command adds one
     CommandPrint print;  // writes the run's console output; empty without a console
     // Output may be written any number of times, before or after the reply.
     void say(const QString& line, Output kind = Output::Info) const { if (print) print(kind, line); }
 };
 
-// Reports once: whether the command did what it says, and a notice for the desk.
+// Called once per run: ok is true when the command succeeded, and notice is
+// the text for the desk.
 using CommandReply = std::function<void(bool ok, const QString& notice)>;
 
-// Watches every run. started() numbers the run; parent is the number of the
-// run that started it, or 0.
+// The console's callbacks, called for every run. started() returns the run's
+// number; its parent argument is the number of the run that started this one,
+// or 0.
 struct CommandConsole {
     std::function<quint64(const CommandCall& call, const QString& line, quint64 parent)> started;
     std::function<void(quint64 job, Output kind, const QString& line)> output;
     std::function<void(quint64 job, bool ok, const QString& notice)> finished;
 };
 
-// One argument text the Magic box offers for a command, and what it does.
-// Without its own help, the box shows the command's.
+// An argument text offered by the Magic box for a command, with a help text
+// that describes its effect. When help is empty, the box shows the command's
+// help.
 struct Completion {
     QString text;
     QString help;
 };
 
-// A whole number in a range, such as a share in percent, as a command's
-// argument. A range has no list of choices to offer, so the Magic box gets a
-// step either way from the value now and the range's two ends, and the
-// argument is the number itself or a step from the value now: "+", "-", "+7",
-// "-7". The ranges start at 0 or above, so a leading minus is a step.
+// A command argument that is a whole number in a range, such as a share in
+// percent. A range does not have a list of choices, so the Magic box offers a
+// step up and a step down from the current value and the two ends of the
+// range. The argument is the number itself or a step from the current value:
+// "+", "-", "+7", "-7". Every range starts at 0 or above, so a leading minus
+// is always a step.
 struct NumberRange {
     int smallest, largest, step;
-    // The value an argument asks for; a step stops at the range's end. Empty
-    // when the argument is not a number or a step, or the number lies outside
-    // the range.
+    // Returns the value requested by the argument; a step stops at the end of
+    // the range. Returns std::nullopt when the argument is neither a number
+    // nor a step, or when the number lies outside the range.
     std::optional<int> value(QString argument, int now) const
     {
         argument.remove(QLatin1Char('%'));
@@ -103,13 +113,13 @@ struct NumberRange {
         if (!ok || number < smallest || number > largest) return std::nullopt;
         return number;
     }
-    // What each offer does, as the start of its help: "Veći roboti" gives
-    // "Veći roboti: 30 %".
+    // The start of each offer's help text, one for each kind of offer: "Veći
+    // roboti" gives "Veći roboti: 30 %".
     struct Words { QString larger, smaller, largest, smallest; };
-    // What the Magic box offers from the value now: a step up and a step down,
-    // each with the value it gives, then the range's two ends. `shown` writes a
-    // value as the command's `now` does. An offer that would leave the value as
-    // it is, is left out.
+    // Returns the offers for the Magic box from the current value: a step up
+    // and a step down, each with its resulting value, then the two ends of the
+    // range. `shown` formats a value the same way as the command's `now`. An
+    // offer that would leave the value unchanged is left out.
     QList<Completion> completions(int now, const std::function<QString(int)>& shown, const Words& words) const
     {
         QList<Completion> offers;
@@ -125,29 +135,33 @@ struct NumberRange {
 };
 
 struct Command {
-    QString name;          // canonical name without the slash
+    QString name;          // the main name, without the slash
     QStringList aliases;
     QString usage;         // shown after the name, such as "<tekst>"
     QString help;          // one line
     QString group;         // heading in the command list
     QStringList choices;   // completions for the first argument
     std::function<void(const CommandCall&, CommandReply)> run;
-    // Discrete-event view for the Magic box: what the command would change from
-    // the current state, and why it cannot happen in this state.
-    std::function<QString()> now;       // current value, or the transition it causes ("svira → stoji")
-    // The missing resource while the command cannot take effect with this
-    // argument: one of its choices, what was typed after its name, or empty
-    // for the command alone. A choice that does not need the resource, such
-    // as /slika uključi while only showing a photograph is blocked, is empty.
+    // These two functions give the Magic box a discrete-event view of the
+    // command: the transition caused by the command in the current state, and
+    // the missing resource that blocks the command in this state.
+    std::function<QString()> now;       // the current value, or the transition caused by the command ("svira → stoji")
+    // Returns the missing resource while the command cannot take effect with
+    // this argument, and an empty string otherwise. The argument is one of the
+    // command's choices, the text typed after its name, or empty for the
+    // command alone. A choice that does not need the missing resource gets an
+    // empty string, such as /slika uključi while only showing a photograph is
+    // blocked.
     std::function<QString(const QString& argument)> blocked;
     QString blockedWith(const QString& argument = {}) const { return blocked ? blocked(argument) : QString(); }
-    // The whole argument texts the Magic box offers for what was typed after
-    // the name, each with what it does, such as "govor=" and then
-    // "govor=uključeno" for /postavi; without it, the choices.
+    // Returns the complete argument texts offered by the Magic box for the
+    // text typed after the name, each with its help, such as "govor=" and then
+    // "govor=uključeno" for /postavi. When this function is not set, the box
+    // offers the choices.
     std::function<QList<Completion>(const QString& arguments)> complete;
     // The range of a command whose argument is a number (/energija,
-    // /veličina): the stage's status lists it with the value now, so the range
-    // can be read without typing the command into the Magic box.
+    // /veličina). The stage's status lists the range with the current value,
+    // so the range can be read without typing the command into the Magic box.
     std::optional<NumberRange> range;
     QList<Completion> completions(const QString& arguments) const
     {
@@ -158,9 +172,10 @@ struct Command {
     }
 };
 
-// A setting a module owns, which /postavi lists and sets by its key: its
-// values, its value now, and the one function that sets it. Commands that
-// change the same thing, such as /govor uključi, call that function too.
+// A setting registered by a module, with its values, its current value and the
+// one function that sets it. /postavi lists the settings and sets one by its
+// key. Commands that change the same thing, such as /govor uključi, call that
+// function too.
 struct Setting {
     QString key;
     QStringList aliases;
@@ -169,7 +184,8 @@ struct Setting {
     std::function<QString()> now;
     std::function<void(const QString& value, CommandReply)> set;
 };
-// The two values of a switch, and the words that mean them.
+// switchWord writes the value of a switch as a word, and switchValue reads a
+// word that means on or off.
 inline QString switchWord(bool on) { return on ? QStringLiteral("uključeno") : QStringLiteral("isključeno"); }
 inline std::optional<bool> switchValue(const QString& word)
 {
@@ -198,17 +214,21 @@ inline bool parseCommand(const QString& text, CommandCall& call)
 }
 
 class Commands final : public QObject {
-    // The commands registry is one object the party's modules share
+    // The party's modules share one object of this registry
     // (include/agent/shared_object.h).
     QTRA_SHARED_OBJECT("partyCommands");
 public:
-    // A declared command may run commands, which may run commands; a loop ends here.
+    // A declared command may run commands that run commands in turn. A run
+    // nested deeper than this is refused, so a loop of commands ends.
     static constexpr int maxDepth = 6;
-    // The host's registry made from this module's code, created when there is
-    // none; `keeper` is the joining module's object that lives as long as its
-    // join (qtra::join). The registry deletes itself when its last command owner
-    // and its console owner have left. Only those two removals delete it, so a
-    // module that has acquired it keeps it until its own first registration.
+    // Returns the host's registry built from this module's code, and creates
+    // the registry when the host does not have one. `keeper` is the joining
+    // module's object that lives as long as the module's join (qtra::join).
+    // The registry deletes itself once the owners of all its commands and
+    // settings and the owner of its console have been destroyed. Only the
+    // destruction of a registered owner deletes the registry (removeOwner,
+    // clearConsole), so a newly created registry stays until its first
+    // registered owner is destroyed.
     static Commands* acquire(QObject* host, QObject* keeper)
     {
         return qtra::join<Commands>(host, keeper, [host](const QList<QObject*>&) { return new Commands(host); });
@@ -238,7 +258,7 @@ public:
         settings_.push_back({owner, std::move(setting)});
         ++revision_;
     }
-    // Every live setting, by key.
+    // Returns every setting whose owner still exists, sorted by key.
     std::vector<const Setting*> settings() const
     {
         std::vector<const Setting*> result;
@@ -257,7 +277,8 @@ public:
     }
     void removeOwner(QObject* owner)
     {
-        // QPointer is already null while its object emits destroyed().
+        // An owner's QPointer is already null while the owner emits
+        // destroyed(), so entries with a null owner are removed as well.
         settings_.erase(std::remove_if(settings_.begin(), settings_.end(), [owner](const SettingEntry& e) {
             return !e.owner || e.owner == owner; }), settings_.end());
         entries_.erase(std::remove_if(entries_.begin(), entries_.end(), [owner](const Entry& e) {
@@ -273,7 +294,8 @@ public:
             if (entry->owner && entry->names.contains(folded)) return &entry->command;
         return nullptr;
     }
-    // Every live command, grouped and sorted by name.
+    // Returns every command whose owner still exists, sorted by group and then
+    // by name.
     std::vector<const Command*> list() const
     {
         std::vector<const Command*> result;
@@ -283,20 +305,22 @@ public:
         });
         return result;
     }
-    // The names a command still answers to (another registration may have taken some).
+    // Returns the folded names that still belong to the command; a newer
+    // registration may have taken some of them.
     QStringList namesOf(const Command* command) const
     {
         for (const auto& entry : entries_) if (&entry.command == command) return entry.names;
         return {};
     }
-    // A word a guest can type: the command it runs, and whether it is one of
-    // the command's aliases rather than its name.
+    // A command word as a guest types it: its spelling, the command run by it,
+    // and whether it is one of the command's aliases or the command's main
+    // name.
     struct Word { QString word; const Command* command; bool alias; };
-    // Every word of every live command, in list() order: each command's name
-    // and then its aliases, spelled as registered, once for each folded form,
-    // and only the ones a newer registration has not taken. The command list
-    // for "/", completion, /moduli and /pomoć all read this, so they list the
-    // same words.
+    // Returns every word of every live command, in list() order: each
+    // command's name and then its aliases, spelled as registered, once for
+    // each folded form, and without the words taken by a newer registration.
+    // The command list shown for "/", completion, /moduli and /pomoć all read
+    // this list, so they show the same words.
     std::vector<Word> words() const
     {
         std::vector<Word> result;
@@ -325,15 +349,17 @@ public:
         return {};
     }
     quint64 revision() const { return revision_; }
-    // One console watches the runs; a newer one replaces it, and it leaves with
-    // its owner.
+    // Sets the one console that receives the events of every run. A newer
+    // console replaces it, and the console is removed when its owner is
+    // destroyed.
     void setConsole(QObject* owner, CommandConsole console)
     {
         if (consoleWatch_) disconnect(consoleWatch_);
         consoleOwner_ = owner; console_ = std::move(console);
         consoleWatch_ = connect(owner, &QObject::destroyed, this, [this, owner] { clearConsole(owner); });
     }
-    // QPointer is already null while its object emits destroyed().
+    // The console owner's QPointer is already null while the owner emits
+    // destroyed(), so a null owner clears the console as well.
     void clearConsole(QObject* owner)
     {
         if (consoleOwner_ && consoleOwner_ != owner) return;
@@ -342,10 +368,11 @@ public:
         deleteIfUnowned();
     }
     bool hasConsole() const { return consoleOwner_ && console_.started; }
-    // Runs a command line. Unknown commands, commands without a handler and
-    // runs nested too deeply report through the reply as well, so a caller
-    // always hears back once; a second reply from a handler is ignored. A
-    // command that runs another passes its own call as the parent.
+    // Runs a command line. Text that is not a command, an unknown command, a
+    // command without a handler and a run nested too deeply are reported
+    // through the reply as well, so the reply is called exactly once; a second
+    // reply from a handler is ignored. A command that runs another command
+    // passes its own call as the parent.
     void run(const QString& text, const QString& sender, const CommandReply& reply, const CommandCall* parent = nullptr) const
     {
         CommandCall call; call.sender = sender; call.depth = parent ? parent->depth + 1 : 0;
@@ -372,14 +399,16 @@ public:
         if (!command || !command->run) {
             finish(false, QStringLiteral("Nepoznata naredba /%1. Upiši / za popis.").arg(call.word)); return;
         }
-        // Copy the handler: running it may replace this very command.
+        // Copy the handler, because running it may replace this command and
+        // destroy the original.
         const auto handler = command->run;
         handler(call, finish);
     }
 private:
     explicit Commands(QObject* host) : QObject(host) {}
-    // Run by removeOwner and clearConsole. Callers hold the registry in a
-    // QPointer, which becomes null when this deletes it.
+    // removeOwner and clearConsole call this. Callers hold the registry in a
+    // QPointer, and the QPointer becomes null when this function deletes the
+    // registry.
     void deleteIfUnowned()
     {
         // An owner of a command, a setting or the console keeps the registry.

@@ -9,8 +9,9 @@ QTRA_DRAWING_UNIT;
 void drawStageFrame(void* data)
 {
     auto& f = *static_cast<StageDrawFrame*>(data);
-    // State-driven UI is drawn into a cached layer once per change. A paint
-    // copies the dirty part of that layer and draws the time-driven parts.
+    // The parts of the UI that change with the state are drawn into a cached
+    // layer once per change. A paint copies the dirty part of that layer and
+    // then draws the parts that change with time.
     const qreal ratio = f.widget->devicePixelRatioF();
     const QSize pixels(int(std::ceil(f.widget->width() * ratio)), int(std::ceil(f.widget->height() * ratio)));
     if (f.dirty || f.layer.size() != pixels) {

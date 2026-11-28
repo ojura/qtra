@@ -1,8 +1,8 @@
 #pragma once
 
-// The song props. booth/plugins/song-themes.json is the one list of them; the
-// build embeds it in every module that includes this header, and the party
-// service reads the same file.
+// This header reads the song props from booth/plugins/song-themes.json, the
+// single source of truth for them: the build embeds the file in every module
+// that includes this header, and the party service reads the same file.
 
 #include "song_themes_json.h"
 
@@ -21,7 +21,7 @@ namespace booth {
 struct SongTheme {
     QString id, name, description;
     bool worn = false, rotation = false;
-    QList<QStringList> titleWords;   // a title holding every word of one group picks this theme
+    QList<QStringList> titleWords;   // a title that contains every word of one group selects this theme
 };
 
 inline const std::vector<SongTheme>& songThemes()
@@ -55,7 +55,8 @@ inline const SongTheme* songTheme(const QString& id)
     return nullptr;
 }
 
-// The theme a song's title picks, or an empty string when none does.
+// Returns the id of the first theme with a group of title words that all occur
+// in the title, or an empty string when the title does not match any theme.
 inline QString titleTheme(const QString& title)
 {
     const QString words = title.toCaseFolded();
@@ -68,7 +69,8 @@ inline QString titleTheme(const QString& title)
     return {};
 }
 
-// The themes unmatched songs take in turn.
+// Returns the ids of the rotation themes; a song whose title does not match a
+// theme gets one of them in turn.
 inline QStringList rotationThemes()
 {
     QStringList ids;

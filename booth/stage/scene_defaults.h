@@ -1,10 +1,10 @@
 #pragma once
 
-// What the party does when nobody has said otherwise: the scene's energy
-// before the service has set one, and how long a caption shows. Both come
-// from booth/plugins/scene-defaults.json, which the build embeds in every
-// module that includes this header and the party service reads, so the stage,
-// the dance and the service apply the same numbers.
+// The party's defaults: the scene's energy until the service sets one, and the
+// duration of a caption. Both come from booth/plugins/scene-defaults.json. The
+// build embeds that file in every module that includes this header, and the
+// party service reads the same file, so the stage, the dance and the service
+// apply the same numbers.
 
 #include "scene_defaults_json.h"
 
@@ -17,9 +17,9 @@
 
 namespace booth {
 
-// A caption shows long enough to read it at charactersPerSecond, plus
-// leadSeconds, and between shortestSeconds and longestSeconds. A sender that
-// asks for longer gets what it asked for.
+// A caption is shown long enough to be read at charactersPerSecond, plus
+// leadSeconds, and for at least shortestSeconds and at most longestSeconds. A
+// sender that asks for a longer time gets that time.
 struct CaptionReading {
     double charactersPerSecond = 0, leadSeconds = 0, shortestSeconds = 0, longestSeconds = 0;
 };
@@ -43,8 +43,8 @@ inline const SceneDefaults& sceneDefaults()
     return defaults;
 }
 
-// How long a caption of these words shows when its sender asked for
-// `askedSeconds` (0 when it did not ask).
+// Returns the duration in seconds of a caption of these words when its sender
+// asked for `askedSeconds` (0 when the sender did not ask for a duration).
 inline double captionSeconds(const QString& words, double askedSeconds = 0)
 {
     const CaptionReading& r = sceneDefaults().caption;

@@ -18,7 +18,9 @@
 #include <optional>
 #include <utility>
 
-// The intent goes with the widget label, not with the latest playback state.
+// A PlaybackIntent is the action offered by the button's label (pause or
+// resume, with the track's uid and the device). A press acts on the intent of
+// the label shown at the press, even when the latest playback state differs.
 // Qt still decides whether a gesture activates the button.
 struct PlaybackIntent {
     bool paused;
@@ -68,8 +70,9 @@ public:
             if (!pressAt_) return;
             const auto id = ++clickId_;
             clicks_.insert(id, PendingClick{pressAt_, std::move(action)});
-            // No presentation receipt within the input window means the
-            // gesture cannot be interpreted. It does not become a toggle.
+            // A click whose press time has not resolved to a presented frame
+            // after 250 ms is removed, because the label shown at the press is
+            // then unknown; the click does not fall back to a toggle.
             QTimer::singleShot(250, this, [this, id] { clicks_.remove(id); });
             resolveClicks();
             return;
@@ -121,8 +124,11 @@ protected:
             const bool inside = hitButton(event->position().toPoint());
             pressed_ = inside ? presented_ : std::nullopt;
 #ifdef QTRA_WAYLAND_PRESENTATION
-            // Wayland input timestamps wrap at 32 bits. The receipt uses the
-            // compositor's monotonic clock; accept only recent press times.
+            // Wayland input timestamps are 32-bit milliseconds and wrap
+            // around, while the presentation receipt uses the compositor's
+            // monotonic clock. The press time is therefore rebuilt from the
+            // event's 32-bit age, and only presses less than 10 seconds old
+            // are accepted.
             const auto now = qtra::WaylandPresentation::nowMs();
             const auto age = std::uint32_t(now) - std::uint32_t(event->timestamp());
             pressAt_ = inside && now >= age && age < 10000 ? now - age : 0;
