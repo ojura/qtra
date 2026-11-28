@@ -1,75 +1,82 @@
 #pragma once
 
-// The live board of a discrete-event controller (agent/discrete_events.h), drawn from the
-// controller's model alone. It knows the matrix model and nothing about the
-// application that declared the model: where it puts an element follows from
-// the element's kind, group, label and attributes ("tint" and "mark"), from
-// the rules that read and mark it, from their families and bindings, and from
-// the order in which the model lists them.
+// DesBoard draws the live board of a discrete-event controller
+// (agent/discrete_events.h) from the controller's model alone. Its code knows
+// the matrix model and does not refer to the application that declared the
+// model: the place of an element follows from the element's kind, group, label
+// and attributes ("tint" and "mark"), from the rules that read and mark it,
+// from those rules' families and bindings, and from the model's order of the
+// elements.
 //
-// What it draws. A circle is a job, a diamond a resource, a ring an input, a
-// chevron an output and a bar a rule; a dot inside a place is its token. The
-// elements fall into flows: an input, the rules that read it, the jobs they
-// start, the rules that end those jobs and the outputs they produce, joined
-// by the resources the rules share. An input that a rule feeds starts a part
-// of its own, so it does not join the rule's flow; the arc between two flows
-// shows where it leaves and where it arrives, and a firing draws it whole. A
-// flow runs from left to right. A family of rules ("carry.{R}") lays its flow
-// out as parallel tracks, one per value of its set. A column of a track whose
-// labels share words is headed once by the words they share; the words that
-// differ are the track's name, which its start says. Rules of one track that
-// share a layer are alternatives and stand side by side across the track. An
-// input that several tracks read stands above them and reaches them by a bus;
-// an output that several lanes produce collects them. A resource that rules
-// of several lanes share stands in a lane of its own, with one rail to the
-// rules that take it and one from the rules that release it. A resource that
-// belongs to one track starts the track, and its token returns to it under
-// the track. A condition is a lamp at each rule that reads it, and the
-// condition itself stands on the top line beside the controller's step
-// counter. Every label goes where it covers neither a place, an arc nor
-// another label; where none is free, the flow widens there. The flows are
-// packed into the board at the largest size at which they all fit, the flow
-// with marked resources larger and first.
+// A circle is a job, a diamond a resource, a ring an input, a chevron an
+// output and a bar a rule; a dot inside a place is its token. The elements
+// fall into flows. A flow holds an input, the rules that read it, the jobs
+// started by those rules, the rules that end those jobs and the outputs
+// produced by them; the resources shared by its rules join these elements into
+// one flow. An input fed by a rule starts a part of its own, so it does not
+// join the rule's flow.
+// An arc between two flows that are far apart is drawn only where it leaves
+// and where it arrives, and a firing draws it whole. A flow runs from left to
+// right. A family of rules ("carry.{R}") lays its flow out as parallel tracks,
+// one per value of its set. When the labels in one column across a family's
+// tracks share words and differ only by each track's name, the shared words
+// head the column once, and each track's name is written at the track's start.
+// Rules of one track that share a layer are alternatives and are placed side
+// by side across the track. An input read by several tracks is placed above
+// them and reaches them by a bus; an output produced by several lanes collects
+// their arcs. A resource shared by rules of several lanes has a lane of its
+// own, with one rail to the rules that take it and one rail from the rules
+// that release it. A resource that belongs to one track starts the track, and
+// its token returns to it under the track. A condition is a lamp at each rule
+// that reads it, and the condition itself is shown on the top line beside the
+// controller's step counter. Every label is placed where it does not cover a
+// place, an arc or another label; where every candidate place covers one, the
+// flow widens there. The flows are packed into the board at the largest size
+// that lets them all fit, and the flow with marked resources is larger and
+// comes first.
 //
-// The top line reads the rule that fired last as its row of F and its column
-// of S in words, in the order the rule was written, and the rule base while
-// nothing fires. The column on the right holds the matrices, one column per
-// rule: F_v, F_r, F_u and F_D above the row of x, S_v, S_r, S_u and S_y below
-// it, with the vectors beside them. All text is fitted by the shared rule for
-// text boxes (text_fit.h).
+// The top line shows the rule that fired last, with its row of F and its
+// column of S written out in words in the order of the rule's text, and it
+// shows the rule base while the board is not showing an entry. The column on
+// the right holds the matrices, one column per rule: F_v, F_r, F_u and F_D
+// above the row of x, and S_v, S_r, S_u and S_y below it, with the vectors
+// beside them. All text is fitted by the shared rule for text boxes
+// (text_fit.h).
 //
-// How it moves. When a rule fires, dots run from the places it read into its
-// bar, the bar flashes, and dots run on to what it starts, releases, feeds and
-// produces, lighting the arcs they ran along; its column lights in the
-// matrices and the top line writes the rule out. The flow of the rule in
-// focus is shown enlarged (the lens). There the board holds still on the rule
-// before its dots run, a little over a second after the lens has risen and
-// about half a second when it is up already, while a soft glow breathes along
-// the rule's arcs, round its bar and round each place it is going to mark; the
-// glow fades as the dots arrive, and the places and the column light when the
-// dots get there. The flows where nothing fired
-// step back under a veil for a moment. A part that waits shows what it waits
-// for: the rule that would take it is outlined, a dashed line runs along the
-// rail to each resource it lacks, and a lamp it lacks blinks red. An event the
-// controller refuses flashes red at its input. A held resource takes its
-// holder's colour round its edge, and the holder wears a small diamond of the
-// resource's colour. While nothing has happened for a while, the board goes
-// through the terms of the rule base one at a time: the term, its block of the
-// matrices and the places its rows stand for light together.
+// When a rule fires, dots run from the places read by the rule into its bar,
+// the bar flashes, and dots run on to the elements started, released, fed and
+// produced by the rule; each arc lights up as its dot runs along it. The
+// rule's column lights up in the matrices, and the top line writes the rule
+// out. The flow of the rule in focus is shown enlarged (the lens). In the
+// lens, the board holds still on the rule before its dots run: a little over a
+// second after the lens has risen, and about half a second when the lens is
+// already up. Meanwhile a soft glow breathes along the rule's arcs, round its
+// bar and round each place to be marked by the rule. The glow fades as the
+// dots arrive, and the places and the column light up when the dots reach
+// them. The flows without a firing step back under a veil for a moment. A
+// waiting part shows why it waits: the rule that would take it is outlined, a
+// dashed line runs along the rail to each missing resource, and each missing
+// lamp blinks red. An event refused by the controller flashes red at its
+// input. A held resource takes its holder's colour round its edge, and the
+// holder wears a small diamond of the resource's colour. When the controller
+// has been idle for a while, the board goes through the terms of the rule base
+// one at a time: the term, its block of the matrices and the places
+// represented by its rows light up together.
 //
-// What it costs. The board is painted into two images, one with every element
-// unlit and one with every element lit, when the model's structure, the
-// board's area or its words change. A frame draws the unlit image, copies
-// patches of the lit one over the elements lit now, and adds a few dozen small
-// shapes. Text that changes comes from the board's own cached images, so the
-// board does not add entries to the scene's shared text cache.
+// The board is painted into two images, one with every element unlit and one
+// with every element lit, when the model's structure, the board's area or its
+// words change. A frame draws the unlit image, copies patches of the lit one
+// over the currently lit elements, and adds a few dozen small shapes. Text
+// that changes comes from the board's own cached images, so the board does not
+// add entries to the scene's shared text cache.
 //
 // The application gives the board its area, its actor's name and depth, and
-// the few words the board writes besides the model's labels. Where the
-// resources with a "mark" attribute stand is reported back (marked(),
-// markedSpan()), so the application can stand its performers below them, and
-// so are who holds a resource and who waits for it, for what the application
-// draws beside the board.
+// the few words written by the board besides the model's labels. The board
+// reports the places of the resources with a "mark" attribute (marked(),
+// markedSpan()), so the application can place its performers below them. It
+// also reports the holder of each resource and the rules waiting for it
+// (holderOf(), waitingFor()), so the application can draw them beside the
+// board.
 #include "agent/discrete_events.h"
 #include "demo/scene.h"
 #include "demo/text_fit.h"
@@ -106,30 +113,32 @@ namespace party {
 
 class DesBoard {
 public:
-    // The controller's types, as the board reads them.
+    // The controller's types used by the board, and the kinds of the board's
+    // nodes.
     using DesMirror = qtra::DesMirror;
     using DesEvent = qtra::DesEvent;
     using DesMatrix = qtra::DesMatrix;
     enum Kind : quint8 { JobNode, ResourceNode, InputNode, OutputNode, RuleNode };
     static constexpr int kindCount = int(RuleNode) + 1;
-    // The words the board writes besides the model's labels, in the
+    // The words written by the board besides the model's labels, in the
     // application's language.
     struct Words {
         QString step = QStringLiteral("step"), refused = QStringLiteral("is refused"), lacks = QStringLiteral("lacks"),
                 frees = QStringLiteral("frees");
         bool operator==(const Words&) const = default;
     };
-    // Where the board goes, in window pixels: its rectangle, how far down the
-    // flow with marked elements may reach (performers stand below it), the
-    // window pixels per unit of the board's measures, and the actor's depth.
+    // The board's area, in window pixels: its rectangle, the lowest point that
+    // the flow with marked elements may reach (dockedBottom; performers are
+    // placed below it), the window pixels per unit of the board's measures
+    // (unit), and the depth of the board's scene actor.
     struct Area {
         QRectF board;
         double dockedBottom = 0, unit = 1;
         float depth = 10;
         bool operator==(const Area&) const = default;
     };
-    // What a layout is for: the model's structure, the area, the attributes
-    // it draws and the words.
+    // The inputs of a layout: the model's structure, the area, the images'
+    // size in pixels, the drawn attributes (drawnAttrs) and the words.
     struct Wanted {
         quint64 structure = 0;
         Area area;
@@ -138,18 +147,18 @@ public:
         Words words;
         bool operator==(const Wanted&) const = default;
     };
-    // A resource with a "mark" attribute: where its track runs on the board,
-    // in window pixels, its colour, and its "footprint" attribute, the
-    // fraction of the window's width its performer takes (0 while its owner
-    // has not said).
+    // A resource with a "mark" attribute: its place on the board, in window
+    // pixels, its colour, and its "footprint" attribute, the fraction of the
+    // window's width covered by its performer (0 while the resource's owner
+    // has not set it).
     struct Marked { int resource = -1; QString key, mark; QColor colour; QPointF at; double footprint = 0; };
 
-    // What the board's owner sets, as against what the board makes of the
-    // model: its name in the scene, its words and whether the lens enlarges.
-    // A layout made on a worker thread is made with the owner's settings of
-    // its start, and taking it on show keeps the settings of that moment
-    // (adopt), so a setting holds across every layout without being listed
-    // anywhere else.
+    // The settings made by the board's owner, as distinct from the layout made
+    // by the board from the model: its name in the scene, its words and
+    // whether the lens enlarges. A layout made on a worker thread uses the
+    // owner's settings from the layout's start, and adopt keeps the settings
+    // of the moment when the layout is put on show, so a setting holds across
+    // every layout and is not stored anywhere else.
     struct Settings {
         QString name = QStringLiteral("des.board");
         Words words;
@@ -162,18 +171,18 @@ public:
         settings_.words = words; built_ = false;
     }
 
-    // Lays the board out again when the model's structure, the area, the
-    // words or an attribute the layout draws (drawnAttrs) changed. The layout
+    // Lays the board out again when the model's structure, the area, the words
+    // or an attribute drawn by the layout (drawnAttrs) has changed. The layout
     // and both images are made on a worker thread, from a copy of the mirror
-    // taken here; until the worker is done the board keeps drawing the layout
-    // it has. A change that arrives while a layout is under way replaces it:
-    // the newest is laid out at once, the replaced one stops at its next step
-    // and is dropped, and a finished layout is taken only when it is for the
-    // model and the area of the moment.
+    // taken here; until the worker is done, the board keeps drawing its
+    // current layout. A change that arrives while a layout is under way
+    // replaces that layout: the newest one is laid out at once, the replaced
+    // one stops at its next step and is dropped, and a finished layout is
+    // taken only when it is for the current model and area.
     //
-    // A change of attributes alone lays nothing out: the board copies the new
-    // attributes into the layout on show, and what reads them (marked(), the
-    // application's docks) follows from there.
+    // A change of attributes alone does not start a layout: the board copies
+    // the new attributes into the layout on show, and their readers (marked(),
+    // the application's docks) take them from there.
     void prepare(const DesMirror& des, const Area& area, double ratio)
     {
         QElapsedTimer clock; clock.start();
@@ -202,13 +211,15 @@ public:
         }
         if (worked) structureMs_ = std::max(structureMs_, milliseconds(clock));
     }
-    // Whether the layout on show is the mirror's: while a new one is made,
-    // the elements of the mirror and of the layout differ.
+    // Returns whether the layout on show is for the mirror's current
+    // structure; while a new layout is made, the elements of the mirror and of
+    // the layout differ.
     bool fresh(const DesMirror& des) const { return built_ && structure_ == des.structure(); }
 
-    // Whether the flow in focus is shown enlarged (the lens). Off, the flow
-    // stays at its place on the map and the rest of the map steps back
-    // around it, with the same pace and the same hold before its dots run.
+    // Sets whether the flow in focus is shown enlarged (the lens). When this
+    // is off, the flow stays at its place on the map and the rest of the map
+    // steps back around it, with the same pace and the same hold before its
+    // dots run.
     void setLensZoom(bool on) { settings_.lensZoom = on; }
     bool lensZoom() const { return settings_.lensZoom; }
     void submit(scene::Frame& frame, const DesMirror& des, double t, double pulse, double ratio)
@@ -218,9 +229,9 @@ public:
         collectLenses();
         const QPointF origin = area_.board.topLeft();
         if (!fresh(des)) {
-            // The layout lags the mirror while the worker lays the new model
-            // out: the old layout shows as it stands, without the marking,
-            // whose elements are the new model's.
+            // The layout lags the mirror while the worker lays out the new
+            // model. The old layout is shown unchanged and without the
+            // marking, because the marking's elements belong to the new model.
             frame.add(settings_.name, area_.depth, [&](QPainter& p) {
                 p.setRenderHint(QPainter::SmoothPixmapTransform);
                 p.translate(origin);
@@ -246,7 +257,7 @@ public:
         });
         frameMax_ = std::max(frameMax_, milliseconds(clock));
     }
-    // A patch of the lit image over the same place of the unlit one.
+    // Draws a patch of the lit image over the same place of the unlit one.
     void patch(QPainter& p, const QRectF& local, double opacity, double ratio) const
     {
         if (opacity <= invisible || local.width() <= 0 || local.height() <= 0) return;
@@ -254,15 +265,16 @@ public:
         p.drawImage(local, lit_, QRectF(local.topLeft() * ratio, local.size() * ratio));
         p.setOpacity(1);
     }
-    // The flow in the lens, in window pixels, while it shows; empty otherwise.
+    // Returns the flow in the lens, in window pixels, while the lens is shown,
+    // and an empty rectangle otherwise.
     QRectF focusBox() const
     {
         if (focus_.lens <= lensShown || lensFlow_ < 0 || std::size_t(lensFlow_) >= lenses_.size()) return {};
         return lensRect().translated(area_.board.topLeft());
     }
 
-    // The layout and its images, on the worker thread. A layout that a newer
-    // one replaced stops before its next step and stays unbuilt.
+    // Makes the layout and its images on the worker thread. A layout replaced
+    // by a newer one stops before its next step and stays unbuilt.
     void rebuild(const DesMirror& des, QSize pixels, double ratio, const std::function<bool()>& replaced)
     {
         QElapsedTimer clock; clock.start();
@@ -272,13 +284,14 @@ public:
         if (replaced()) return;
         dim_ = QImage(pixels, QImage::Format_ARGB32_Premultiplied); lit_ = QImage(pixels, QImage::Format_ARGB32_Premultiplied);
         paint(des, dim_, false, ratio); paint(des, lit_, true, ratio);
-        // The tour ends with the terms of the rule base the top line shows.
+        // The tour ends with the terms of the rule base shown on the top line.
         for (int k = 0; k < int(terms_.size()); ++k) tour_.push_back({TourTerm, -1, -1, k});
         buildMs_ = milliseconds(clock);
         built_ = true;
     }
-    // Takes a finished layout when it is for the model and the area of the
-    // moment; returns whether there was one.
+    // Takes a finished layout when it is for the current model and area.
+    // Returns true when a layout had finished, whether it was taken or
+    // dropped.
     bool collect(const Wanted& wanted)
     {
         if (!work_->layout.valid() || work_->layout.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
@@ -287,7 +300,7 @@ public:
         else ++dropped_;
         return true;
     }
-    // Lets go of the replaced layouts whose workers are done.
+    // Drops the replaced layouts whose workers are done.
     void sweep()
     {
         auto& superseded = work_->superseded;
@@ -297,10 +310,11 @@ public:
             it = superseded.erase(it);
         }
     }
-    // The attributes the layout and its images draw: an element's "tint"
-    // colours it, and a resource's "mark" docks the flow it is in. A change
-    // of any other attribute (a footprint, a place on the floor) lays nothing
-    // out; it is copied into the layout on show (applyAttrs).
+    // Returns the attributes drawn by the layout and its images: an element's
+    // "tint" colours it, and a resource's "mark" docks the flow that contains
+    // it. A change of any other attribute (a footprint, a place on the floor)
+    // does not start a layout; it is copied into the layout on show
+    // (applyAttrs).
     static QString drawnAttrs(const DesMirror& des)
     {
         QString drawn;
@@ -313,8 +327,9 @@ public:
         for (const auto& e : des.outputs()) add(e.attrs);
         return drawn;
     }
-    // Copies the mirror's attributes into the layout on show, whose elements
-    // are the mirror's.
+    // Copies the mirror's attributes into the layout on show. prepare calls it
+    // only while the layout is for the mirror's structure, so the elements
+    // correspond.
     void applyAttrs(const DesMirror& des)
     {
         const auto apply = [this](Kind kind, const auto& elements) {
@@ -325,10 +340,10 @@ public:
         attrsRevision_ = des.attrsRevision();
         ++repositions_;
     }
-    // Puts a finished layout on show. The owner's settings (Settings) and
-    // what the frames count and keep stay; the old unlit image fades out over
-    // the new one, and the elements the new layout has and the old one had
-    // not glow for a moment.
+    // Puts a finished layout on show. The owner's settings (Settings), the
+    // counters and the state kept across frames stay; the old unlit image
+    // fades out over the new one, and the elements added by the new layout
+    // glow for a moment.
     void adopt(DesBoard&& next)
     {
         QSet<QString> before;
@@ -344,7 +359,8 @@ public:
         const quint64 mirrorStructure = mirrorStructure_, mirrorAttrs = mirrorAttrs_;
         const QString mirrorDrawn = mirrorDrawn_;
         const double lensMs = lensBuildMs_, structureMs = structureMs_, frameMax = frameMax_;
-        // The owner's settings are the ones of now, not of the layout's start.
+        // The owner's current settings are kept, not the settings from the
+        // layout's start.
         Settings settings = std::move(settings_);
         *this = std::move(next);
         settings_ = std::move(settings);
@@ -361,8 +377,8 @@ public:
         }
         adoptedAt_ = std::chrono::steady_clock::now();
     }
-    // Takes the enlarged flows' images that are done, when they are for the
-    // layout on show.
+    // Takes the finished images of enlarged flows when they are for the layout
+    // on show.
     void collectLenses()
     {
         for (auto it = work_->lenses.begin(); it != work_->lenses.end();) {
@@ -376,8 +392,8 @@ public:
         }
     }
 
-    // The resources with a "mark" attribute, in the order the model lists
-    // them, with where they stand on the board.
+    // Returns the resources with a "mark" attribute, in the model's order,
+    // with their places on the board.
     std::vector<Marked> marked() const
     {
         std::vector<Marked> all;
@@ -388,28 +404,32 @@ public:
         }
         return all;
     }
-    // The span, in window x, of the flow that holds the marked resources.
+    // Returns the span, in window x, of the flow that contains the marked
+    // resources.
     std::pair<double, double> markedSpan() const
     {
         if (docked_ < 0) return {0, 0};
         const QRectF box = flows_[std::size_t(docked_)].box.translated(area_.board.topLeft());
         return {box.left(), box.right()};
     }
-    // The top line, where the board reads its rules out, in window pixels.
+    // Returns the top line, where the board writes its rules out, in window
+    // pixels.
     QRectF readingBox() const { return QRectF(readingLeft_, 0, readingWidth_, headerHeight_); }
-    // What the board's outline leaves out at its lower left, below the flow of
-    // the marked resources, in window pixels; empty while no flow holds
-    // marked resources. No flow and no enlarged flow reaches into it, so an
-    // application can show something there.
+    // Returns the cut in the board's outline at its lower left, below the flow
+    // of the marked resources, in window pixels, and an empty rectangle unless
+    // a flow contains marked resources. Flows and enlarged flows stay out of
+    // the cut, so an application can show something there.
     QRectF cutBox() const { return cut_.isEmpty() ? QRectF() : cut_.translated(area_.board.topLeft()); }
     QColor colourOf(Kind kind, int index) const
     {
         const int node = index >= 0 && std::size_t(index) < nodeOf_[kind].size() ? nodeOf_[kind][std::size_t(index)] : -1;
         return node < 0 ? Ink::words() : nodes_[std::size_t(node)].colour;
     }
-    // The job whose part holds a resource, as the last frame read it, or -1.
+    // Returns the job whose part holds a resource, as read in the last frame,
+    // or -1.
     int holderOf(int resource) const { return resource >= 0 && std::size_t(resource) < holder_.size() ? holder_[std::size_t(resource)] : -1; }
-    // The colours of the rules that waited for a resource in the last frame.
+    // Returns the colours of the rules that waited for a resource in the last
+    // frame.
     std::vector<QColor> waitingFor(int resource) const
     {
         std::vector<QColor> colours;
@@ -418,10 +438,11 @@ public:
             if (std::find(wait.lacks.begin(), wait.lacks.end(), node) != wait.lacks.end()) colours.push_back(nodes_[std::size_t(wait.rule)].colour);
         return colours;
     }
-    // An image of `text` in `colour`, cached by the board, for the
-    // application's own words beside the board. The cache hands out copies
-    // (a QImage is shared, not copied): a full cache is emptied, so a
-    // reference into it would dangle after the next text's image.
+    // words() returns an image of `text` in `colour`, cached by the board, for
+    // the application's own words beside the board. The cache returns copies:
+    // a copy shares the QImage's data and stays valid when a full cache is
+    // emptied, while a reference into the cache would dangle after the next
+    // text's image.
     struct Patch { QImage image; QSizeF size; double split = 1, ascent = 0; };
     Patch words(const QString& text, double pixels, const QColor& colour, double ratio, bool outlined = false)
     {
@@ -483,14 +504,14 @@ public:
         }
         QJsonArray headers;
         for (const auto& header : headers_) headers.append(header.text);
-        // Where each element stands, in window pixels, by "kind:key".
+        // The place of each element, in window pixels, by "kind:key".
         QJsonObject positions;
         for (std::size_t i = 0; i < nodes_.size(); ++i)
             if (nodes_[i].placed) positions.insert(name(int(i)), QJsonArray{qRound(nodes_[i].at.x() + area_.board.x()), qRound(nodes_[i].at.y() + area_.board.y())});
         int arcs = 0, crossing = 0;
         for (const auto& arc : arcs_) { if (arc.path.size() >= 2) ++arcs; crossing += arc.cross; }
-        // The cut at the board's lower left, in window pixels, and what reaches
-        // into it: a flow or an enlarged flow.
+        // The cut at the board's lower left, in window pixels, and the flows
+        // or enlarged flows that reach into it.
         QJsonArray cut, cutCrossed;
         if (!cut_.isEmpty()) {
             const QRectF box = cut_.translated(area_.board.topLeft());
@@ -543,13 +564,14 @@ private:
         double size = 10;
         Side side = NoSide;
         bool labelled = false, wraps = false;   // it has a label; the label may take two lines
-        QSizeF textSize;                         // the label's extent, as the shared text rule fits it
+        QSizeF textSize;                         // the label's extent, as fitted by the shared text rule
         int font = 20;
-        QRectF glyph, text, words;   // text: the label with its counter; words: without
+        QRectF glyph, text, words;   // text: the label with its counter; words: the label without it
         QPointF count;
         bool counter = false, placed = false;
     };
-    // An arc of the net: a place a rule reads (into it) or marks.
+    // An arc of the net joins a rule to a place: a place read by the rule
+    // (into) or a place marked by it.
     struct Arc {
         int rule = -1, place = -1;
         Relation relation = NeedJob;
@@ -558,19 +580,19 @@ private:
         std::vector<double> reach;
     };
     // A lamp beside a rule that reads a condition. A rule's last lamp also
-    // holds the names of the conditions its lamps read, in their order, and
-    // the box the enlarged flow shows them in, after that lamp (the layout
-    // leaves room for them).
+    // holds the names of the conditions read by the rule's lamps, in their
+    // order, and the box for those names in the enlarged flow, after that
+    // lamp; the layout leaves room for that box.
     struct Lamp { int rule = -1, condition = -1; QRectF box; QString names; QRectF namesBox; };
     struct Header { QString text; int flow = -1, layer = 0; double sub = 0; QRectF box; int font = 18; };
     struct Flow {
         std::vector<int> nodes;
-        std::vector<QString> tracks;     // the binding that names each track, as text
+        std::vector<QString> tracks;     // each track's binding value as text; the board writes it as the track's name
         int subs = 1;
         bool docked = false;
-        int failed = 0;                  // labels that found no free place
-        QStringList unlabelled;          // the elements whose labels those are
-        QStringList unnamed;             // the rules whose conditions' names found no free place
+        int failed = 0;                  // the number of labels that did not find a free place
+        QStringList unlabelled;          // the elements with those labels
+        QStringList unnamed;             // the rules whose conditions' names did not find a free place
         double scale = 1;                // the flow's sizes, as a fraction of the board's unit
         QRectF box;                      // after packing, in board pixels
     };
@@ -583,17 +605,19 @@ private:
     };
     // One block of the matrices: the rows of one vector, a column per rule.
     struct Block { QString name, sub; int rows = 0; const DesMatrix* matrix = nullptr; bool transposed = false; double top = 0; Kind kind = JobNode; };
-    // A block's name beside its rows, in board units: the letter's and the
-    // index's sizes, and the size the tour's map step grows the name to.
-    // The fill behind everything the board draws, over the scene.
+    // The matrices' grid: the left edge of the rules' columns, the x of the
+    // vector column, the width of the row labels, the cell size and the top;
+    // the index in blocks_ of each block (vc, rc, u, ud, x, vs, rs, us, y);
+    // each rule's column; and the number of rows.
     struct Grid {
         double left = 0, vector = 0, labels = 0, cell = 4, top = 0;
         int vc = -1, rc = -1, u = -1, ud = -1, x = -1, vs = -1, rs = -1, us = -1, y = -1;
         std::vector<QRectF> columns;
         int rows = 0;
     };
-    // A term of the rule base on the top line: where it stands there, and the
-    // block and the kind of place it refers to.
+    // A term of the rule base on the top line: its span on the line (from,
+    // to), the block of the matrices for the term, and the kind of place in
+    // the term.
     struct Term { double from = 0, to = 0; int block = -1; Kind kind = JobNode; };
     struct Run { QString text; QColor colour; bool lowered = false; int term = -1; };
     struct Reading { QString key, text; std::vector<Run> runs; double age = std::numeric_limits<double>::infinity(); bool fired = false; QColor colour; };
@@ -602,23 +626,24 @@ private:
 
 public:
     // ------------------------------------------------------------------
-    // The board's look and pace. Every value that sets how the board looks or
-    // moves is named here, once. Sizes and pen widths are in board units
-    // (Area::unit, scaled with the flow where a flow is drawn), opacities run
-    // from 0 to 1, times are in seconds unless the name ends in Ms, and pulse
-    // speeds are in radians per second of the scene clock.
+    // The board's look and pace. Every value that sets the board's look or
+    // motion is defined here, once, as a named constant. Sizes and pen widths
+    // are in board units (Area::unit, scaled with the flow where a flow is
+    // drawn), opacities run from 0 to 1, times are in seconds unless the name
+    // ends in Ms, and pulse speeds are in radians per second of the scene
+    // clock.
 
-    // When a rule fires: its dots reach its bar (gathers) and then the places
-    // it marks (arrives), and its arcs fade out by glows. The other times say
-    // how long each sign stays.
+    // When a rule fires, its dots reach its bar after `gathers` seconds and
+    // then the places marked by the rule after `arrives`, and its arcs fade
+    // out by `glows`. The other times give how long each sign stays.
     static constexpr double gathers = .42, arrives = 1.0, glows = 2.2;
     static constexpr double columnSeconds = 2.8, columnHoldSeconds = 1.8;    // the rule's column in the matrices: in all, and at full strength
     static constexpr double readingSeconds = 6.5;                            // a sentence stays on the top line
     static constexpr double refusedSeconds = 1.8;                            // a refused event's red rings
-    static constexpr double focusSeconds = 3.5, veilRise = .25, veilFall = .9; // the flows where nothing fired step back under a veil
+    static constexpr double focusSeconds = 3.5, veilRise = .25, veilFall = .9; // the flows without a firing step back under a veil
     static constexpr double fadeSeconds = .5;                                // a new layout crossfades over the old one
-    static constexpr double addedSeconds = 2.5;                              // what a new layout added glows
-    static constexpr double conditionSeconds = 4;                            // a changed condition stays named on the top line
+    static constexpr double addedSeconds = 2.5;                              // the elements added by a new layout glow
+    static constexpr double conditionSeconds = 4;                            // a changed condition's name stays on the top line
     static constexpr double flashDecaySeconds = 1.4;                         // the matrices' last step fades after the bar fires
     static constexpr double trailHoldSeconds = .5;                           // a fired rule's arcs stay at full strength after the dots arrive
     static constexpr double landingSeconds = .6;                             // the ripple where a dot lands
@@ -631,8 +656,9 @@ public:
     static constexpr double tourTermEase = .6, tourMapEase = .5, tourRuleEase = .5;   // a tour step rises and falls
     static constexpr double sweepDelay = .3, sweepAcross = 1.4, sweepRise = .4;     // a tour term's light sweeps the board left to right
 
-    // Where things go on the board, in board units unless the name says
-    // otherwise, and the parameters of the search that packs the flows.
+    // Places and sizes on the board, in board units unless a constant's name
+    // gives another unit, and the parameters of the search that packs the
+    // flows.
     struct Layout {
         static constexpr double headerHeight = 84, readingFont = 44, headerFont = 26, pad = 16;
         static constexpr double contentGap = 6;               // between the top line and the flows and matrices
@@ -662,7 +688,7 @@ public:
         // The outline.
         static constexpr double outlineRadius = 12, outlineSplitGap = 7, outlineInset = .75, dockedPadShare = .6;
         // The lens.
-        static constexpr double lensLabel = 32;               // the pixels an enlarged flow's labels reach
+        static constexpr double lensLabel = 32;               // the size in pixels reached by an enlarged flow's labels
         static constexpr double lensZoomLargest = 3, lensKeepGap = 4;
     };
 
@@ -672,9 +698,9 @@ public:
     struct Net {
         static constexpr int layerRounds = 4;          // passes that put a family's rules, and the rules that take one resource, in one layer
         static constexpr double nodeReach = .42;       // how far along its lane a place or bar occupies, each way
-        static constexpr double between = .5;          // a place between two layers stands half a layer from each
+        static constexpr double between = .5;          // a place between two layers is half a layer from each
         static constexpr double railSlack = .3;        // a resource's rails reserve this much more of its lane at each end
-        static constexpr int laneSearch = 12;          // how many lanes either side of the wanted one a part tries
+        static constexpr int laneSearch = 12;          // the number of lanes on either side of the wanted one tried for a part
         static constexpr double wrongSide = .01;       // a lane on the side away from the flow's direction costs this much more
         static constexpr double wrapColumns = 2.6;     // a label that may wrap takes at most this many columns
         static constexpr double returnRoom = 20, trackRoom = 10;   // room between tracks, with and without a returning token's line
@@ -682,13 +708,13 @@ public:
         static constexpr int widenPasses = 8;          // passes that widen layers and lanes where labels meet
         static constexpr double labelMargin = 3;
         static constexpr double lamp = 7, lampGap = 2.5, lampStep = 2, lampDrop = .6, lampPad = 2;   // a rule's lamps: radius, gaps and how far below the bar's middle
-        static constexpr double nameSlack = 2;         // pixels the box of the names after a rule's lamps is wider than their text
+        static constexpr double nameSlack = 2;         // the extra width in pixels of the box for the names after a rule's lamps, beyond their text
         static constexpr int namesWidenings = 4;       // how often a rule's layer widens for the names after its lamps
         static constexpr double axisTolerance = .5;    // a segment within half a pixel of an axis is straight
         static constexpr double sampleStep = 4;        // an oblique segment is sampled every 4 units
         static constexpr double wideAlong = .5, wideAcross = .3;   // a label's free place is checked this share of a gap wider
         static constexpr int jobRank = 10;             // jobs choose their label's place after the others
-        static constexpr double coversWhole = .9, sidewaysBias = .8;   // what covers this share of a label's height or width runs past it
+        static constexpr double coversWhole = .9, sidewaysBias = .8;   // an obstacle that covers this share of a label's height or width counts as running past it
         static constexpr double widenShare = .6, liftShare = 1.2;
         static constexpr double cornerShare = .6, cornerGapShare = .5;   // a label at a place's corner
     };
@@ -700,7 +726,7 @@ public:
         struct Added { static constexpr double alpha = .9, low = .6, pen = 2.6, barPad = 4, barCorner = 3, ringPad = 7; };
         struct TourTerm { static constexpr double rowsAlpha = .7, frameAlpha = .9, framePen = 1.6, frameCorner = 3, frameLeft = 3, frameTop = 2,
                                                    placeAlpha = .85, placePen = 1.6, barPad = 2, barCorner = 3, ringPad = 5; };
-        struct Column { static constexpr double xRowAt = .9, numberAbove = 16, numberPixels = 26; };   // xRowAt: share of the gathering after which the row of x lights
+        struct Column { static constexpr double xRowAt = .9, numberAbove = 16, numberPixels = 26; };   // xRowAt: the row of x lights once this share of the gathering has passed
         struct Cell { static constexpr double top = .12, width = .8, height = .76, xInset = .1, xSize = .8, stateAlpha = .95; };
         // A block's name drawn large while the tour rests on the map: grown from its small place (BlockLabel), it covers the small name
         // and coverSub of its subscript, starts at ascentShare of its height above the baseline, and draws its subscript subLower down.
@@ -708,7 +734,7 @@ public:
         struct Lens { static constexpr double mapShade = .66, fadeRate = 1.3, edgeAlpha = .75, edgePen = 2.6, corner = 8; };
         struct TourRule { static constexpr double arcAlpha = .8, arcPen = 3, barAlpha = .9, barCorner = 2; };
         struct Holding { static constexpr double reach = 4.5, alpha = .9, pen = 2.2; };   // a held resource's diamond edge
-        struct Badge { static constexpr double rise = 3, diagonal = .74, step = 9, half = 4.2, pen = 1.4; };   // the diamond a holder wears
+        struct Badge { static constexpr double rise = 3, diagonal = .74, step = 9, half = 4.2, pen = 1.4; };   // the diamond worn by a holder
         struct JobRing { static constexpr double gap = 4.2, alpha = .95, pen = 2.4, lit = .3, phase = 700, sweep = 95; };   // the arcs round a job in progress
         struct Strike { static constexpr double reach = 2.5, alpha = .9, pen = 2.6; };
         struct WaitingDots { static constexpr double start = -1.2, step = .9, ringGap = 4.5, radius = 2.4; static constexpr int most = 7; static constexpr int alpha = 235; };
@@ -724,11 +750,16 @@ public:
         struct Burst { static constexpr double corner = 2, ringAlpha = .85, ringPen = 2.4, ringFrom = 8, ringGrow = 34,
                                                innerAfter = .16, innerAlpha = .6, innerPen = 1.5, innerFrom = 6, innerGrow = 22; };
         struct Refused { static constexpr double alpha = .95, pen = 2.6, from = 3, grow = 20, growRate = 1.6, crossReach = 3, crossPen = 3; };
-        // The two images of the board.
+        // The places' brightness in the marking (Level), and the measures used
+        // to paint the two images of the board (Ground to Net).
         struct Level { static constexpr double jobLow = .86, doneLow = .5, doneSwing = .4, lit = .95, waitingLow = .6, waitingSwing = .4, beatLow = .9,
                                                statusLit = .5; };   // places' brightness; statusLit: above this a place counts as lit in status
         struct Ground { static constexpr double flowInset = .3, headerRuleInset = 14, lensCornerScale = 2; };   // flowInset: share of the flow margin
         struct Matrix { static constexpr double oneInset = .08, zeroInset = .3, unlitOne = .5, unlitVector = .16; };   // insets in cells
+        // A block's small name beside its rows: the letter's and the index's
+        // sizes in pixels, the drop of the letter's baseline below the block's
+        // middle, the inset from the row labels' left edge, and the index's
+        // drop below the letter.
         struct BlockLabel { static constexpr double pixels = 16, subPixels = 11, drop = 6, inset = 2, subDrop = 4; };
         struct Net { static constexpr double unlit = .62, unlitInLens = .82;   // an unlit place's opacity; in the lens the net is brighter
                      static constexpr double arcLit = .85, arcCross = .30, arcUnlitShare = .68, arcLitWidth = 1.25, dash = 3, dashGap = 2.5;
@@ -740,8 +771,9 @@ public:
                      static constexpr double barHaloAlpha = .34, barHaloPad = 2, barHaloCorner = 2.4, barCorner = 1.4, barDashPen = 1.4;
                      static constexpr double ruleLampPen = 1.6, ruleLampInset = 2, lampNameShare = .62; static constexpr int lampNameSmallest = 8; };
         // Text drawn into the board's own images: a margin of device pixels
-        // round the words, the outline's offset (outlineShare of the size,
-        // at least outlineLeast pixels) and how many offset copies draw it.
+        // round the words, the outline's offset (outlineShare of the size, at
+        // least outlineLeast pixels) and the number of offset copies that make
+        // up the outline.
         struct Text { static constexpr int margin = 2, outlineCopies = 8; static constexpr double outlineLeast = 2, outlineShare = .08, sentenceSlack = 4; };
         struct Header { static constexpr double smallShare = .8, smallestText = 12; static constexpr int conditionLines = 2; };   // the condition names and the step word on the top line
         struct Reading { static constexpr double cursorFrom = .01, tourAlpha = .82, cursorTop = .14, cursorHeight = .72, cursorWidth = 2.4, termBarAlpha = .95, termBarDrop = 2, termBarHeight = 3, termBarCorner = 1.5; };
@@ -756,29 +788,29 @@ public:
     // Opacities below which a sign is not drawn, and how far the lens must
     // have risen to be drawn (lensUp) and to count as shown (lensShown).
     static constexpr double invisible = .02, cellInvisible = .03, lensUp = .01, lensShown = .05;
-    // A flow's corner radius, in board units; half a device-independent pixel,
-    // by which the matrices' grid lines and cells are offset.
+    // A flow's corner radius, in board units, and half a device-independent
+    // pixel, the offset of the matrices' grid lines and cells.
     static constexpr double flowCorner = 9, halfPixel = .5;
 
-    // Colours. The palette gives each group of the model its colour; the
-    // rest are the board's own inks.
+    // Colours: the palette gives each group of the model its colour, and the
+    // other colours are the board's own inks.
     struct Ink {
         static QColor paper() { return QColor(8, 14, 28); }                          // the ground under places and lamps
         static QColor board() { return QColor(99, 239, 255); }                       // the board's own colour: its edge, the tour, a lens without a rule
         static QColor words() { return QColor(QStringLiteral("#eaf6ff")); }          // labels, sentences, block names
         static QColor digits() { return QColor(QStringLiteral("#f2f8ff")); }         // counters and lit matrix cells
         static QColor light() { return QColor(248, 253, 255); }                      // dots, flashes, tokens and lit bars
-        static QColor waiting() { return QColor(QStringLiteral("#ffad5c")); }        // what a waiting part lacks
-        static QColor refused() { return QColor(QStringLiteral("#ff5f56")); }        // a refused event, a condition a part lacks
+        static QColor waiting() { return QColor(QStringLiteral("#ffad5c")); }        // the elements missing for a waiting part
+        static QColor refused() { return QColor(QStringLiteral("#ff5f56")); }        // a refused event, a condition missing for a part
         static QColor refusedWords() { return QColor(QStringLiteral("#ff9275")); }   // a refusal on the top line
         static QColor outOfService() { return QColor(255, 122, 107); }               // the stroke through a resource out of service
-        static QColor conditionOn() { return QColor(QStringLiteral("#ffe27a")); }    // a lamp that is on, a condition named on
-        static QColor conditionOff() { return QColor(QStringLiteral("#ff9a8a")); }   // a condition named off
+        static QColor conditionOn() { return QColor(QStringLiteral("#ffe27a")); }    // a lamp that is on, the name of a condition that is on
+        static QColor conditionOff() { return QColor(QStringLiteral("#ff9a8a")); }   // the name of a condition that is off
         static QColor lampEdge() { return QColor(QStringLiteral("#fff3c4")); }       // a lit lamp's edge, a lit counter
         static QColor sign() { return QColor(QStringLiteral("#7de4ed")); }           // the operators of the rule base
         static QColor faint() { return QColor(QStringLiteral("#9fb6d1")); }          // the quiet part of a sentence
         static QColor outline() { return QColor(4, 8, 18, 235); }                    // the dark rim of outlined words
-        static QColor mapGround() { return QColor(6, 11, 24, 234); }
+        static QColor mapGround() { return QColor(6, 11, 24, 234); }                 // the fill behind everything the board draws, over the scene
         static QColor lensGround() { return QColor(6, 11, 24, 248); }
         static QColor flowTint() { return QColor(120, 170, 230, 10); }
         static QColor headerRule() { return QColor(125, 228, 237, 40); }
@@ -796,9 +828,9 @@ public:
     static constexpr int paletteSize = int(std::size(paletteColours));
     static QColor palette(int slot) { return QColor(QLatin1String(paletteColours[slot % paletteSize])); }
     static QColor withAlpha(QColor colour, double alpha) { colour.setAlphaF(std::clamp(alpha, 0.0, 1.0)); return colour; }
-    // A rectangle grown by `pad` on every side.
+    // Returns a rectangle grown by `pad` on every side.
     static QRectF padded(const QRectF& rect, double pad) { return rect.adjusted(-pad, -pad, pad, pad); }
-    // A round-capped pen of a colour at an opacity.
+    // Returns a round-capped pen of a colour at an opacity.
     static QPen stroke(const QColor& colour, double alpha, double width)
     {
         return QPen(withAlpha(colour, alpha), width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
@@ -808,8 +840,9 @@ public:
     static double wave(double phase) { return .5 + .5 * std::sin(phase); }
     static double seconds(qint64 ms) { return double(ms) / scene::msPerSecond; }
     static double milliseconds(const QElapsedTimer& clock) { return double(clock.nsecsElapsed()) / scene::nsPerMs; }
-    // How bright the matrices' last step is, since the rule fired: rising to
-    // half while its dots gather, full when it fires, then fading.
+    // The brightness of the matrices' last step since the rule fired: it rises
+    // to half while the rule's dots gather, is full when the rule fires, then
+    // fades.
     static constexpr double flashGathering = .5;
     static double flash(double since)
     {
@@ -822,7 +855,7 @@ public:
         result.setPixelSize(std::max(smallestFont, qRound(pixels))); result.setWeight(bold ? QFont::DemiBold : QFont::Normal);
         return result;
     }
-    // FNV-1a, which picks a group's palette slot from its name.
+    // FNV-1a hash of a group's name; it picks the group's palette slot.
     static quint32 hashOf(const QString& text)
     {
         constexpr quint32 offsetBasis = 2166136261u, prime = 16777619u;
@@ -834,11 +867,11 @@ public:
 private:
 
     // ------------------------------------------------------------------
-    // What the board shows large: the rules that fired, one at a time, and
-    // while nothing happens, a tour of the flows.
+    // The entries shown large by the board: the rules that fired, one at a
+    // time, and a tour of the flows while the controller is idle.
 
     // An entry of the queue: a rule that fired, an event that was refused, or
-    // a step of the tour that reads a rule or a term of the rule base.
+    // a step of the tour (the map, a rule or a term of the rule base).
     enum FocusKind : int { NoFocus = 0, FiredFocus = 1, RefusedFocus = 2, TourRule = 3, TourTerm = 4, TourMap = 5 };
     struct Focus {
         int kind = NoFocus, rule = -1, input = -1, flow = -1, term = -1, queued = 0;
@@ -846,40 +879,41 @@ private:
         QString key, label, detail;
         double lens = 0;   // how far the flow has lifted out of the map, 0 to 1
     };
-    // A flow's images for the lens, where it shows them (rect) and at what
+    // A flow's images for the lens, their place in the lens (rect) and their
     // zoom; a window shows part of the flow, around the rule in focus.
     struct Lens { QImage dim, lit; QRectF rect; double zoom = 1; bool built = false; quint64 structure = 0; double buildMs = 0; };
     // The layouts and the enlarged flows' images under way on worker threads.
-    // A future of std::async waits for its task when it is destroyed, so a
-    // board that goes away waits for its workers; the workers own copies of
-    // what they read and hold no pointer into the board.
+    // A future from std::async waits for its task when it is destroyed, so a
+    // board that is destroyed waits for its workers. The workers own copies of
+    // the data they read and do not hold a pointer into the board.
     struct Work {
         std::future<std::shared_ptr<DesBoard>> layout;
-        Wanted wanted;                                                      // what the layout in progress is for
+        Wanted wanted;                                                      // the inputs of the layout in progress
         std::vector<std::future<std::shared_ptr<DesBoard>>> superseded;    // replaced layouts, until their workers stop
-        std::shared_ptr<std::atomic<quint64>> latest = std::make_shared<std::atomic<quint64>>(0);   // the newest layout asked for
+        std::shared_ptr<std::atomic<quint64>> latest = std::make_shared<std::atomic<quint64>>(0);   // the serial number of the newest layout requested
         std::map<int, std::future<Lens>> lenses;   // by flow
-        // A board that goes away stops its layouts at their next step; the
-        // futures then wait for the workers.
+        // A board that is destroyed stops its layouts at their next step, and
+        // the futures then wait for the workers.
         ~Work() { ++*latest; }
     };
     struct TourStep { int kind = TourRule, rule = -1, flow = -1, term = -1; };
-    // How long the lens takes to open and to close, from closed to open and
-    // back; how long the lens holds still on a rule before its dots run,
-    // after opening (braceMs) or with the lens open already (hintMs), while a
-    // soft glow shows where the change is going to happen; how long an entry
-    // stays at least, how far the queue may fall behind a firing, how long
-    // the lens stays up for one entry, how long each step of the tour lasts.
+    // These constants give the time the lens takes to open and to close; the
+    // time the lens holds still on a rule before its dots run, after opening
+    // (braceMs) or when the lens is already open (hintMs), while a soft glow
+    // shows where the change will happen; the shortest time an entry stays;
+    // how far the queue may fall behind a firing; how long the lens stays up
+    // for one entry; and how long each step of the tour lasts.
     static constexpr qint64 lensRiseMs = 900, lensSinkMs = 900, braceMs = 1100, hintMs = 600;
     // The glow of a rule in focus starts this long before its dots run.
     static constexpr double braceSeconds = double(braceMs) / scene::msPerSecond;
     // An entry needs entryMs once its dots run, and the lens stays up
-    // lensHoldMs after that; both wait for the lens to close on another
-    // flow, to open on this one, and the brace.
+    // lensHoldMs after that. Both times start only after the lens has closed
+    // on another flow, opened on this one and held still for the brace; showMs
+    // adds these times up.
     static constexpr qint64 entryMs = 2300, lensHoldMs = 3200;
-    // An entry may wait behind two others (lagMs), so that the rules that
-    // fire in one step after another firing, such as a countdown's end and
-    // the volley it feeds, are each shown in turn.
+    // An entry may wait behind two others (lagMs), so that rules that fire in
+    // one step after another firing, such as a countdown's end and the volley
+    // fed by it, are each shown in turn.
     static constexpr qint64 showMs = entryMs + lensSinkMs + lensRiseMs + braceMs, lagMs = 2 * showMs,
                             lensMs = lensHoldMs + lensRiseMs + braceMs + lensSinkMs, historyMs = 30000,
                             tourRuleMs = 2600, tourTermMs = 3200, tourMapMs = 3200, tourAfterMs = 1200;
@@ -888,33 +922,36 @@ private:
     // Seconds into the current focus entry, and its length.
     double focusLocal(qint64 now) const { return seconds(now - focus_.start); }
     double focusLength() const { return seconds(focus_.end - focus_.start); }
-    // When the rule in focus fires as the board shows it, on the engine's
-    // clock: braceMs after the lens has opened on its flow, or hintMs after
-    // its entry starts when the lens was open on that flow already. While the
-    // lens has not opened on its flow yet, it fires later than the hint
-    // shows, so neither the hint nor the dots have begun.
+    // Returns the moment when the board shows the rule in focus firing, on the
+    // engine's clock: braceMs after the lens has opened on the rule's flow, or
+    // hintMs after the entry's start when the lens was already open on that
+    // flow. While the lens has not opened on the flow yet, the returned moment
+    // lies further ahead than the hint's lead (now + braceMs + notYetMs), so
+    // neither the hint nor the dots have begun.
     qint64 shownStart(const Focus& focus, qint64 now) const
     {
         if (focus.kind != FiredFocus) return focus.start;
         if (lensFlow_ != focus.flow || lensLevel_ < 1) return now + braceMs + notYetMs;
         return lensOpenedAt_ <= focus.start ? focus.start + hintMs : lensOpenedAt_ + braceMs;
     }
-    // Seconds since rule r's firing as the board shows it: for the rule in
-    // focus, since shownStart, so it is negative while the lens opens and
-    // holds still on it; for every other rule, since it fired.
+    // Returns the seconds since rule r's firing as shown by the board: for the
+    // rule in focus, since shownStart, so the value is negative while the lens
+    // opens and holds still on the rule; for every other rule, since the rule
+    // fired.
     double shownSince(const DesMirror& des, std::size_t r, qint64 now) const
     {
         if (focus_.kind == FiredFocus && int(r) == focus_.rule) return seconds(now - shownStart(focus_, now));
         return seconds(now - des.rules()[r].lastFired);
     }
-    // How far past the hint's start a rule in focus counts as not begun.
+    // A rule in focus whose lens has not opened stays this far ahead of its
+    // hint, so that neither the hint nor the dots begin.
     static constexpr qint64 notYetMs = 1000;
 
     // The queue: every rule that fired and every event that was refused, in
-    // the order the controller logged them, each shown for at least showMs.
-    // An entry that would start more than lagMs after its event is shown on
-    // the map only. The lens follows the current entry's flow and stays up
-    // while consecutive entries share it.
+    // the controller's log order, each shown for at least showMs. An entry
+    // that would start more than lagMs after its event is shown on the map
+    // only. The lens follows the current entry's flow and stays up while
+    // consecutive entries share that flow.
     void schedule(const DesMirror& des, qint64 now)
     {
         struct Entry { int kind, rule, input, flow; qint64 at, start, end; QString key, label, detail; };
@@ -987,11 +1024,11 @@ private:
         leadMs_ = focus_.kind == FiredFocus && lensFlow_ == focus_.flow && lensLevel_ >= 1 ? shownStart(focus_, now) - focus_.start : -1;
         if (focus_.kind != before.kind || focus_.start != before.start) ++focusChanges_;
     }
-    // The lens opens and closes at its own pace (lensRiseMs, lensSinkMs),
-    // from where it stands: a focus that comes back to the flow it shows
-    // while it closes opens it again from there, and a focus on another flow
-    // waits until it has closed on the one it shows. So it never jumps, and
-    // it never shows two flows at once.
+    // The lens opens and closes at its own pace (lensRiseMs, lensSinkMs), from
+    // its current level: a focus that comes back to the shown flow while the
+    // lens closes opens it again from there, and a focus on another flow waits
+    // until the lens has closed on the shown one. So the lens moves at that
+    // pace and shows one flow at a time.
     void easeLens(qint64 now)
     {
         const bool wanted = focus_.flow >= 0 && focus_.kind != TourTerm && focus_.kind != TourMap && now < focus_.lensTo - lensSinkMs;
@@ -1007,9 +1044,9 @@ private:
         if (lensLevel_ <= 0) lensFlow_ = -1;
         focus_.lens = scene::Ease::inOut(lensLevel_);
     }
-    // When the controller last did anything: its newest logged event.
+    // Returns the time of the controller's newest logged event.
     static qint64 quietFrom(const DesMirror& des) { return des.events().empty() ? std::numeric_limits<qint64>::min() / 2 : des.events().back().at; }
-    // The sentence for an entry.
+    // Returns the sentence for an entry.
     Reading readingOf(const DesMirror& des, const Focus& focus) const
     {
         if (focus.kind == FiredFocus || focus.kind == TourRule) return sentenceOf(des, focus.rule);
@@ -1018,8 +1055,8 @@ private:
         for (const auto& run : reading.runs) reading.text += run.text;
         return reading;
     }
-    // A refused event as a sentence: its input, the word for refused, and
-    // what it lacked; `detail` lists those, separated by ", ".
+    // Returns a refused event as a sentence: its input, the word for refused,
+    // and the missing elements; `detail` lists them, separated by ", ".
     Reading refusal(const QString& label, const QString& detail, const QString& key) const
     {
         Reading reading;
@@ -1031,9 +1068,10 @@ private:
         reading.colour = Ink::refusedWords();
         return reading;
     }
-    // The steps of the tour: the whole map, then a flow, one rule of each
-    // family of it (in the order of its layers, at most seven), the whole map
-    // again before the next flow, and at the end each term of the rule base.
+    // The steps of the tour: the whole map, then a flow with one rule of each
+    // of its families and each rule outside a family (in the order of its
+    // layers, at most seven), the whole map again before the next flow, and at
+    // the end each term of the rule base.
     void planTour(const DesMirror& des)
     {
         tour_.clear();
@@ -1053,17 +1091,19 @@ private:
         }
         (void)des;
     }
-    // Where the current flow stands in the lens, in board pixels, as far as
-    // it has lifted out of the map.
+    // Returns the current flow's rectangle in the lens, in board pixels, at
+    // the lens's current rise.
     QRectF lensRect() const { return lensView().first; }
-    // Where a block's small name stands beside its rows: its baseline's left
-    // end, in the board's own coordinates.
+    // Returns the place of a block's small name beside its rows: the left end
+    // of its baseline, in the board's own coordinates.
     QPointF blockNameAt(const Block& block) const
     {
         using K = Look::BlockLabel;
         return QPointF(grid_.vector - grid_.labels + K::inset * area_.unit, block.top + block.rows * grid_.cell / 2 + K::drop * area_.unit);
     }
-    // The whole flow stays visible as the lens lifts it out of the map.
+    // Returns the lens's current rectangle and the flow's box on the map. The
+    // rectangle moves from the box to the lens's place as the lens rises, so
+    // the whole flow stays visible.
     std::pair<QRectF, QRectF> lensView() const
     {
         if (lensFlow_ < 0 || std::size_t(lensFlow_) >= lenses_.size()) return {};
@@ -1073,8 +1113,8 @@ private:
         return {QRectF(source.topLeft() * (1 - e) + to.topLeft() * e, source.size() * (1 - e) + to.size() * e), source};
     }
 
-    // The map: the unlit net, the lit places, the motion of the marking and
-    // the matrices, in board pixels.
+    // Draws the map: the unlit net, the lit places, the motion of the marking
+    // and the matrices, in board pixels.
     void drawMap(QPainter& p, const DesMirror& des, qint64 now, double t, double beat, double ratio)
     {
         const auto& rules = des.rules();
@@ -1088,10 +1128,11 @@ private:
             p.drawImage(QRectF(fadeArea_.topLeft() - area_.board.topLeft(), fadeArea_.size()), fadeFrom_);
             p.setOpacity(1);
         } else if (!fadeFrom_.isNull()) fadeFrom_ = QImage();
-        // The board's edge keeps the music's beat.
+        // The board's edge pulses with the music's beat.
         p.setPen(stroke(Ink::board(), Look::Edge::alpha + Look::Edge::alphaBeat * beat, (Look::Edge::pen + Look::Edge::penBeat * beat) * u)); p.setBrush(Qt::NoBrush);
         p.drawPath(outline_);
-        // The flows where nothing fired a moment ago step back under a veil.
+        // While a rule has fired a moment ago, the other flows step back under
+        // a veil.
         {
             std::vector<double> active(flows_.size(), 0);
             for (std::size_t r = 0; r < rules.size(); ++r) {
@@ -1116,7 +1157,7 @@ private:
         }
         for (const auto& lamp : lamps_) patch(lamp.box, levels_[std::size_t(lamp.condition)]);
         p.setOpacity(1);
-        // What the new layout added glows for a moment.
+        // The elements added by the new layout glow for a moment.
         if (adopted < addedSeconds) {
             const double glow = 1 - scene::Ease::inOut(adopted / addedSeconds);
             for (const int i : added_) {
@@ -1128,8 +1169,8 @@ private:
                 else p.drawEllipse(node.at, node.size + A::ringPad * u, node.size + A::ringPad * u);
             }
         }
-        // A term of the rule base on the tour: its block of the matrices and
-        // the places its rows stand for.
+        // A term of the rule base on the tour lights up with its block of the
+        // matrices and the places represented by the block's rows.
         if (focus_.kind == TourTerm && focus_.term >= 0 && std::size_t(focus_.term) < terms_.size()) {
             using L = Look::TourTerm;
             const Term& term = terms_[std::size_t(focus_.term)];
@@ -1198,10 +1239,10 @@ private:
         }
 
         // While the tour rests on the map, each block's name grows to a size
-        // read from across a room: the small name beside the rows steps back
-        // under it while it moves from there to its large place, so the name
-        // is shown once. The number of the rule that fired last stands above
-        // its column.
+        // legible from across a room. The small name beside the rows is
+        // covered while the large name moves from there to its large place, so
+        // the name is shown once. The number of the rule that fired last is
+        // drawn above its column.
         if (focus_.kind == TourMap) {
             using B = Look::BlockName;
             using K = Look::BlockLabel;
@@ -1218,8 +1259,8 @@ private:
                 const Patch name = shadowed(block.name, big, Ink::words(), ratio);
                 const Patch sub = shadowed(block.sub, big * B::subShare, Ink::words(), ratio);
                 const double width = name.size.width() + (block.sub.isEmpty() ? 0 : sub.size.width());
-                // From the small name's place, its top at the letter's
-                // ascent above the baseline, to the large place.
+                // The name moves from the small name's place, with its top at
+                // the letter's ascent above the baseline, to the large place.
                 const QPointF from(small.x(), small.y() - name.size.height() * shrunk * B::ascentShare);
                 const QPointF to(grid_.vector - B::right * u - width, block.top + block.rows * grid_.cell / 2 - name.size.height() / 2);
                 const QPointF topLeft = from + (to - from) * strength;
@@ -1231,37 +1272,40 @@ private:
                 if (rules[r].lastFired == des.lastFiredAt() && des.lastFiredAt() != DesMirror::never) ruleNumber(p, r, ratio);
             p.setOpacity(1);
         }
-        // Counters of the parts that left, and of the controller's steps.
+        // The counters of the parts that left the net through each output, and
+        // the counter of the controller's steps.
         for (const auto& node : nodes_)
             if (node.kind == OutputNode && node.counter)
                 number(p, node.count, qint64(des.outputs()[std::size_t(node.index)].count), node.font, ratio, false, Ink::digits());
         number(p, stepAt_, qint64(des.steps()), headerFont_, ratio, false, Ink::digits());
         p.setOpacity(1);
     }
-    // A rule's number above its column of the matrices.
+    // Draws a rule's number above its column of the matrices.
     void ruleNumber(QPainter& p, std::size_t r, double ratio)
     {
         const QRectF column = grid_.columns[r];
         number(p, QPointF(column.center().x(), column.top() - Look::Column::numberAbove * unit_), qint64(r + 1), Look::Column::numberPixels * unit_, ratio, true,
                nodes_[std::size_t(nodeOf_[RuleNode][r])].colour.lighter(Ink::lighterNumber));
     }
-    // `rect` moved the least that puts it inside `room`, its top left kept
-    // inside when it is larger.
+    // Returns `rect` moved by the least amount that puts it inside `room`;
+    // when it is larger than `room`, its top left is kept inside.
     static QRectF keptInside(QRectF rect, const QRectF& room)
     {
         rect.moveLeft(std::clamp(rect.left(), room.left(), std::max(room.left(), room.right() - rect.width())));
         rect.moveTop(std::clamp(rect.top(), room.top(), std::max(room.top(), room.bottom() - rect.height())));
         return rect;
     }
-    // Where the matrices start, with their row labels and the vectors' column.
+    // Returns the left edge of the matrices, including their row labels and
+    // the vectors' column.
     double matricesLeft() const { return grid_.left - grid_.labels - grid_.cell * Layout::vectorGap; }
-    // A resource with a "mark" attribute: a performer that stands on the
-    // act's marks, whose flow the board docks above them.
+    // Returns whether a node is a resource with a "mark" attribute: a
+    // performer placed on the act's marks. The board docks the flow of such a
+    // resource above the marks.
     static bool marked(const Node& node) { return node.kind == ResourceNode && !node.attrs.value(QStringLiteral("mark")).toString().isEmpty(); }
 
-    // The lens: the current flow lifts out of the map, drawn from its own
-    // images at its zoom, with the motion of its marking drawn large and the
-    // entry's rule firing again from the moment its entry began.
+    // Draws the lens: the current flow lifts out of the map, drawn from its
+    // own images at its zoom, with the motion of its marking drawn large and
+    // the entry's rule firing again from the moment its entry began.
     void drawLens(QPainter& p, const DesMirror& des, qint64 now, double t, double ratio)
     {
         if (!settings_.lensZoom) { shadeAround(p, flows_[std::size_t(lensFlow_)].box, focus_.lens); return; }
@@ -1305,7 +1349,8 @@ private:
         p.save();
         p.setClipRect(rect);
         p.translate(rect.topLeft()); p.scale(s, s); p.translate(-shown.topLeft());
-        // The tour reads a rule: its bar and arcs light softly, without dots.
+        // When the tour shows a rule, its bar and arcs light softly, without
+        // dots.
         if (focus_.kind == TourRule && focus_.rule >= 0) {
             using R = Look::TourRule;
             const int bar = nodeOf_[RuleNode][std::size_t(focus_.rule)];
@@ -1321,7 +1366,7 @@ private:
         p.restore();
         p.setOpacity(1);
     }
-    // The map below the top line steps back around `rect`, as far as `e`.
+    // Shades the map below the top line around `rect`, by `e`.
     void shadeAround(QPainter& p, const QRectF& rect, double e) const
     {
         p.setOpacity(1); p.setPen(Qt::NoPen);
@@ -1332,8 +1377,9 @@ private:
         p.drawRect(QRectF(map.left(), rect.top(), std::max(0.0, rect.left() - map.left()), rect.height()));
         p.drawRect(QRectF(rect.right(), rect.top(), std::max(0.0, map.right() - rect.right()), rect.height()));
     }
-    // The flow's images for the lens, or null while a worker paints them: the
-    // first focus on a flow starts it, on a copy of the board.
+    // Returns the flow's images for the lens, or null while a worker paints
+    // them; the first focus on a flow starts the worker, on a copy of the
+    // board.
     const Lens* lensOf(const DesMirror& des, int f, double ratio)
     {
         const Lens& lens = lenses_[std::size_t(f)];
@@ -1353,10 +1399,11 @@ private:
         return nullptr;
     }
 
-    // The motion of the marking, in board pixels, for every flow or one:
-    // who holds what, jobs in progress, what waiting parts lack, the rules
-    // that fired a moment ago and refused events. sinceFired(r) says how long
-    // ago rule r fired, as the drawing should show it.
+    // Draws the motion of the marking, in board pixels, for every flow or for
+    // one: the holders of resources, the jobs in progress, the elements
+    // missing for waiting parts, the rules that fired a moment ago and the
+    // refused events. sinceFired(r) returns the time since rule r fired, as
+    // the drawing should show it.
     template <typename Since>
     void effects(QPainter& p, const DesMirror& des, double t, int only, Since&& sinceFired)
     {
@@ -1368,8 +1415,9 @@ private:
         };
         const auto ring = [&](QPointF c, double radius) { p.drawEllipse(c, radius, radius); };
         const double u = unit_;
-        // Who holds each resource: its edge takes the holder's colour, and
-        // the holder wears a small diamond of the resource's colour.
+        // The holder of each resource: the resource's edge takes the holder's
+        // colour, and the holder wears a small diamond of the resource's
+        // colour.
         for (std::size_t r = 0; r < holder_.size(); ++r) {
             const int job = holder_[r], held = nodeOf_[ResourceNode][r];
             if (job < 0 || held < 0 || !in(held)) continue;
@@ -1420,7 +1468,7 @@ private:
             }
         }
 
-        // What a waiting part still lacks.
+        // The elements still missing for a waiting part.
         using K = Look::Lacks;
         const double blink = wave(t * Pulse::waiting);
         for (const auto& wait : waits_) {
@@ -1451,8 +1499,8 @@ private:
             }
         }
 
-        // The rules that fired a moment ago: the arcs their dots ran
-        // along, the dots, the bar's flash and a ripple where a dot lands.
+        // The rules that fired a moment ago: the arcs travelled by their dots,
+        // the dots, the bar's flash and a ripple where a dot lands.
         for (std::size_t r = 0; r < rules.size(); ++r) {
             const double since = sinceFired(r);
             const int ruleNode = nodeOf_[RuleNode][r];
@@ -1464,8 +1512,8 @@ private:
             // Before the dots run (since < 0, while the lens holds still on
             // the rule) and while they run, a soft glow breathes where the
             // change is going to happen: along the rule's arcs, round its bar
-            // and round each place it is going to mark. It fades as the dots
-            // arrive.
+            // and round each place to be marked by the rule. The glow fades as
+            // the dots arrive.
             using N = Look::Hint;
             const double hint = since < 0 ? scene::Ease::inOut((since + braceSeconds) / hintRise) * (N::low + (1 - N::low) * std::sin(t * Pulse::hint))
                                           : 1 - scene::Ease::inOut((since - gathers) / (arrives + hintFall - gathers));
@@ -1541,10 +1589,11 @@ private:
 
     }
 
-    // The conditions named on the top line: each that is off, in a warm
-    // colour, and each that changed in the last seconds, in its lamp's
-    // colour; the rest show as lamps only. The names are drawn once into an
-    // image for each set of names, fitted into their box in up to two lines.
+    // Draws the names of conditions on the top line: each condition that is
+    // off, in a warm colour, and each condition that changed in the last
+    // seconds, in its lamp's colour; the other conditions are shown as lamps
+    // only. The names are drawn once into an image for each set of names,
+    // fitted into their box in up to two lines.
     void drawConditions(QPainter& p, const DesMirror& des, double ratio)
     {
         conditionsNamed_.clear();
@@ -1589,8 +1638,8 @@ private:
         p.drawImage(QRectF(conditionNames_.topLeft(), conditionsImage_.size), conditionsImage_.image);
     }
 
-    // The top line: the entry's sentence, written out as its dots move, or
-    // the rule base when nothing is shown.
+    // Draws the top line: the entry's sentence, written out as its dots move,
+    // or the rule base while the board is not showing an entry.
     void drawTopLine(QPainter& p, const DesMirror& des, qint64 now, double ratio)
     {
         drawConditions(p, des, ratio);
