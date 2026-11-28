@@ -1,12 +1,14 @@
 # LARICS / LYRICS
 
-A local party desk for Spotify, with a native qtra show and a phone-friendly song
-request page. Guests can search the actual Spotify catalogue, request a track,
-add a dedication, vote on the mood, and talk to the live DJ. The native display
-reacts to system audio, changes its geometry and introduces robot deliveries.
-Photographs and stories from the LARICS Spomenar are an optional visual source.
-The reusable operator entry is [Virtual DJ](DJ.md), with
-queue workflows, audience guidance and silent performance rehearsals.
+LARICS / LYRICS is a party desk for Spotify that runs on the party laptop. It
+shows a native qtra stage on the laptop's screen and serves a song request page
+for the guests' phones. Guests can search Spotify's catalogue, request a track,
+add a dedication, vote on the mood and talk to the live DJ. The stage reacts to
+the system audio, changes its geometry, and sends a robot across the screen
+with each new song and each new request. Photographs and stories from the
+LARICS Spomenar can be shown on the stage as well. The DJ's guide is
+[Virtual DJ](DJ.md): it describes how to keep the queue, how to respond to the
+audience and how to rehearse speech and karaoke without sound.
 
 ## Start the party
 
@@ -16,99 +18,125 @@ From the qtra repository:
 python3 booth/service/launch.py start --fullscreen
 ```
 
-The command reuses the running service, waiting up to 30 seconds for it to
-answer while it reloads its own code, and brings the party's modules up in
-the qtra host on its socket through `tools/agentctl.py up` with the party's
-manifest, `stage/modules.json`, starting a host when none runs there. A module
-whose build output changed since it was loaded is replaced in the running host
-and comes up with its state (see
+The command uses the request service if it is already running, and starts the
+service otherwise. A service that is reloading its own code answers late, so
+the command waits up to 30 seconds for it. The command then hands the party's
+manifest, `stage/modules.json`, to `tools/agentctl.py up`. `agentctl up` brings
+the party's modules up in the qtra host on the party's socket, and first starts
+a host if one is not running on that socket. A module whose build output
+contains different code from the generation loaded in the host is replaced in
+the running host and comes up with its state (see
 [replacing modules](docs/stage.md#replacing-modules-in-a-running-host)).
-Its JSON result gives the guest URL, service status and, under `stage.modules`,
-what was done with each module: `loaded`, `replaced` or `reused`.
-Phones must be on a network that can reach the laptop. Scan the QR on the display, or open the printed URL.
+The command prints a JSON result with the guest URL (`requestUrl`), the
+service's status and, under `stage.modules`, the action taken for each module:
+`loaded`, `replaced` or `reused`. The guests' phones must be on a network that
+can reach the laptop. Guests scan the QR code on the stage or open the printed
+URL.
 
-The laptop keeps its 600-pixel search and chat sidebar open, with 29-pixel text.
-Press **R** to focus the bottom Magic box, which accepts song searches or messages.
-Suggestions float over the conversation without moving it or the composer.
-Selecting a song turns that same box into an optional dedication; Cancel restores
-the search. Enter sends, and Shift+Enter adds a line. The labelled button also
-sends. **Escape** or the small × recalls the latest own message before acceptance;
-another draft is preserved. **F11** toggles fullscreen. A name and song dedication
-are optional. Read receipts and work outcomes are separate: active, waiting,
-blocked, completed and cancelled work have their own indicators.
+On the laptop, the stage keeps a sidebar for searches and chat open, 600 pixels
+wide, with 29-pixel text. Press **R** to focus the Magic box at the bottom of the
+sidebar. The box takes a song search or a message. Song suggestions appear over
+the conversation and do not move it or the box. When you select a song, the same
+box takes an optional dedication for it, and **Odustani od pjesme** returns to
+the search. Enter sends the text, and Shift+Enter starts a new line. The send
+button sends too, and its label tells whether it sends a message, a song or a
+command: **Pošalji poruku (Enter)**, **Pošalji pjesmu (Enter)** or **Izvrši
+naredbu (Enter)**. **Escape**, or the small × shown on your latest message,
+takes that message back while the DJ has not yet accepted it, and puts its text
+into the box; the draft that was in the box is kept, and **Vrati skicu** brings
+it back. **F11** switches fullscreen on and off. The name and the dedication are optional. A message shows
+two things separately: whether the DJ has read it, and the state of the DJ's
+work on it. Active, waiting, blocked, completed and cancelled work each have
+their own mark.
 
 ### Magic box commands
 
 On the laptop, text that starts with `/` is a command. Typing `/` lists every
-command, filtered as you type; diacritics are optional, the arrows move the
-highlight, **Tab** completes and **Enter** runs. A partial name or a highlighted
-row completes first. The transcript is also the commands' console: every run
-appears there between the messages, with its output and outcome, and the notice
-repeats only failures. A command that keeps working continues there while the
-box takes the next one. **Up** in an empty box recalls earlier commands.
-`//text` sends `/text` to the DJ as an ordinary message. The phone page has no
-commands.
+command, and the list narrows as you type; you can leave out the diacritics. The
+arrow keys move the highlight, **Tab** completes the highlighted command and
+**Enter** runs it. When you have typed only part of a name, or highlighted a
+row, **Enter** first completes the name. The chat transcript also serves as the
+commands' console: each command run appears there among the messages, with its
+output and its outcome, and the notice line repeats only the failures. A command
+that runs for a while goes on reporting there while you type the next one into
+the box. **Up** in an empty box brings back earlier commands. `//text` sends
+`/text` to the DJ as an ordinary message. The guest page on the phones does not
+take commands.
 
 | Group | Commands |
 | --- | --- |
-| Govor | `/posveta <tekst>`: a robot brings the dedication and the DJ speaks it over the song. `/reci <tekst>` (`/say`): speech. `/govor uključi\|isključi\|stanje`. `/vic`: a lab joke, spoken when speech is on; `/vic uključeno\|isključeno` switches the stage's own jokes when it has been quiet (the service's `autoJokes`) |
-| Prizor | `/natpis <tekst>`, `/robot <ime> [poruka]`, `/dostava [poruka]`, `/odbrojavanje [sekunde] [završni tekst]` (confetti at zero), `/slika [iduća\|prethodna\|uključi\|isključi\|stanje]` (`/foto`), `/stihovi`, `/pravila [tekst]` (the controller's rules) |
-| Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 10–100` (the robots' share of their largest size; like `/energija` it also takes a step from the value now, such as `+5` or `-`), `/efekt ništa\|sfera\|möbius\|mreža` |
-| Ples | `/ples <ples>\|auto\|zadrži`, the direct jumps `/disko`, `/trake`, `/konga`, `/stadion`, `/kolo`, `/tramvaj`, `/matrica`, `/matrica zumiraj uključeno\|isključeno` (the matrix board's enlarging), and `/konfeti` |
-| Reprodukcija | `/pauza`, `/dalje`, `/natrag`, with the same guards as Ctrl+P, Ctrl+N and Ctrl+B |
-| Razgovor | `/pjesma <upit>` searches the catalogue even when the text reads like a message; `/pomoć [naredba]` lists every command, or everything about one, in the console, and completes the command's name; `/postavi` lists the modules' settings with their values, and `/postavi ključ=vrijednost` sets one: `govor`, `vicevi`, `slike`, `stihovi` and `zumiranje`, each `uključeno\|isključeno`, with Tab completing the key and then the value |
+| Govor | `/posveta <tekst>`: a robot brings the dedication and the DJ speaks it over the song. `/reci <tekst>` (`/say`): the DJ speaks the text. `/govor uključi\|isključi\|stanje` turns speech on or off, or reports whether it is on. `/vic` shows a lab joke and speaks it when speech is on; `/vic uključeno\|isključeno` turns on or off the jokes that the stage tells by itself after it has been quiet for a while (the service's `autoJokes`) |
+| Prizor | `/natpis <tekst>`, `/robot <ime> [poruka]`, `/dostava [poruka]`, `/odbrojavanje [sekunde] [završni tekst]` (with confetti at zero), `/slika [iduća\|prethodna\|uključi\|isključi\|stanje]` (`/foto`) and `/stihovi`. `/pravila [tekst]` lists the controller's rules, or the rules that contain the text |
+| Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 10–100` (the robots' size as a percentage of their largest size; like `/energija`, it also takes a step from the current value, such as `+5` or `-`), `/efekt ništa\|sfera\|möbius\|mreža` |
+| Ples | `/ples <ples>\|auto\|zadrži` switches to a dance, lets the dances take turns again, or holds the current dance. `/disko`, `/trake`, `/konga`, `/stadion`, `/kolo`, `/tramvaj` and `/matrica` each switch straight to one dance, and the turns continue from it. `/matrica zumiraj uključeno\|isključeno` turns on or off the enlarging of the matrix board's active part. `/konfeti` fires the confetti cannons from both bottom corners |
+| Reprodukcija | `/pauza`, `/dalje` and `/natrag` are sent the same way as Ctrl+P, Ctrl+N and Ctrl+B: only one playback command can be pending at a time, and the command's run stays open until Spotify confirms or refuses it |
+| Razgovor | `/pjesma <upit>` searches the catalogue even when the text reads like a message. `/pomoć [naredba]` lists every command in the console, or everything about one command, and completes the command's name. `/postavi` lists the modules' settings with their values, and `/postavi ključ=vrijednost` sets one of them: `govor`, `vicevi`, `slike`, `stihovi` and `zumiranje`, each `uključeno\|isključeno`. Tab completes the key and then the value |
 | Konzola | `/povijest`, `/ponovi [#posao]`, `/prikaz sve\|razgovor\|konzola`, `/moduli`, `/ispiši <tekst>`, `/očisti`, `/kopiraj` |
 
-Speech needs `/govor uključi` and a playing song; without them the words still
-appear as a caption. Service commands use the local admin token, so they work
-only against the service on this laptop. The show macros (`/fešta`,
-`/rođendan <ime>`, `/refren`, `/val`, `/laku-noć`, `/dron-show`) come from
-`booth/plugins/magic-commands.json`; editing that file changes them
-immediately. See [the native stage reference](docs/stage.md#magic-box-commands)
-for the registry and the file format. The stage's shared actions go through its
-discrete-event controller, whose rules change while the stage runs when
-`booth/plugins/des-rules.json` is saved ([the party's controller](docs/controller.md)).
+The DJ speaks only when speech is on (`/govor uključi`) and a song is playing;
+otherwise the words still appear as a caption. The commands that call the
+service send the local admin token, so they work only with the service on this
+laptop. The show macros (`/fešta`, `/rođendan <ime>`, `/refren`, `/val`,
+`/laku-noć`, `/dron-show`) are defined in `booth/plugins/magic-commands.json`.
+The stage watches that file and replaces the macros whenever the file is saved.
+[The native stage reference](docs/stage.md#magic-box-commands) describes the
+command registry and the file's format. The stage's shared actions go through
+its discrete-event controller ([the party's controller](docs/controller.md)).
+The controller's rules are in `booth/plugins/des-rules.json`, and saving that
+file changes them while the stage runs.
 
-Speech is disabled on new installs until deliberately configured for a session.
-When enabled, a nonempty dedication must be prepared before its exact requested
-occurrence starts. Its lifecycle distinguishes prepared, queued, starting,
-speaking, completed, failed, cancelled and missed work. A missed opening remains
-missed; late synthesis does not revive the old dedication.
+### Speech
 
-The mixer follows the actual Spotify stream, ducks it by 10 dB, and restores its
-owned level after the phrase. Speech volume follows the original stream level
-and is capped below full volume. Speech lasts at most 12 seconds; long messages
-remain complete on screen and are shortened at word boundaries for speech.
-Empty dedications stay silent.
+Speech is off in a new state directory until the DJ turns it on, and the service
+keeps the setting in its database across restarts. With speech on, the service
+speaks a dedication only when its audio was prepared before the requested
+occurrence of the song started. The service records a dedication's state as
+prepared, queued, starting, speaking, completed, failed, cancelled or missed. A
+dedication whose audio was not ready when its song started, or whose song had
+already played for more than 12 seconds, is recorded as missed and stays
+missed: audio that is synthesized later is not spoken for that occurrence.
 
-Speech is spoken by Microsoft's neural Croatian voice `hr-HR-GabrijelaNeural`,
+The mixer finds Spotify's playing stream in PulseAudio and lowers it by 10 dB
+while the voice speaks. Afterwards it returns the stream to its earlier level.
+The voice plays at 87% of the volume of Spotify's stream, and at most at
+87% of full volume. A spoken line lasts at most 12 seconds: a longer message
+stays complete on screen, and the spoken line is cut at a word boundary. A
+dedication without text is not spoken.
+
+Microsoft's neural Croatian voice `hr-HR-GabrijelaNeural` speaks the lines,
 through the `edge_tts` package in the voice dependency folder. **Every
 spoken text, guest dedications and `/reci` lines included, is sent to
-Microsoft's online text-to-speech service.** edge_tts reaches it through the
-service behind Edge's Read Aloud, which is not an official API, so Microsoft can
-change or close it at any time. When edge_tts is missing, the network is down
-or the service fails, `espeak-ng` speaks the line instead. Each line in
-`speech-history.json` and each preparation in the state names its voice
-(`voice`) and, after a fallback, why the neural voice did not speak
-(`voiceFallback`).
+Microsoft's online text-to-speech service.** edge_tts reaches that service
+through the endpoint that Edge's Read Aloud uses. Microsoft does not offer that
+endpoint as an official API, so Microsoft can change or close it at any time.
+When edge_tts is missing, the network is down or the service fails, `espeak-ng`
+speaks the line instead. Each line in `speech-history.json` and each
+preparation in the state records the voice that spoke it (`voice`) and, after a
+fallback, why the neural voice did not speak (`voiceFallback`).
 
 Speech also uses `ffmpeg`, `pactl` and `paplay`. On this laptop, the eSpeak NG
 command is unpacked under `build/party-audio-deps/` of the main checkout
 (`booth/service/deps.py`) and uses the installed engine and Croatian voice
-data. On another desktop, install the normal eSpeak NG and PulseAudio command
-packages. Public state reports `speech.available`, `speech.enabled`,
-`speech.voice`, `speech.fallbackVoice` and the last result.
+data; the service uses it when the system does not have `espeak-ng`. On another
+desktop, install the ordinary eSpeak NG and PulseAudio command packages. The
+public state reports `speech.available`, `speech.enabled`, `speech.voice`,
+`speech.fallbackVoice` and the last result (`speech.last`).
 The DJ can turn spoken dedications off or on with
 `djctl.py configure --json '{"speechEnabled":false}'` (or `true`).
 
-The mixer follows the actual native Spotify stream and uses the same audio
-output. A song skip, pause or output change cancels speech and returns the owned
-stream level. A newer host volume change takes precedence. Persistent occurrence
-history prevents duplicate speech across restarts; the song already playing at
-startup stays silent. See [REHEARSAL.md](REHEARSAL.md) for guarded
-logic tests and actual file-only synthesis/mix measurements. Successful process
-completion, waveform quality and an observed audible performance are separate
-results.
+The voice plays on the audio output of Spotify's stream. A skip, a pause or a
+change of output cancels the speech and returns Spotify's stream to its earlier
+level. When someone else changes the volume of Spotify's stream meanwhile, the
+mixer leaves the new volume as it is. The service records each spoken
+occurrence in `speech-history.json`, so a dedication is not spoken twice across
+restarts. A dedication for the song that is already playing when the service
+starts is not spoken. [REHEARSAL.md](REHEARSAL.md) describes the logic tests
+and the measurements of synthesis and mixing. The logic tests run on fake
+playback while a guard blocks side effects, and the measurements are made on
+files without playing them. A process that exits successfully, a good waveform
+and a performance that someone has heard are three separate results.
+
+### Status, reload and stop
 
 ```sh
 python3 booth/service/launch.py status
@@ -119,72 +147,80 @@ python3 booth/service/launch.py stop
 ```
 
 `reload` puts a change to the service's Python code into the running service.
-The new code first runs once on a copy of the current state, in a separate
-process; if it cannot take over, the service keeps its current code and the
-command prints why. Otherwise the service finishes the requests it is serving,
-hands its in-memory state (guests, rate limits, searches, the DJ's presence,
-captions, the Spotify connection's identity) to the new code and executes it
-in the same process, on the same listening socket. Guests' requests wait for
-the third of a second this takes. While a dedication is being prepared or
-spoken, the service refuses the reload until it finishes. `/health` reports
-the process, its generation and the last refused reload.
+The new code is first run once in a separate process, where it builds the
+service from a copy of the current state. If that fails, the service keeps
+running its current code, and the command prints the reason. Otherwise the
+service finishes the requests it is serving and hands its in-memory state to the
+new code: the guests, the rate limits, the searches, the DJ's presence, the
+captions and the identity of the Spotify connection. It then executes the new
+code in the same process, on the same listening socket. The handover takes
+about a third of a second, and a guest's request that arrives meanwhile waits in
+the socket's queue. While speech has work in progress (a dedication that is queued or
+being spoken, or one that is being prepared or ready for a coming song), the
+service refuses the reload; run it again when that work has finished. `/health`
+reports the process ID and the generation, and `service.reloadError` describes
+the last reload that failed after the service had accepted it.
 
-`reload` then does the same for the window switcher that answers the stage's
-Ctrl+Tab (`window_toggle.py reload`), on its PID, lock and control socket; its
-result is under `windowToggle`. Its Ctrl+Tab and F11 grabs belong to its X
-connection, so the next generation grabs the Spotify windows again within a
-second.
+`reload` then does the same for the window switcher that handles the stage's
+Ctrl+Tab (`window_toggle.py reload`). The switcher keeps its PID, its lock and
+its control socket, and the command reports its result under `windowToggle`.
+The switcher's Ctrl+Tab and F11 grabs belong to its X connection, so the next
+generation grabs the keys on the Spotify windows again on its first refresh, as
+soon as it runs.
 
-`stop` stops the request service and releases its Spotify control connection.
-The qtra host keeps rendering; it may also contain other loaded modules. A
-restart preserves requests, chat and settings in SQLite. `--service-only`
-starts the request page without opening qtra. `--data` and `--port` select an
-alternative state directory and HTTP port.
+`stop` stops the request service and releases its connection to Spotify. The
+qtra host keeps rendering, and other modules may be loaded in it as well. The
+service keeps requests, chat and settings in SQLite, so a restart keeps them
+too. `--service-only` starts the request service and its page without the qtra
+stage. `--data` and `--port` select another state directory and HTTP port.
 
 ### Prerequisites
 
-Spotify should already be open on the intended desktop device; preserve its
-current play/pause state. The service
-prefers Spotify's own loopback debugging endpoint at port 9224. To enable it,
-quit Spotify normally and reopen it with:
+Spotify should already be open on the desktop device that plays the music.
+Leave it playing or paused as it is. The service first tries Spotify's own
+debugging endpoint on the loopback port 9224. To open that endpoint, quit
+Spotify normally and start it again with:
 
 ```sh
 spotify --remote-debugging-port=9224 --remote-debugging-address=127.0.0.1
 ```
 
-When that endpoint is unavailable, the service uses a signed-in Spotify browser
-tab through the existing CDP daemon at `http://127.0.0.1:7799`. Spotify Connect
-continues controlling the currently active playback device. Search navigates
-this controller tab to Spotify's normal search results. Keep the tab signed in
-and keep the CDP daemon available while this fallback is in use. The state
-reports `spotify.mode` as `native` or `native-via-web-controller`.
+When that endpoint is not available, the service controls Spotify through a
+signed-in Spotify tab in the browser, attached through the CDP daemon at
+`http://127.0.0.1:7799`. Spotify Connect then goes on controlling the playback
+device that is active. A search moves this tab to Spotify's ordinary search
+results. Keep the tab signed in and the CDP daemon running while the service
+controls Spotify this way. `spotify.mode` in the state is `native` for the
+debugging endpoint and `native-via-web-controller` for the browser tab.
 
-The controller discovers the running Spotify application's React service
-registry and uses its PlayerAPI. These application internals can change with a
-Spotify update. A failed connection is shown in the guest interface; queued
-requests are retained while the service reconnects. An ordinary observation
-does not create a controller tab. Use the explicit setup procedure in
-[Spotify transport](docs/spotify-transport.md) when recovery needs one.
+The service's bridge to Spotify (`booth/service/spotify_bridge.js`) finds the
+React service registry of the running Spotify application and uses its
+PlayerAPI. A Spotify update can change these internals. The guest page shows
+when the connection has failed, and the service keeps the queued requests while
+it reconnects. Reading Spotify's state does not open a controller tab; when
+recovery needs one, follow the setup procedure in
+[Spotify transport](docs/spotify-transport.md).
 
-Install the Python dependencies once per clone, into the ignored
-`build/party-deps` and `build/party-voice-deps` of its main checkout:
+Install the Python dependencies once per clone, into `build/party-deps` and
+`build/party-voice-deps` of the clone's main checkout (git ignores `build/`):
 
 ```sh
 python3 -m pip install --target build/party-deps -r booth/service/requirements.txt
 python3 -m pip install --target build/party-voice-deps -r booth/service/voice-requirements.txt
 ```
 
-The second folder holds the neural voice's `edge_tts` and its packages. Only the
-edge_tts process gets it on its import path, so they never take the place of
-the system's packages or the service's own.
+The second folder holds `edge_tts` for the neural voice, together with its
+dependencies. Only the edge_tts process has that folder on its import path, so its
+packages do not replace the system's packages or the service's own.
 
-`booth/service/deps.py` names both folders, and every worktree of the clone
-uses them: `launch.py` puts `build/party-deps` on the service's import path, the window toggle helper
-and the Spotify reconnect helper on their own, and the booth's ctest entries on
-their tests'. `BOOTH_PYTHON_DEPS` and `BOOTH_VOICE_DEPS` name other folders. To build
-the native modules, use the instructions in
-[booth/docs/stage.md](docs/stage.md). The show uses the existing
-system audio monitor and QtNetwork support.
+`booth/service/deps.py` defines where both folders are, and every worktree of
+the clone uses the folders of the main checkout. `launch.py` puts
+`build/party-deps` on the service's import path, the window toggle helper and
+the Spotify reconnect helper put it on their own, and the booth's ctest entries
+put it on their tests' import path. The environment variables
+`BOOTH_PYTHON_DEPS` and `BOOTH_VOICE_DEPS` select other folders.
+[booth/docs/stage.md](docs/stage.md) describes how to build the native modules.
+The stage needs the system's audio monitor and Qt's QtNetwork module.
 
 ## Working the desk
 
