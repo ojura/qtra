@@ -1,14 +1,16 @@
-// What a second adapter finds after the first one is gone.
+// This test checks the module records and bindings seen by a second adapter
+// after the first one is gone.
 //
-// A patched entry keeps its generations for the life of the process, and a
-// generation names the module that bound it. If the records of those modules
-// died with whoever loaded them, a binding could stay selected while nothing
-// could say whose it was or release it. That is the teardown case, and holding
-// two registries and hoping is not a proof of it.
+// A patched entry keeps its generations for the life of the process, and each
+// generation refers to the module that bound it. If the records of those
+// modules were destroyed with the adapter that loaded them, a binding could
+// stay selected although its owner could not be identified and the binding
+// could not be released. That is the teardown case, and the test checks it
+// with the first adapter destroyed, not with two registries held side by side.
 //
 // The widget is null throughout. Loading a module, looking one up and reading
-// what a patched entry holds never touch it, and constructing one here would
-// need a display for something none of these questions involve.
+// the contents of a patched entry do not touch the widget, and constructing
+// one here would need a display that these checks do not use.
 
 #include "cube_patches.h"
 #include "agent/build_id.h"
@@ -73,8 +75,8 @@ int main(int argc, char** argv)
               "the first adapter can find the registry's module");
         first.reset();
 
-        // The adapter is gone. The registry is process-lifetime, and a successor
-        // must see the same module record rather than a private copy.
+        // The adapter is gone. The registry lasts for the life of the process,
+        // and a successor must see the same module record, not a private copy.
         auto second = std::make_unique<CubePatches>(nullptr);
         const QJsonObject survivor = second->moduleStatus(loadedId);
         check(!survivor.isEmpty(), "a later adapter finds the same registry module");
@@ -87,8 +89,10 @@ int main(int argc, char** argv)
 
     std::printf("how a module was let in\n");
     {
-        // The module this test loads has no interface record, by design, so it
-        // loads only when the load says to take it unchecked, and says so.
+        // The module loaded by this test does not have an interface record, by
+        // design, so it loads only when the load accepts it unchecked, and
+        // both its record and its description report that it was admitted
+        // unchecked.
         runtime_agent::ModuleRegistry::LoadedModule* record = registry.module(loadedId);
         check(record != nullptr, "the module is still registered");
         if (record != nullptr) {
@@ -107,16 +111,18 @@ int main(int argc, char** argv)
     std::printf("a recorded module in a process that has no record of its own\n");
     {
         // This test binary is linked without the post-link step that records
-        // the host's interface, so a module's record has nothing to be compared
-        // with: it is refused, and the reason says what is missing.
+        // the host's interface, so the host does not have a record to compare
+        // a module's record with. The module is refused, and the reason says
+        // what is missing.
         QString missingError;
         runtime_agent::ModuleRegistry::LoadedModule* refused =
             registry.loadSnippet(QStringLiteral(RECORDED_MODULE_PATH), missingError);
         check(refused == nullptr, "it is refused without acceptUnchecked");
         check(missingError.contains(QLatin1String("contains no record of the interface")),
               qPrintable(missingError));
-        // Taken unchecked, it loads and says that it was let in without the
-        // comparison, on the wire as in the record.
+        // Taken unchecked, the module loads, and both its record and its
+        // description in the protocol report that it was admitted without the
+        // comparison.
         QString error;
         runtime_agent::ModuleRegistry::LoadedModule* taken =
             registry.loadSnippet(QStringLiteral(RECORDED_MODULE_PATH), error, {true, {}});
@@ -131,10 +137,11 @@ int main(int argc, char** argv)
 
     std::printf("one loaded object has one identity\n");
     {
-        // The loader keys objects by pathname and hands back the same handle for
-        // the same file, refcounted. Minting a second id for it would put two
-        // registry identities in front of one instance: one set of globals, one
-        // descriptor, and a release runnable once per id against shared state.
+        // The loader keys objects by pathname and hands back the same handle
+        // for the same file, refcounted. Giving the file a second id would put
+        // two registry identities in front of one instance: one set of
+        // globals, one descriptor, and a release that could run once per id
+        // against shared state.
         QString error;
         runtime_agent::ModuleRegistry::LoadedModule* again = registry.loadSnippet(modulePath, error, {true, {}});
         check(again != nullptr, "loading the same file again succeeds");
@@ -147,12 +154,13 @@ int main(int argc, char** argv)
         }
     }
 
-    // A binding made through one adapter, named and released through another.
+    // A binding made through one adapter is identified and released through
+    // another.
     //
-    // This is the case the whole ownership argument is about, and the version
-    // of it I wrote first proved nothing: it compared pristine to pristine,
-    // which two unrelated managers would also report, and it compared the
-    // registry with itself.
+    // The ownership rules rest on this case. Comparing two pristine states, or
+    // comparing the registry with itself, would pass for two unrelated
+    // managers as well, so the test makes a binding through the first adapter
+    // and reads it through the second.
     std::printf("a binding outlives the adapter that made it\n");
     {
         auto* entry = reinterpret_cast<void*>(&cube_step_builtin);
@@ -168,8 +176,9 @@ int main(int argc, char** argv)
         }
         const quint64 binderId = binder->id;
 
-        // Installed and selected directly, because going through the adapter
-        // would ask the manifest, and what is being tested is ownership.
+        // The binding is installed and selected directly, because going
+        // through the adapter would consult the manifest, and this test is
+        // about ownership.
         const runtime_agent::LiveTextWriteAdmission admission(
             runtime_agent::WriteAdmissionBasis::AlreadyQuiescent,
             "single-thread",
@@ -200,8 +209,8 @@ int main(int argc, char** argv)
 
             owner.reset();
 
-            // The adapter is gone. The binding is not, and neither is what is
-            // needed to say whose it is.
+            // The adapter is gone, but the binding remains, and so does the
+            // record that identifies its owner.
             auto successor = std::make_unique<CubePatches>(nullptr);
             const QJsonObject found = successor->patchStatus();
             check(found.value(QStringLiteral("entryState")).toString()
@@ -213,7 +222,8 @@ int main(int argc, char** argv)
             check(!successor->moduleStatus(binderId).isEmpty(),
                   "and can still look that module up");
 
-            // And can let it go, which needs the owner id to match.
+            // The successor can also release the binding, and the release
+            // needs the owner id to match.
             check(patches.unbind(binding.id, binderId, nativeError),
                   nativeError.empty() ? "and can release it" : nativeError.c_str());
             check(successor->patchStatus().value(QStringLiteral("mode")).toString()

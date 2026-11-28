@@ -1,7 +1,7 @@
-// A module that does nothing, for the test that asks whether a module outlives
-// the adapter that loaded it. Built twice: teardown_module without an
-// interface record, which the test loads unchecked, and recorded_module with
-// one (CMakeLists.txt).
+// A module whose run only completes with an empty result, for the test that
+// asks whether a module outlives the adapter that loaded it. It is built twice
+// (CMakeLists.txt): teardown_module, without an interface record, so the test
+// loads it unchecked, and recorded_module, with one.
 
 #include "agent/agent_abi.h"
 

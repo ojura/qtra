@@ -1,13 +1,15 @@
-// What destroying the agent does to module code that is still running.
+// This test checks what destroying the agent does to module code that is still
+// running.
 //
-// An executor runs a snippet wherever the application says, including a thread
-// of its own. So a snippet can be inside its run entry point at the moment the
-// agent is destroyed, holding a host whose callbacks reach agent state. Freeing
-// that state under running module code is worse than waiting for it, so
-// destruction waits.
+// An executor runs a snippet where the application chooses, including on a
+// thread of its own. So a snippet can be inside its run entry point at the
+// moment the agent is destroyed, holding a host whose callbacks reach agent
+// state. Freeing that state under running module code is worse than waiting
+// for the code to finish, so destruction waits.
 //
-// Its own binary. It destroys an agent and races threads against that, and a
-// process that has done so is not one other tests should share.
+// The test is a binary of its own: it destroys an agent and races threads
+// against the destruction, and other tests should not share a process that has
+// done that.
 
 #include "agent/module_registry.h"
 #include "agent/runtime_agent.h"
@@ -46,12 +48,12 @@ void check(const bool condition, const char* what)
     std::printf("  ok   %s\n", what);
 }
 
-// What the module exposes so this test can drive the race.
+// The functions exported by the module so this test can run the race.
 using BoolEntry = bool (*)();
 using VoidEntry = void (*)();
 
-// The process log, captured so the call made after teardown can be seen to have
-// reached it.
+// The process log is captured so the test can see that the call made after
+// teardown reached it.
 std::atomic<int> logLinesAfterTeardown{0};
 std::atomic<bool> countingLog{false};
 QtMessageHandler previousHandler = nullptr;
@@ -546,9 +548,9 @@ int main(int argc, char** argv)
     auto agent = std::make_unique<RuntimeAgent>(
         &root, QStringLiteral("/tmp/agent-lifetime-selftest-%1.sock").arg(::getpid()));
 
-    // Its own thread, which is the case this exists for: the callback does not
-    // run on the agent's thread, so it can still be inside the module when the
-    // agent is destroyed.
+    // The module runs on a thread of its own, the case this test exists for:
+    // the callback does not run on the agent's thread, so it can still be
+    // inside the module when the agent is destroyed.
     std::thread worker;
     const bool registered = agent->registerExecutor(
         QStringLiteral("worker"), [&worker](std::function<void()> call) {
@@ -562,8 +564,8 @@ int main(int argc, char** argv)
 
     check(agent->start(error), error.isEmpty() ? "the agent is listening" : qPrintable(error));
 
-    // Driven over the socket, because that is the path an application's snippet
-    // actually takes.
+    // The test sends its requests over the socket, because an application's
+    // snippet runs are requested that way.
     QLocalSocket client;
     client.connectToServer(agent->socketName());
     check(client.waitForConnected(5000), "a client connects");
@@ -579,7 +581,8 @@ int main(int argc, char** argv)
     client.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + "\n");
     check(client.waitForBytesWritten(5000), "the run request is sent");
 
-    // The agent schedules on its own thread, so let it.
+    // The agent schedules the run on its own thread, so the test waits up to
+    // ten seconds for the module to be entered.
     const auto enteredBy = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (!isInside() && std::chrono::steady_clock::now() < enteredBy) {
         application.processEvents();
@@ -587,8 +590,8 @@ int main(int argc, char** argv)
     }
     check(isInside(), "the module is inside its run entry point");
 
-    // The race, in the order it has to happen: destruction starts and blocks,
-    // this releases the module, destruction returns.
+    // The race must happen in this order: destruction starts and blocks, this
+    // thread releases the module, and destruction returns.
     std::atomic<bool> destructionStarted{false};
     std::atomic<bool> destructionReturned{false};
     std::atomic<bool> stillBlockedWhileInside{false};
@@ -628,14 +631,16 @@ int main(int argc, char** argv)
 
     std::printf("a reply sent after the client has gone\n");
     {
-        // runtime_agent.h line 82 says a handler may answer later than it is
-        // called. So a handler can hold what it needs to answer with across a
-        // disconnect, and the client it names can be deleted in between:
-        // removeClient calls deleteLater, and the deletion runs on a later turn
-        // of the event loop, which is exactly where a deferred reply also runs.
+        // The comment on registerCommand in runtime_agent.h says that a
+        // handler may answer later than it is called. A handler can therefore
+        // keep the data for its answer across a disconnect, and the client
+        // identified by that data can be deleted in between: removeClient
+        // calls deleteLater, and the deletion runs on a later turn of the
+        // event loop, the kind of turn where a deferred reply also runs.
         //
-        // Holding a raw socket across that is a use-after-free the API invites.
-        // Client keeps a QPointer, so the reply has something to find gone.
+        // Holding a raw socket across that would let the reply write into
+        // freed memory. Client keeps a QPointer, so the reply finds that the
+        // socket is gone.
         QObject replyRoot;
         auto replying = std::make_unique<RuntimeAgent>(
             &replyRoot, QStringLiteral("/tmp/agent-lifetime-reply-%1.sock").arg(::getpid()));
@@ -647,7 +652,7 @@ int main(int argc, char** argv)
             QStringLiteral("test.answerLater"), {},
             [&](RuntimeAgent::Client client, const QJsonValue& requestId,
                 const QJsonObject&) {
-                held = client;          // kept deliberately, which is the point
+                held = client;          // kept on purpose, to answer after the disconnect
                 heldId = requestId;
                 handlerRan = true;
             });
@@ -677,22 +682,22 @@ int main(int argc, char** argv)
             caller.disconnectFromServer();
         }
 
-        // The socket is deleted here, not when disconnect was called. Draining
-        // deferred deletes is what makes this the real case rather than a
-        // simulation of it.
+        // The socket is deleted here, not when disconnect was called. The test
+        // drains the deferred deletes, so the socket is really deleted before
+        // the late reply.
         for (int turn = 0; turn < 50; ++turn) {
             application.processEvents(QEventLoop::AllEvents, 5);
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         }
 
-        // Answering now. There is nobody to answer, and the point is that this
-        // returns rather than writing into freed storage.
+        // The handler answers now, when the caller is gone. The call must
+        // return without writing into freed storage.
         replying->sendSuccess(held, heldId, QJsonObject{{QStringLiteral("late"), true}});
 
-        // Reaching this line at all is half the result, and under a sanitizer
-        // it is the whole of it. The other half is that the agent is still
-        // itself afterwards, which a fresh caller getting a real answer shows
-        // and a bare "it did not crash" does not.
+        // Reaching this line shows that the late reply did not crash the
+        // process, and under a sanitizer it also shows that the reply did not
+        // touch freed memory. The test also checks that the agent still works:
+        // a fresh caller must get a real answer.
         handlerRan = false;
         QLocalSocket after;
         after.connectToServer(replying->socketName());
@@ -711,20 +716,21 @@ int main(int argc, char** argv)
         }
         check(handlerRan, "and dispatches it");
 
-        // The reply is read back and checked exactly, not merely awaited.
+        // The reply is read back and compared exactly with the expected reply.
         //
-        // This is a liveness check and it detects the wrong way round: a write
-        // into storage that has already been freed and reused can leave a fresh
-        // caller working perfectly, so serving one proves nothing about the
-        // write. What it can do is aim where a stray write would most likely
-        // land. The freed socket's memory is most plausibly taken by the next
-        // connection's own objects, so the frame that connection receives is
-        // where corruption would surface first, and requiring the exact id and
-        // payload is stricter than requiring that something arrived.
+        // This check shows that the agent still serves callers, and it does
+        // not rule out a stray write: a write into freed and reused storage
+        // can leave a fresh caller working perfectly. The check looks where a
+        // stray write would most likely end up. The next connection's own
+        // objects most likely reuse the freed socket's memory, so corruption
+        // would show first in the frame that connection receives, and
+        // requiring the exact id and payload catches more than requiring that
+        // something arrived.
         replying->sendSuccess(held, heldId, QJsonObject{{QStringLiteral("late"), false}});
 
-        // Events share this stream, and one arrives on connect, so the reply is
-        // the line carrying this request's id rather than the first line read.
+        // Events share this stream, and one arrives on connect, so the reply
+        // is the line that contains this request's id, not the first line
+        // read.
         QByteArray stream;
         QJsonObject reply;
         const auto readBy = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -758,10 +764,11 @@ int main(int argc, char** argv)
 
     std::printf("something already at the socket path\n");
     {
-        // Starting used to clear whatever was in the way. A socket path is
-        // ordinary filesystem namespace, so what is in the way can be a file
-        // somebody wants, and an agent that deletes it to get its own listener
-        // has destroyed data to start faster.
+        // Starting at a path that holds a regular file is refused, and the
+        // file is left as it was. A socket path is ordinary filesystem
+        // namespace, so the thing in the way can be a file that somebody
+        // wants, and an agent that deleted it to get its own listener would
+        // destroy data to start faster.
         const QString occupied =
             QStringLiteral("/tmp/agent-lifetime-occupied-%1").arg(::getpid());
         {
@@ -792,11 +799,12 @@ int main(int argc, char** argv)
 
     std::printf("the path replaced while the agent held it\n");
     {
-        // Teardown removes the pathname it bound. Between listen and
-        // destruction that path can be unlinked and something else put there,
-        // and removing it then deletes a file the agent never owned. Unlike the
-        // startup case there is nothing to refuse: from inside, deleting looks
-        // like cleaning up after itself.
+        // Teardown removes the pathname bound by the agent. Between listen and
+        // destruction, that path can be unlinked and something else put there,
+        // and removing the path then deletes a file that was never the
+        // agent's. Unlike the startup case, the agent does not have a request
+        // to refuse here: from inside, deleting the file looks like cleaning
+        // up after itself.
         const QString path =
             QStringLiteral("/tmp/agent-lifetime-replaced-%1.sock").arg(::getpid());
         QFile::remove(path);
@@ -806,13 +814,14 @@ int main(int argc, char** argv)
         QString why;
         check(held->start(why), why.isEmpty() ? "an agent binds the path" : qPrintable(why));
 
-        // Who can reach it, asked of the socket rather than of the code.
+        // The test reads the mode of the socket node itself to see who can
+        // reach the socket.
         //
-        // The listener chmods the node before listening, to keep the promise
-        // README and docs/protocol.md both make about this being reachable only
-        // by its own user. Every test here connects as that user, so a socket
-        // opened to the world would pass all of them; the mode is the only
-        // thing that says otherwise.
+        // The listener chmods the node before listening, so the socket is
+        // reachable only by its own user, as README and docs/protocol.md both
+        // promise. Every test here connects as that user, so a socket opened
+        // to everyone would pass all of them, and only the mode shows the
+        // difference.
         {
             struct stat bound {};
             const QByteArray encoded = QFile::encodeName(path);

@@ -1,11 +1,12 @@
-// A module that is still running when the agent is destroyed, and one that
-// calls back after it.
+// A module that is still running when the agent is destroyed, and that calls
+// back after the agent is gone.
 //
-// The host ABI says agent_context and the callbacks last for the life of the
-// process, and sanctions keeping a copy of the host with invocation_context
-// cleared so a module can log or emit from a callback later. Those two promises
-// are what this exercises: a run that is still inside the module when the agent
-// goes away, and a saved host used once it has.
+// The host ABI states that agent_context and the callbacks last for the life
+// of the process, and it allows a module to keep a copy of the host with
+// invocation_context cleared, so the module can log or emit from a callback
+// later. This module exercises those two promises: a run that is still inside
+// the module when the agent goes away, and a saved host used after the agent
+// is gone.
 
 #include "agent/agent_abi.h"
 
@@ -15,17 +16,18 @@
 
 namespace {
 
-// Set once run() has been entered, so a test can destroy the agent at the
-// moment module code is on a stack rather than hoping to hit the window.
+// Set once run() has been entered, so a test can destroy the agent while
+// module code is on a stack, without relying on timing.
 std::atomic<bool> inside{false};
 
 // Cleared by the test to let run() finish.
 std::atomic<bool> held{true};
 
-// What run() saw, kept so the test can ask afterwards.
+// Set when run() reaches its end, so the test can ask afterwards.
 std::atomic<bool> finished{false};
 
-// The host, minus the invocation, which is what the ABI says may be kept.
+// A copy of the host without the invocation context, as the ABI allows a
+// module to keep.
 RuntimeAgentHost saved{};
 std::atomic<bool> savedIsSet{false};
 
@@ -43,8 +45,8 @@ void run(const RuntimeAgentHost* host)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
-    // Still inside the module, so anything the host frees on the way out would
-    // be freed under this.
+    // The thread is still inside the module, so memory freed by the host on
+    // the way out would be freed under this code.
     if (host->log != nullptr) {
         host->log(host->agent_context, 0, "lifetime module finishing");
     }
@@ -72,7 +74,7 @@ RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet_init()
     return &descriptor;
 }
 
-// The handles the test drives this with.
+// Functions called by the test to control this module.
 RUNTIME_AGENT_EXPORT bool lifetimeModuleIsInside()
 {
     return inside.load(std::memory_order_acquire);
@@ -96,8 +98,8 @@ RUNTIME_AGENT_EXPORT void lifetimeModuleHoldNext()
     finished.store(false, std::memory_order_release);
 }
 
-// Uses the saved host after the agent is gone, which the ABI sanctions and
-// which must not reach freed storage.
+// Uses the saved host after the agent is gone. The ABI allows this, and the
+// call must not reach freed storage.
 RUNTIME_AGENT_EXPORT bool lifetimeModuleCallAfterwards()
 {
     if (!savedIsSet.load(std::memory_order_acquire) || saved.log == nullptr) {

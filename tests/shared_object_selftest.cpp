@@ -1,14 +1,14 @@
-// The index of shared objects (include/agent/shared_object.h) stays right
-// whatever a module's teardown disconnects: a join ends when its keeper is
-// destroyed and an entry when its object is, also after a wildcard
-// disconnect() on the keeper or on the object, which cuts the connections to
-// their destroyed() signal; a keeper that is a widget-like owner, which
-// deletes its children before it emits destroyed(), ends its join as well; and
-// an entry deleted first takes the guard it left on its object with it.
+// The index of shared objects (include/agent/shared_object.h) stays correct
+// after a module's teardown cuts any of its connections. A join ends when its
+// keeper is destroyed, and an entry ends when its object is destroyed, also
+// after a wildcard disconnect() on the keeper or on the object cuts the
+// connections to their destroyed() signal. A keeper that is a widget-like
+// owner deletes its children before it emits destroyed(), and it ends its join
+// as well. An entry deleted first also removes its guard from its object.
 //
-// This executable has no record step, so its joins are at an identity that
-// was never written ("unrecorded:"), which the join warns about; the index
-// treats them like any other.
+// This executable does not have a record step, so its joins are at an identity
+// that was never written ("unrecorded:"). The join warns about that, and the
+// index treats such joins like any other.
 #include "agent/shared_object.h"
 
 #include <QCoreApplication>
