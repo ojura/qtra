@@ -522,11 +522,15 @@ printed in the book; the PDF numbers its pages differently.
 | `GET /api/search?q=...` | `{tracks:[{id,uri,title,artist,album,artUrl,durationMs}],error?}` |
 | `POST /api/search/describe` with `{guestId,requestId,text}` | `{search:{id,text,status:"pending"\|"resolved",tracks:[],note}}` |
 | `GET /api/search/describe?id=...` | The same result of the descriptive search; resolved tracks are in the catalogue format |
+| `POST /api/search/cancel` with `{searchId}` | `{searchId,cancelRequested:true}`; the stage ignores the answer |
 | `POST /api/request` with `{requestId,uri,requestedBy,dedication}` | The request's status, either at the top level or inside `request` |
 | `GET /api/chat?after=...` | `{messages:[{id,role,name,text,createdAt,status,readAt,acceptedAt,work}],withdrawnMessageIds:[],dj:{status,lastSeen,messageWork}}` |
 | `POST /api/message` with `{guestId,name,text,requestId,source:"native"}` | `{message:{id,role,name,text,createdAt}}` |
 | `POST /api/message/recall` with `{guestId,messageId}` | `{recalled:{id,text,requestId}}`; a retry of a successful recall returns the same result |
 | Authenticated `POST /api/admin/playback` with `{paused,expectedCurrentUid,expectedDeviceId,source:"native"}` | `{ok,action:"setPaused",paused,changed,device,status}`; a failure reports `dispatched` |
+| Authenticated `POST /api/admin/skip` with `{direction:"next"\|"previous",expectedCurrentUid,expectedDeviceId,source:"native"}` | `{ok,action:"skip",direction,changed,outcome,fromUid,toUid,device,before,dispatchedAt,status}`; a failure reports `dispatched` |
+| Authenticated `POST /api/admin/karaoke` with `{command:"stage",active,trackUri}`, where `trackUri` is sent only while the panel is active | `{externalKaraoke:{next,current,previous,tracks,stage:{active,trackUri,fresh}}}` |
+| Authenticated `POST /api/admin/configure` with one of `speechEnabled`, `autoJokes` or `bookEnabled`, or `{}` to read the settings | `{requestUrl,bookEnabled,autoJokes,speech}` |
 
 The `RequestDesk` constructor receives the native API's base URL, so the desk
 has the URL before it becomes visible and makes its first fetch. The search

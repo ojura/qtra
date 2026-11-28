@@ -34,10 +34,11 @@ For each event delivered by the listener, the agent does the following:
 
 - `chat`: a guest sent a message. Read it, record a work entry when it asks for work, and answer it within the same minute; handle a song request in the message as the next item describes. The guest's read receipt shows whether the message is marked read. `dj.py inbox` shows the latest messages and marks the guests' messages among them as read (`--peek` shows them without marking). Any other admin request that includes `readThrough` also marks the guests' messages up to that ID as read, and a reply sent as in [DJ.md](DJ.md#stay-present-and-respond-quickly) includes it. A message answered by a reply without `readThrough` stays at "delivered" until the inbox is read.
 - `request`, `queued`, `queue_retry`, `queue_uncertain`, `queue_restored`, `removed`: a guest requested a song, or the service reports what happened to a request. Acknowledge a new request with its stable request ID, then fit it into the next two or three songs. Inspect an uncertain addition, and never send it again.
-- `search_description`: a guest asked the DJ to find a song from a description. Resolve it with exact catalogue tracks or a clarifying note.
+- `search_description`: a guest asked the DJ to find a song from a description. Resolve it with exact catalogue tracks or a clarifying note. A `search_resolved` event records each resolution, with the description's `id` and the resolved `uris`.
 - `track`, `queue_changed`, `playback`: the song, the queue or the playback state changed. Plan the front of the queue again and check whether a dedication or a karaoke turn is due.
 - `spotify`: the connection to Spotify changed. Check the status before any queue or transport write.
-- `message_recalled`, `mood`, `scene`, `karaoke`, `audio_act`, `work_changed`, `command`: these give context for the decisions above. The listener already leaves recalled messages out of its output.
+- `test_message`: a caller sent a message declared as a test. The service stores it with the role `test`, outside the guests' ordinary messages, so it is not a guest's request.
+- `reply`, `message_recalled`, `mood`, `scene`, `karaoke`, `audio_act`, `work_changed`, `command`: these give context for the decisions above. A `reply` event contains each stored DJ reply. The listener already leaves recalled messages out of its output.
 
 ## The live loop
 
