@@ -1,24 +1,26 @@
 // Opens one side of the cube and puts a spring-loaded head inside it.
 //
-// paintGL() draws the cube with a hardcoded glDrawArrays(GL_TRIANGLES, 0, 36),
-// so a single face cannot be dropped from outside. This snippet keeps a copy of
-// the chosen face's six vertices and overwrites them with zeros, which makes
-// that face's two triangles rasterize degenerate. The other five faces still
-// come from the widget's own buffer and are untouched.
+// paintGL() draws the cube with glDrawArrays(GL_TRIANGLES, 0, 36), and the
+// vertex count is compiled into that call, so code outside the widget leaves
+// out a single face by changing the face's vertices, unless it replaces
+// paintGL(). This snippet keeps a copy of the chosen face's six vertices and
+// overwrites them with zeros, so the face's two triangles are degenerate and
+// are not rasterized. The other five faces still come from the widget's own
+// buffer, unchanged.
 //
 // With the face gone the cube is an open shell, and backface culling would let
-// the camera see straight through it, so this draws the interior itself: five
-// inset inner walls in the widget's own face colors, and a rim around the
-// opening so the wall has visible thickness.
+// the camera see straight through it, so the snippet draws the interior
+// itself: five inset inner walls in the widget's own face colors, and a rim
+// around the opening so the wall has visible thickness.
 //
 // The head stays inside until the open side turns toward the camera. The dot
-// product of the open face's normal with the direction to the camera drives the
-// spring's extension, so it pops out as the side comes around and retracts as
-// it leaves. Each pass that brings the head fully out emits one jack.popped
-// event.
+// product of the open face's normal with the direction to the camera sets the
+// target of the spring's extension, so the head pops out as the side comes
+// around and retracts as it leaves. Each pass that brings the head fully out
+// emits one jack.popped event.
 //
 // {"side": "front|back|left|right|top|bottom"} chooses the face, default front.
-// {"restore": true} puts the sixth face back.
+// {"restore": true} or {"remove": true} puts the sixth face back.
 //
 // The head is a mass on a spring, and these retune it while it runs:
 //   {"zeta": 0.14}             the damping ratio; sets the damping from the
@@ -33,8 +35,9 @@
 //                              s-plane, and each tuning's response from rest
 //                              side by side; false takes them away
 // A request that does not take the jack off also installs it. Every reply
-// carries the tuning and what it makes of the head as a second-order system:
-// natural frequency, damping ratio, poles and the overshoot of a unit step.
+// contains the tuning and the head's behaviour under it as a second-order
+// system: the natural frequency, the damping ratio, the poles and the
+// overshoot of a unit step.
 // After each pass of the open side a jack.peaked event reports how far the
 // first swing went, as a peak and as overshoot past fully out.
 
@@ -82,30 +85,30 @@ constexpr float popTravel = 2.45F;
 constexpr float springTwistTurns = 0.85F;
 
 // The extension does not follow the open side directly. It is a mass on a
-// spring pulled toward that target, which is what makes the head overshoot and
-// rebound instead of arriving and stopping. The default stiffness sets the
+// spring pulled toward that target, and the spring makes the head overshoot
+// and rebound instead of arriving and stopping. The default stiffness sets the
 // bounce rate near 1.25 Hz; the default damping is about a seventh of critical,
 // so each swing keeps roughly 40% of the last one and the head is still
 // bouncing for about as long as the open side stays pointed at the camera.
 //
-// The overshoot limit only exists to stop a step change in the target throwing
-// the head clear of the scene. Clamping kills the swing, so it sits above any
-// overshoot the default damping produces.
+// The overshoot limit only stops a step change in the target from throwing
+// the head clear of the scene. Clamping ends the swing, so the limit sits
+// above any overshoot produced by the default damping.
 constexpr float defaultStiffness = 62.0F;
 constexpr float defaultDamping = 2.2F;
 constexpr float maxOvershoot = 1.75F;
 constexpr float maxFrameSeconds = 0.05F;
 
-// How hard the target is allowed to hit the oscillator. Overshoot and ringing
-// duration are both set by the damping ratio, so trading one against the other
-// there is not possible; easing the target in instead reduces the size of the
-// first swing and leaves the decay alone.
+// This limits how hard the target hits the oscillator. The damping ratio
+// sets both the overshoot and the duration of the ringing, so changing the
+// damping changes both together; easing the target in reduces the size of the
+// first swing and leaves the decay as it is.
 constexpr float defaultSmoothingSeconds = 0.18F;
 
 // The integrator is semi-implicit Euler with a step of at most maxFrameSeconds.
 // With stiffness k, damping c and step h it is stable while k*h^2 + 2*c*h < 4
-// and c*h < 2. A requested tuning is held inside these limits, which keep that
-// true at the longest step: 200 * 0.05^2 + 2 * 30 * 0.05 = 3.5.
+// and c*h < 2. A requested tuning is held inside these limits, and the limits
+// keep that true at the longest step: 200 * 0.05^2 + 2 * 30 * 0.05 = 3.5.
 constexpr float minStiffness = 1.0F;
 constexpr float maxStiffness = 200.0F;
 constexpr float maxDamping = 30.0F;
@@ -116,7 +119,7 @@ constexpr float eyeRadius = 0.075F;
 constexpr float noseRadius = 0.062F;
 
 // One face of the widget's cube: six vertices at this offset in its buffer, and
-// the per-face color those vertices carry.
+// the per-face color of those vertices.
 struct CubeFace {
     QVector3D normal;
     QVector3D color;
@@ -153,8 +156,8 @@ void main()
 
 // The view transform is a pure translation, so a normal rotated by the model
 // matrix is already in view space and (0, 0, 1) points at the camera. That
-// second term keeps the inside of the box lit whenever it is being looked into,
-// which a fixed light direction alone does not.
+// second term keeps the inside of the box lit whenever someone looks into it;
+// a fixed light direction alone would not.
 constexpr auto jackFragmentShader = R"glsl(
 #version 330 core
 in vec3 shadingNormal;
@@ -175,8 +178,8 @@ void main()
 )glsl";
 
 struct JackState {
-    // The context the GL objects below belong to. They exist in no other, so a
-    // frame drawn by a different context must be left alone.
+    // The GL objects below exist only in this context, so a frame drawn by
+    // another context must be left alone.
     QOpenGLContext* owner = nullptr;
     QOpenGLShaderProgram program;
 
@@ -200,21 +203,21 @@ struct JackState {
     QByteArray stashKey;
     QByteArray claimKey;
 
-    // Copied from the host, which documents agent_context as valid for the
-    // lifetime of the process. The draw hook outlives the invocation.
+    // Copied from the host. The host documents agent_context as valid for the
+    // life of the process, and the draw hook outlives the invocation.
     void* agentContext = nullptr;
     void (*emitEvent)(void*, const char*, const char*) = nullptr;
     // Each pass of the open side past the camera is one swing out of the box.
     // A pass starts when the head rises past halfway after being back in the
-    // box. Ringing carries it up and down several times while it settles, and
-    // all of that belongs to the same pass and counts as at most one pop.
+    // box. Ringing moves it up and down several times while it settles; all of
+    // that belongs to the same pass and counts as at most one pop.
     bool backInTheBox = true;
     bool poppedThisPass = false;
     unsigned int passCount = 0;
     unsigned int popCount = 0;
 
-    // Where the head actually is, as opposed to where the open side says it
-    // should be. Integrated every frame.
+    // The head's actual position, as opposed to the target set by the open
+    // side. It is integrated every frame.
     float extension = 0.0F;
     float extensionVelocity = 0.0F;
     float smoothedTarget = 0.0F;
@@ -229,8 +232,8 @@ struct JackState {
 JackState* jack = nullptr;
 QMetaObject::Connection drawConnection;
 
-// Per unit mass. Kept outside JackState so a retuning made while the jack is
-// off applies when it goes back on.
+// The values are per unit mass. The tuning is kept outside JackState, so a
+// retuning made while the jack is off applies when it goes back on.
 struct Tuning {
     float stiffness = defaultStiffness;
     float damping = defaultDamping;
@@ -238,15 +241,16 @@ struct Tuning {
 };
 Tuning tuning;
 
-// Shown while a request asks for them; fed from the draw hook.
+// The charts are shown while a request asks for them, and the draw hook
+// passes them their samples.
 QPointer<response_chart::Charts> charts;
 
 void removeCharts()
 {
     if (charts != nullptr) {
         charts->hide();
-        // Released modules stay mapped, so the deferred delete still finds
-        // this module's code.
+        // The host keeps released modules mapped, so the deferred delete still
+        // finds this module's code.
         charts->deleteLater();
         charts = nullptr;
     }
@@ -270,9 +274,10 @@ void pushVertex(std::vector<float>& out,
                            color.x(), color.y(), color.z()});
 }
 
-// Corners must be given in cyclic order around the quad. Reversing the cycle
-// when it winds the wrong way is what keeps every face of this mesh visible
-// under the widget's GL_BACK culling without having to hand-order nine quads.
+// Corners must be given in cyclic order around the quad. The function reverses
+// a cycle that winds the wrong way, so every face of this mesh stays visible
+// under the widget's GL_BACK culling, and the nine quads do not have to be
+// ordered by hand.
 void addQuad(std::vector<float>& out,
              const QVector3D& a,
              QVector3D b,
@@ -289,7 +294,7 @@ void addQuad(std::vector<float>& out,
     }
 }
 
-// Two unit axes spanning the plane of a face.
+// Returns two unit axes spanning the plane of a face.
 void spanningAxes(const QVector3D& normal, QVector3D& u, QVector3D& v)
 {
     u = std::abs(normal.z()) > 0.5F ? QVector3D(1.0F, 0.0F, 0.0F) : QVector3D(0.0F, 0.0F, 1.0F);
@@ -304,7 +309,7 @@ float extentAlong(const QVector3D& direction, const QVector3D& openNormal)
     return QVector3D::dotProduct(direction, openNormal) > 0.5F ? outerHalf : innerHalf;
 }
 
-// Five inset inner walls plus a rim framing the opening.
+// Builds five inset inner walls and a rim framing the opening.
 void buildShell(std::vector<float>& out, const int openFace)
 {
     const QVector3D openNormal = cubeFaces[static_cast<std::size_t>(openFace)].normal;
@@ -348,8 +353,8 @@ void buildShell(std::vector<float>& out, const int openFace)
     rimQuad(-outerHalf, -innerHalf, -innerHalf, innerHalf);
 }
 
-// A helix swept with a circular cross-section, built along +Z. Rebuilt every
-// frame because stretching the spring moves every point on it.
+// Builds a helix swept with a circular cross-section, along +Z. It is rebuilt
+// every frame because stretching the spring moves every point on it.
 void buildSpring(std::vector<float>& out, const float length, const float phase)
 {
     out.clear();
@@ -367,8 +372,8 @@ void buildSpring(std::vector<float>& out, const float length, const float phase)
                                             springRadius * std::cos(angle) * turns,
                                             length)
                                       .normalized();
-        // (frameU, frameV, tangent) is right-handed, which is what makes the
-        // index winding below come out counter-clockwise seen from outside.
+        // (frameU, frameV, tangent) is right-handed, so the index winding below
+        // comes out counter-clockwise as seen from outside.
         const QVector3D frameU =
             QVector3D::crossProduct(tangent, QVector3D(0.0F, 0.0F, 1.0F)).normalized();
         const QVector3D frameV = QVector3D::crossProduct(tangent, frameU).normalized();
@@ -435,8 +440,8 @@ void drawJackInTheBox(CubeWidget* cube)
     }
     QOpenGLFunctions* functions = context->functions();
 
-    // The same model and view paintGL() just used, read from the widget's own
-    // private state so the interior tracks the cube exactly.
+    // The model and view matrices are the same as in paintGL(), read from the
+    // widget's own private state, so the interior follows the cube exactly.
     QMatrix4x4 rotation;
     rotation.rotate(cube->m_angleDegrees, QVector3D(cubeSpinAxis[0], cubeSpinAxis[1], cubeSpinAxis[2]));
 
@@ -447,7 +452,8 @@ void drawJackInTheBox(CubeWidget* cube)
     view.translate(0.0F, 0.0F, -cubeViewDistance);
     const QMatrix4x4 viewProjection = cube->m_projection * view;
 
-    // How squarely the open side faces the camera, which is what drives the pop.
+    // How squarely the open side faces the camera; this sets the target of the
+    // pop.
     const QVector3D openNormal = cubeFaces[static_cast<std::size_t>(jack->openFace)].normal;
     const QVector3D faceNormal = rotation.mapVector(openNormal).normalized();
     const QVector3D faceCenter = QVector3D(0.0F, 0.0F, -cubeViewDistance)
@@ -458,8 +464,8 @@ void drawJackInTheBox(CubeWidget* cube)
     jack->program.bind();
     jack->program.setUniformValue("normalMatrix", model.normalMatrix());
 
-    // The interior carries the widget's current tint, so it stays part of the
-    // same object while a patch animates the cube's color.
+    // The interior takes the widget's current tint, so it looks like part of
+    // the same object while a patch animates the cube's color.
     jack->program.setUniformValue("mvp", viewProjection * model);
     jack->program.setUniformValue("baseColor", cube->m_tint);
     jack->program.setUniformValue("ambient", 0.30F);
@@ -500,8 +506,9 @@ void drawJackInTheBox(CubeWidget* cube)
     }
 
     // The coil twists as it travels and holds still once it stops travelling.
-    // Driving the phase from elapsed time instead would keep it turning on the
-    // spot at full stretch, which reads as a spinning prop and not a spring.
+    // Computing the phase from elapsed time would keep the coil turning on the
+    // spot at full stretch, and that looks like a spinning prop and not a
+    // spring.
     const float length = retractedLength + popTravel * jack->extension;
     buildSpring(jack->springVertices, length, jack->extension * springTwistTurns * 2.0F * pi);
     jack->springBuffer.bind();
@@ -517,9 +524,9 @@ void drawJackInTheBox(CubeWidget* cube)
     functions->glDrawElements(GL_TRIANGLES, jack->springIndexCount, GL_UNSIGNED_SHORT, nullptr);
     jack->springArray.release();
 
-    // The head lags whatever the spring under it is doing, so its tilt comes
-    // from that same motion: it leans through the bounce and is exactly still
-    // once the spring is.
+    // The head lags the motion of the spring under it, so its tilt comes from
+    // that same motion: it leans through the bounce and is exactly still once
+    // the spring is.
     const float headZ = -innerHalf + 0.06F + length + headRadius * 0.72F;
     const float wobble = std::clamp(jack->extensionVelocity * 6.5F, -16.0F, 16.0F);
 
@@ -562,10 +569,11 @@ void drawJackInTheBox(CubeWidget* cube)
         jack->measuringPeak = true;
         jack->peak = jack->extension;
     }
-    // Report only the arrival, so this stays a rare event and not a per-frame
-    // stream. Reported off the head's own position, so the event marks it
-    // arriving and not the side merely coming around. A heavily damped head
-    // on a fast cube can turn back short of fully out, and that pass has no pop.
+    // Report only the arrival, so the event stays rare and does not become a
+    // per-frame stream. The report is based on the head's own position, so the
+    // event marks the head's arrival and not merely the side coming around. A
+    // heavily damped head on a fast cube can turn back before it is fully out,
+    // and that pass does not pop.
     if (jack->extension > 0.97F && !jack->backInTheBox && !jack->poppedThisPass) {
         jack->poppedThisPass = true;
         ++jack->popCount;
@@ -611,16 +619,16 @@ double rounded(const double value, const double scale = 1000.0)
     return std::round(value * scale) / scale;
 }
 
-// The tuning, and what it makes of the head as a second-order system with the
-// target as its input: x'' = k (r - x) - c x'.
+// Returns the tuning and the head's behaviour under it as a second-order
+// system with the target as its input: x'' = k (r - x) - c x'.
 QJsonObject describeTuning()
 {
     const double k = tuning.stiffness;
     const double c = tuning.damping;
     const double naturalRate = std::sqrt(k);
     double zeta = c / (2.0 * naturalRate);
-    // The damping is a float, so a ratio of 1 asked for comes back a hair
-    // either side of it, which would split the double pole.
+    // The damping is a float, so a requested ratio of 1 comes back a hair
+    // above or below 1, and that would split the double pole.
     if (std::abs(zeta - 1.0) < 1e-5) {
         zeta = 1.0;
     }
@@ -647,8 +655,8 @@ QJsonObject describeTuning()
     };
 }
 
-// Applies the tuning fields of a request. False, with a reason, when one of
-// them is not a number; nothing is changed then.
+// Applies the tuning fields of a request. Returns false, with a reason, when
+// one of them is not a number, and then leaves the tuning as it was.
 bool retune(const QJsonObject& request, QString& error)
 {
     Tuning next = request.value(QStringLiteral("defaultTuning")).toBool() ? Tuning{} : tuning;
@@ -680,15 +688,16 @@ bool retune(const QJsonObject& request, QString& error)
     return true;
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* host, QString& error)
 {
-    // No list of sibling snippets to switch off first. Whether this region is
-    // already taken is a question about records, asked below, and it is
-    // answerable about a module this one has never heard of. Naming the other
-    // mesh replacements by their menu action would mean every snippet knowing
-    // every other one, growing as the square of their number, and still not
-    // accounting for a snippet written later.
+    // The install does not switch other snippets off first. Whether this
+    // region is already taken is a question about the records, asked below,
+    // and the records answer it for any module, including modules unknown to
+    // this snippet. Referring to the other mesh replacements by their menu
+    // actions would make every snippet know every other one, so the number of
+    // references would grow as the square of the number of snippets, and a
+    // snippet written later would still be missed.
 
     auto* state = new JackState();
     state->owner = QOpenGLContext::currentContext();
@@ -782,9 +791,9 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
         state->sphereIndexBuffer.destroy();
     };
 
-    // Keep the chosen face's own six vertices so it can come back, then collapse
-    // them to a point. paintGL()'s 36-vertex draw still runs; those two
-    // triangles just cover no pixels.
+    // Keep a copy of the chosen face's own six vertices so the face can come
+    // back, then collapse them to a point. paintGL()'s 36-vertex draw still
+    // runs, and those two triangles do not cover any pixel.
     const int byteOffset = openFace * cubeFloatsPerFace * static_cast<int>(sizeof(float));
     std::vector<float> savedFace(cubeFloatsPerFace);
     cube->m_vertexBuffer.bind();
@@ -799,10 +808,11 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
         return false;
     }
 
-    // Ask the records, not the vertex values. A claim overlapping this face
-    // means something is displacing it right now, whether that is a whole-mesh
-    // replacement or another face-sized one; overlap is arithmetic, so the two
-    // sizes compare directly instead of one being invisible to the other.
+    // Ask the records and not the vertex values. A claim that overlaps this
+    // face means that another module displaces it right now, whether a
+    // replacement of the whole mesh or another one of face size. The overlap
+    // is computed from offsets and lengths, so displacements of the two sizes
+    // are compared directly, and each one sees the other.
     const int offsetFloats = openFace * cubeFloatsPerFace;
     cube_mesh::Claim claim;
     if (cube_mesh::overlappingClaim(host, offsetFloats, cubeFloatsPerFace, claim)) {
@@ -818,12 +828,12 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
     }
 
 
-    // Backstop behind the claim query, answering a different question. The
-    // claim says who owns the region; the values say whether it is displaced
-    // right now. Install needs both, because a claim can be absent while the
-    // region is still collapsed: a release that could not recover the
-    // originals leaves exactly that state, and saving those zeros as the
-    // originals is how the face is lost for good.
+    // This check backs up the claim query and answers a different question.
+    // The claim tells who owns the region, and the values tell whether it is
+    // displaced right now. The install needs both, because a claim can be
+    // absent while the region is still collapsed: a release that could not
+    // recover the originals leaves exactly that state, and saving those zeros
+    // as the originals would lose the face for good.
     if (cube_mesh::anyFaceCollapsed(savedFace)) {
         cube->m_vertexBuffer.release();
         destroyBuffers();
@@ -833,29 +843,31 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
                                "zeros would record the loss as the originals");
         return false;
     }
-    // The stash holds the only copy, and this module's own restore reads it
-    // back from there. Keeping a private duplicate as well would make the bytes
-    // other code depends on a copy nobody here exercises, and a saved copy
-    // nobody reads is one nobody notices going wrong.
+    // The stash holds the only copy, and this module's own restore reads the
+    // copy back from there. With a private duplicate as well, the bytes used
+    // by other code would be a copy unused by this module, and an error in an
+    // unread copy goes unnoticed.
     //
-    // The entry means what the displacement currently in effect displaced, not
-    // the oldest value ever seen, so an install overwrites it. Replaying a
-    // first-ever copy over a later legitimate edit would revert that edit
-    // silently. The host refuses the overwrite if the entry belongs to another
-    // snippet, so this cannot take one that is not its to take.
+    // The entry holds the bytes displaced by the displacement now in effect,
+    // not the oldest value ever seen, so an install overwrites it. Writing a
+    // first-ever copy back over a later legitimate edit would revert that
+    // edit, and the revert would not be reported. The host refuses the
+    // overwrite if the entry belongs to another snippet, so this module cannot
+    // take an entry that belongs to another.
     //
-    // No null check on the stash callbacks. A host without them presents a
-    // shorter struct, so those fields would be whatever sits after it in
-    // memory, making the test one that reads past the end of the struct and
-    // passes on garbage. The RUNTIME_AGENT_ABI check at the top of run() rules
-    // that host out, and the loader refuses the module before it gets here.
+    // The code does not check the stash callbacks for null. A host without
+    // them has a shorter struct, so those fields would be whatever lies after
+    // the struct in memory, and a null check would read past the end of the
+    // struct and pass on garbage. The RUNTIME_AGENT_ABI check at the top of
+    // run() rules that host out, and the loader refuses the module before it
+    // gets here.
     state->stashKey = cube_mesh::regionKey(offsetFloats, cubeFloatsPerFace);
     state->claimKey = cube_mesh::claimKey(offsetFloats, cubeFloatsPerFace);
-    // A refused deposit is a refused install. The host rejects an overwrite of
-    // an entry another snippet owns, and carrying on would displace the region
-    // while the recorded originals belonged to somebody else: the record would
-    // then describe a displacement that never happened and miss the one that
-    // did.
+    // When the host refuses the deposit, the install is refused too. The host
+    // rejects an overwrite of an entry owned by another snippet, and going on
+    // would displace the region while the recorded originals belonged to
+    // someone else: the record would then describe a displacement that never
+    // happened and miss the one that did.
     if (host->stash_put(host->agent_context,
                         state->stashKey.constData(),
                         savedFace.data(),
@@ -872,8 +884,9 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
                     .arg(QString::fromUtf8(state->stashKey));
         return false;
     }
-    // The claim exists only while the displacement does, which is what stops
-    // the persisting byte record from blocking every later install.
+    // The claim exists only while the displacement does. The byte record
+    // persists, and the short-lived claim keeps it from blocking every later
+    // install.
     const char marker = 1;
     host->stash_put(host->agent_context, state->claimKey.constData(), &marker, 1, 1);
 
@@ -891,8 +904,8 @@ bool installJack(CubeWidget* cube, const int openFace, const RuntimeAgentHost* h
     return true;
 }
 
-// Needs the widget's OpenGL context to be current. The note says what happened
-// to the face, which is not always "put back".
+// The widget's OpenGL context must be current. The note reports what happened
+// to the face, and that is not always "put back".
 void removeJack(CubeWidget* cube, const RuntimeAgentHost* host, QString& note)
 {
     QObject::disconnect(drawConnection);
@@ -906,11 +919,12 @@ void removeJack(CubeWidget* cube, const RuntimeAgentHost* host, QString& note)
                                                  savedFace.data(),
                                                  faceBytes);
 
-    // Replay only onto the displacement this entry describes. If the face is no
-    // longer the zeros this module wrote, something else has legitimately
-    // changed it since, and writing the saved bytes over that would revert
-    // someone else's work. This is the install guard again, run at the other
-    // end: it is what makes an entry that persists safe to keep around.
+    // Write the saved bytes back only onto the displacement described by this
+    // entry. If the face no longer holds the zeros written by this module,
+    // something else has legitimately changed it since, and writing the saved
+    // bytes over that would revert someone else's work. This is the install's
+    // check again, run at the other end, and it makes an entry that persists
+    // safe to keep.
     std::vector<float> current(cubeFloatsPerFace);
     cube->m_vertexBuffer.bind();
     const bool readBack = cube->m_vertexBuffer.read(byteOffset, current.data(),
@@ -929,18 +943,18 @@ void removeJack(CubeWidget* cube, const RuntimeAgentHost* host, QString& note)
     }
     cube->m_vertexBuffer.release();
 
-    // The claim goes only when the displacement is actually over, which is not
-    // the same as this function having run. Restored, or the region no longer
-    // holding the zeros this module wrote: either way nothing of ours is in
-    // effect. But when the originals could not be recovered and the region is
-    // still collapsed, the displacement is very much still in effect, and
-    // dropping the claim would announce a free region that is not free. The
-    // next module to take it would then save those zeros as the originals.
+    // The claim is dropped only when the displacement is over, and that is not
+    // the same as this function having run. When the face was restored, or
+    // when the region no longer holds the zeros written by this module, the
+    // displacement made by this module has ended. When the originals could
+    // not be recovered and the region is still collapsed, the displacement is
+    // still in effect, and dropping the claim would report a free region that
+    // is not free; the next module to take it would then save those zeros as
+    // the originals.
     //
-    // The bytes are never dropped here. Deciding this restore worked takes an
-    // observation this module cannot make about itself, and dropping them would
-    // destroy the only good copy at exactly the moment a bad restore made it
-    // matter.
+    // This function does not drop the bytes. Whether this restore worked has
+    // to be checked from outside this module, and dropping the bytes would
+    // destroy the only good copy exactly when a bad restore made it important.
     const bool displacementOver = !stillCollapsed || stashed == faceBytes;
     if (displacementOver) {
         host->stash_drop(host->agent_context, jack->claimKey.constData());
@@ -972,7 +986,7 @@ void syncToggleAction()
 }
 
 // Returns false only when an install was asked for and failed. On removal the
-// message carries what became of the face, not an error.
+// message reports what became of the face, and it is not an error.
 bool setJackEnabled(CubeWidget* cube,
                     const bool enabled,
                     const RuntimeAgentHost* host,
@@ -996,12 +1010,12 @@ void ensureToggleAction(CubeWidget* cube, const RuntimeAgentHost* host)
     if (toggleAction != nullptr) {
         return;
     }
-    // Keep the whole host by value instead of picking fields out of it. The
-    // callbacks are the host's own functions and agent_context is documented as
-    // valid for the life of the process; only invocation_context belongs to the
-    // call that is ending, so that is the one field cleared. Rebuilding a
-    // partial struct here instead would leave the newer callbacks null while
-    // struct_size claimed they were there.
+    // Keep a copy of the whole host instead of picking fields out of it. The
+    // callbacks are the host's own functions, and agent_context is documented
+    // as valid for the life of the process; only invocation_context belongs to
+    // the call that is ending, so it is the one field cleared. A partial
+    // struct rebuilt here would leave the newer callbacks null while its
+    // struct_size reported them as present.
     RuntimeAgentHost menuHost = *host;
     menuHost.invocation_context = nullptr;
 
@@ -1011,14 +1025,15 @@ void ensureToggleAction(CubeWidget* cube, const RuntimeAgentHost* host)
         QStringLiteral("&Jack in the box"),
         QStringLiteral("Ctrl+Shift+J"),
         [cube, menuHost](const bool enabled) {
-            // The menu runs on the GUI thread with no current context, and both
-            // installing and removing need one, so the work waits for a frame.
-            // A caller that already has a context current gets it immediately.
+            // The menu runs on the GUI thread without a current context, and
+            // installing and removing both need one, so the work is queued for
+            // the next frame. When the cube's own context is already current,
+            // the change runs at once.
             if (scene_toggle::ownContextIsCurrent(cube)) {
                 QString reason;
                 if (!setJackEnabled(cube, enabled, &menuHost, reason)) {
-                    // Otherwise a refused install is only a checkbox snapping
-                    // back, with the reason discarded.
+                    // Without the log entry, a refused install would only show
+                    // as a checkbox snapping back, and the reason would be lost.
                     menuHost.log(menuHost.agent_context, RUNTIME_AGENT_LOG_WARNING,
                                  reason.toLocal8Bit().constData());
                 }
@@ -1047,16 +1062,18 @@ int faceIndexFromName(const QString& name, bool& recognized)
     return 0;
 }
 
-// Takes the opening and everything in it back off, putting the widget's own
-// face vertices back. Declared in the descriptor so a caller can ask whether
-// this module can be released, and get an error, not silence, when it cannot.
+// release() removes the opening and everything in it and puts the widget's
+// own face vertices back. The descriptor declares it, so a caller can ask
+// whether this module can be released and gets an error, and not silence,
+// when it cannot be.
 //
-// Destroying the GL objects needs this widget's context current, which the
-// render executor runs it under, inside the cube's paint (when the context is
-// current is scene_toggle.h's to say). Deferring the work to the next frame would
-// let this report completion before the face is back, and a handover sequenced
-// on that completion would hand the next generation the zeroed vertices. So
-// this refuses instead of deferring.
+// Destroying the GL objects needs this widget's context current. The render
+// executor runs release() inside the cube's paint, where the context is
+// current (ownContextIsCurrent in scene_toggle.h tells when it is). Deferring
+// the work to the next frame would let release() report completion before the
+// face is back, and a handover ordered after that completion would hand the
+// next generation the zeroed vertices. So release() refuses when the context
+// is not current, and it does not defer.
 void release(const RuntimeAgentHost* host)
 {
     if (host == nullptr || host->abi_version != RUNTIME_AGENT_ABI) {
@@ -1129,7 +1146,8 @@ void run(const RuntimeAgentHost* host)
                             QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
     };
 
-    // restore always takes it off; toggle flips whichever way it currently is.
+    // restore (or remove) always removes the jack, and toggle switches it to
+    // the other state.
     const bool takeOff = request.value(QStringLiteral("restore")).toBool()
         || request.value(QStringLiteral("remove")).toBool()
         || (request.value(QStringLiteral("toggle")).toBool() && jack != nullptr);
@@ -1170,7 +1188,8 @@ void run(const RuntimeAgentHost* host)
     }
     rememberedFace = requestedFace;
 
-    // The charts belong to an installed jack, so this runs once it is in.
+    // The charts belong to an installed jack, so this runs once the jack is
+    // installed.
     const auto applyChart = [&request, cube] {
         if (!request.contains(QStringLiteral("chart"))) {
             return;
