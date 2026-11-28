@@ -1,23 +1,23 @@
-// Drives the cube from whatever the machine is playing.
+// Animates the cube to whatever the machine is playing.
 //
-// This snippet uses both of the application's execution seams at once, because
-// the two halves of the effect belong to different ones:
+// This snippet changes the application in two places at once, because the two
+// halves of the effect are computed in different places:
 //
-//   - The cube's own angle, tint and scale are produced by the step function
-//     the widget calls once per animation tick. Writing m_tint from a draw hook
-//     would achieve nothing: advanceAnimation() overwrites all three from the
-//     step's output before the next paintGL() reads them. So the beat-driven
-//     punch and colour flash replace the step function.
+//   - The step function produces the cube's own angle, tint and scale, and the
+//     widget calls it once per animation tick. Writing m_tint from a draw hook
+//     would have no effect: advanceAnimation() overwrites all three from the
+//     step's output before the next paintGL() reads them. The beat's punch and
+//     colour flash therefore come from a replacement step function.
 //   - The shared scene (include/demo/scene.h) prepares the geometry once
-//     after paintGL() has drawn the cube, then draws its glows in clipped
-//     view-depth intervals.
-//     Cube and actor depth therefore occlude rings and particles consistently.
+//     after paintGL() has drawn the cube, and then draws the glows in clipped
+//     intervals of view depth, so the depth of the cube and of the actors hides
+//     rings and particles consistently.
 //
-// The audio itself is captured and analysed on a separate thread; see
-// audio_analysis.h for why that thread is never joined.
+// The audio itself is captured and analysed on a separate thread;
+// audio_analysis.h explains why that thread is not joined.
 //
-// {"toggle": true} flips it, {"restore": true} takes it off, and the Cube menu
-// gets a "Beat visualizer" entry like the other scene snippets.
+// {"toggle": true} switches it on or off, {"restore": true} removes it, and
+// the Cube menu gets a "Beat visualizer" entry like the other scene snippets.
 
 #include "agent/drawing_generation.h"
 #include "audio_draw.h"
@@ -58,75 +58,78 @@ extern qtra::drawing::Runtime drawing;
 
 constexpr float pi = 3.14159265358979323846F;
 
-// The shockwave rings lie in the plane perpendicular to the axis the cube
-// turns about, so they read as coming off its own motion, not pasted over the
-// top of it. Normalized here because building that plane's basis needs a unit
-// vector, which is not something the widget owes anyone.
+// The shockwave rings lie in the plane perpendicular to the cube's spin axis,
+// so they look like they come off the cube's own motion, not like they are
+// pasted over it. The axis is normalized here because building that plane's
+// basis needs a unit vector, and the widget's constant is not normalized
+// (cube_widget.h).
 const QVector3D spinAxis = QVector3D(cubeSpinAxis[0], cubeSpinAxis[1], cubeSpinAxis[2]).normalized();
 
 constexpr int barCount = audio_analysis::bandCount;
 
-// Radii are given in the vertical half-frame at the cube's depth, which is
+// Radii are given in units of the vertical half-frame at the cube's depth,
 // 5.4 * tan(22.5 deg) = 2.237 world units. The horizontal half-frame is that
 // times the aspect ratio, so a ring drawn with x scaled by the aspect is a
 // circle on screen and uses the width and the height equally. A circle in world
 // units would instead be limited by the height and leave the sides empty.
 constexpr float ringInnerRadius = 1.42F;
 constexpr float barMaxLength = 0.74F;
-// Wide enough that the ring reads as separate bars, not a filled annulus with
-// a bumpy edge.
+// Wide enough that the ring looks like separate bars and not like a filled
+// annulus with a bumpy edge.
 constexpr float barGapDegrees = 1.05F;
 
-// The cube is +/-1 with a half-diagonal of sqrt(3), which fills 77% of the
-// vertical half-frame and leaves nothing to draw a rig in. The visualizer
-// reframes the shot: the cube sits at this scale while the effect is on, and
-// the kick punch rides on top of it.
+// The cube spans +/-1 with a half-diagonal of sqrt(3). That fills 77% of the
+// vertical half-frame and leaves too little room to draw a rig in. The
+// visualizer therefore reframes the shot: the cube sits at this scale while
+// the effect is on, and the kick's punch is added on top.
 constexpr float cubeBaseScale = 0.72F;
 
-// Kick onsets throw a ring; everything else sheds a shell. Splitting them that
-// way is what gives the two light temperatures something to mean.
+// Kick onsets throw a ring, and every other onset sheds a shell. That split
+// gives the two light temperatures a meaning.
 constexpr int maxShockwaves = 3;
 constexpr int ringSegments = 72;
 
 constexpr int maxShells = 4;
 constexpr float shellFrom = 1.06F;
 // At full inflation the shell's half-diagonal is shellTo * cubeBaseScale *
-// sqrt(3), which is 2.12 against a 2.24 half-frame, so a shell finishes inside
-// the frame. One clipped by the frame edge reads as a cage around the scene,
-// not a skin the cube shed.
+// sqrt(3) = 2.12 against a half-frame of 2.24, so a shell finishes inside the
+// frame. A shell clipped by the frame edge would look like a cage around the
+// scene and not like a skin shed by the cube.
 constexpr float shellTo = 1.70F;
 
 constexpr int particleCount = 320;
 
-// The cube rests dimmer than the application draws it, and every onset snaps it
-// to full. A beat then lights the cube up. Resting at full, it could only make
-// an already-bright cube slightly brighter.
+// The cube rests dimmer than the application draws it, and every onset snaps
+// it to full. A beat then lights the cube up. With a full resting tint, a beat
+// could only make an already bright cube slightly brighter.
 constexpr float tintRest = 0.82F;
 constexpr float tintSleep = 0.55F;
 
-// Underdamped, about 4 Hz with a damping ratio of 0.35: the peak lands roughly
-// 60 ms after the hit, it dips once below rest, and it has settled by 450 ms.
+// The spring is underdamped, about 4 Hz with a damping ratio of 0.35: the peak
+// comes roughly 60 ms after the hit, the scale dips once below rest, and it
+// has settled by 450 ms.
 constexpr float scaleFrequency = 26.0F;
 constexpr float scaleStiffness = scaleFrequency * scaleFrequency;
 constexpr float scaleDamping = 2.0F * 0.35F * scaleFrequency;
 
 // ---------------------------------------------------------------------------
-// Shared between the step function and the draw hook.
+// State shared by the step function and the draw hook.
 //
 // Both run on the GUI thread, the step from the animation timer and the draw
-// from paintGL(), so plain globals need no synchronisation between them. The
-// analyzer is the one thing crossing threads and it has its own mutex.
+// from paintGL(), so plain globals do not need synchronisation between them.
+// The analyzer is the only object used from two threads, and it has its own
+// mutex.
 // ---------------------------------------------------------------------------
 
 std::shared_ptr<audio_analysis::Analyzer> analyzer;
 
-// The step function is a bare C function pointer with no user data, so what it
-// needs has to live somewhere it can reach without one.
+// The step function is a bare C function pointer without user data, so its
+// state has to be in a global.
 struct StepDrive {
-    // Scale is a spring, not a decaying envelope. A decaying envelope
-    // peaks in the same frame as the hit and only ever falls, which reads as a
-    // step; a spring given a velocity overshoots, dips once below rest and
-    // settles, which reads as something being struck.
+    // The scale follows a spring, not a decaying envelope. A decaying
+    // envelope peaks in the same frame as the hit and then only falls, and
+    // that looks like a step; a spring given a velocity overshoots, dips once
+    // below rest and settles, and that looks like something being struck.
     float scaleOffset = 0.0F;
     float scaleVelocity = 0.0F;
 
@@ -149,9 +152,9 @@ struct Shockwave {
     float decayRate = 1.3F;
 };
 
-// A wireframe copy of the cube, frozen at the angle and scale it had when the
-// onset landed, inflating away from it. The parent keeps turning inside, so the
-// gap between shell and cube is the time since that beat made visible.
+// A wireframe copy of the cube, frozen at the cube's angle and scale at the
+// moment of the onset, inflating away from the cube. The cube keeps turning
+// inside, so the gap between shell and cube shows the time since that beat.
 struct Shell {
     float elapsed = 0.0F;
     float lifespan = 0.55F;
@@ -166,21 +169,22 @@ struct Particle {
     QVector3D position;
     QVector3D velocity;
     float brightness = 0.0F;
-    // Its own resting radius, not a shared one. A single target radius for the
-    // whole field pulls the seeded volume into one thin shell within seconds,
-    // and a shell projects to a bright rim at the edges of frame, not to dust
-    // in a room.
+    // Each particle has its own resting radius. A single target radius for
+    // the whole field would pull the seeded volume into one thin shell within
+    // seconds, and a shell projects to a bright rim at the edges of the frame
+    // and not to dust in a room.
     float homeRadius = 2.5F;
     float phase = 0.0F;
-    // Its own rate as well as its own phase. One shared frequency reads as the
-    // whole field breathing together; sparkle needs them independent.
+    // Each particle has its own rate as well as its own phase. One shared
+    // frequency would look like the whole field breathing together; a sparkle
+    // needs the particles to be independent.
     float twinkleRate = 2.7F;
 };
 
-// One vertex format for every triangle this draws. Positions are already in
-// view space, so the only transform left is the projection: the bars want to
-// face the camera and the rings want to sit in a world-space plane, and doing
-// both on the CPU means one buffer and one draw call instead of two of each.
+// One vertex format for every triangle drawn by this snippet. Positions are
+// already in view space, so the only transform left is the projection: the
+// bars face the camera and the rings sit in a world-space plane, and computing
+// both on the CPU takes one buffer and one draw call instead of two of each.
 using Vertex = audio_acts::Vertex;
 
 struct PointVertex {
@@ -277,17 +281,18 @@ struct VizState {
     float lastKickAt = -10.0F;
     float roomLight = 0.0F;
 
-    // The step function owns the cube's own state; this is only what the drawn
-    // layers need.
+    // The step function owns the cube's own state; these fields hold only the
+    // state needed by the drawn layers.
     std::uint64_t seenBeats = 0;
     std::uint64_t seenKicks = 0;
     float flash = 0.0F;
 
     std::chrono::steady_clock::time_point lastFrame = std::chrono::steady_clock::now();
 
-    // The binding the host gave us, and what it displaced. Releasing the
-    // binding is what puts things back: the host decides what the entry names
-    // afterwards, so a replacement bound after this one is not overwritten.
+    // The binding made by the host for this module, and the displaced
+    // function. Releasing the binding restores the entry: the host decides
+    // afterwards which function is reached through the entry, so a
+    // replacement bound after this one is not overwritten.
     std::uint64_t binding = 0;
     void* previousStep = nullptr;
 
@@ -306,8 +311,9 @@ bool emitBeatEvents = true;
 enum class VisualStyle { Ring, City, Waterfall };
 VisualStyle visualStyle = VisualStyle::Ring;
 QString visualStateFile;
-// The dotted path, inside that file, of the field that names the style, such
-// as "scene.audioStyle". The caller that owns the file's format supplies it.
+// The dotted path, inside that file, of the field that contains the style's
+// name, such as "scene.audioStyle". The caller that owns the file's format
+// supplies the path.
 QString visualStyleKey;
 QString visualStateError;
 std::chrono::steady_clock::time_point nextStyleRead{};
@@ -328,8 +334,8 @@ bool selectStyle(const QString& name)
     return true;
 }
 
-// Writes the handover again once this generation has come up; defined with the
-// handover below.
+// Writes the handover again once this generation has come up. It is defined
+// with the handover below.
 void keepHandoverCurrent();
 
 void readVisualState()
@@ -363,8 +369,8 @@ void readVisualState()
         return;
     }
     visualStateError.clear();
-    // The handover names the style this generation draws, which the state
-    // file has just changed.
+    // The handover contains the style drawn by this generation, and the state
+    // file has just changed that style.
     if (visualStyle != before) keepHandoverCurrent();
 }
 
@@ -373,10 +379,11 @@ void readVisualState()
 // ---------------------------------------------------------------------------
 
 // The cube's six faces are fully saturated primaries and are meant to stay the
-// only real colour on screen. So nothing drawn around it gets a hue of its own:
-// everything is near-white light at one of two temperatures, warm amber for
-// low-frequency events and ice blue for high ones. The scene then reads as the
-// cube being lit, not as more coloured objects competing with it.
+// only real colour on screen. So the elements drawn around it do not get hues
+// of their own: everything is near-white light at one of two temperatures,
+// warm amber for low-frequency events and ice blue for high ones. The scene
+// then looks like the cube being lit, and not like more coloured objects
+// competing with it.
 QVector3D lightTemperature(const float centroid)
 {
     const QVector3D amber(1.00F, 0.78F, 0.54F);
@@ -385,11 +392,12 @@ QVector3D lightTemperature(const float centroid)
     return amber * (1.0F - blend) + ice * blend;
 }
 
-// The same two temperatures for the layers that are drawn dim. Additive light
-// at low alpha over near-black loses its hue: both of the pair above land on
-// grey, one warm and one cool, and the code stops being legible. Pulling the
-// dim end toward saturation restores the distinction, and it is how hot metal
-// behaves anyway, so it reads as physics instead of a correction.
+// The same two temperatures for the layers drawn dim. Additive light at low
+// alpha over near-black loses its hue: both colours above end up grey, one
+// warm and one cool, and the colour code becomes unreadable. Pulling the dim
+// end toward saturation restores the distinction. Hot metal also glows more
+// saturated when it is dimmer, so the result looks like physics and not like
+// a correction.
 QVector3D ambientTemperature(const float centroid)
 {
     const QVector3D amber(1.00F, 0.62F, 0.28F);
@@ -419,14 +427,15 @@ CubeStepOutput audioStep(const CubeStepInput* input) noexcept
     }
 
     if (haveAudio) {
-        // Onsets, not levels. Bass energy is present almost continuously in
-        // most material, so driving the scale from it gives a cube that is
-        // always slightly wrong and never visibly hits anything. A kick onset
-        // is a discrete event, and a spring struck by one reads as rhythm.
+        // The scale reacts to onsets and not to levels. Bass energy is present
+        // almost all the time in most music, so a scale computed from it gives
+        // a cube that is always slightly off its rest size and never visibly
+        // hits anything. A kick onset is a discrete event, and a spring struck
+        // by one looks like rhythm.
         if (frame.kickCount != drive.seenKicks) {
             drive.seenKicks = frame.kickCount;
-            // Shaped so a weak hit barely registers and a strong one lands.
-            // Unshaped, every hit arrives at much the same size.
+            // The curve makes a weak hit barely visible and a strong one clear.
+            // Without it, every hit would arrive at much the same size.
             const float shaped = std::pow(std::clamp(frame.kickStrength / 1.5F, 0.0F, 1.0F), 1.4F);
             drive.scaleVelocity += 0.6F + 4.8F * shaped;
         }
@@ -435,23 +444,24 @@ CubeStepOutput audioStep(const CubeStepInput* input) noexcept
             const float amount = std::clamp(0.4F + 0.6F * frame.beatStrength, 0.0F, 1.6F);
             // Slight overshoot past full on the hardest hits only.
             drive.tintLevel = std::max(drive.tintLevel, 1.0F + 0.14F * std::max(amount - 1.0F, 0.0F));
-            // A velocity kick, never a jump in angle. Snapping the angle reads
-            // as a dropped frame; adding to the rate reads as eagerness.
+            // The beat adds to the angular velocity and does not jump the
+            // angle. A jump in the angle looks like a dropped frame, and an
+            // increase in the rate looks like eagerness.
             const float centroidWeight = 0.35F + 0.65F * frame.beatCentroid;
             drive.spinBoost = std::max(drive.spinBoost, 110.0F * std::min(amount, 1.2F) * centroidWeight);
             drive.silentSeconds = 0.0F;
         }
-        // Slow, so it reads as the piece having a colour and not as another
-        // thing flickering.
+        // The colour changes slowly, so it looks like the piece of music has a
+        // colour, and not like one more thing flickering.
         const float target = std::clamp(frame.bass - frame.treble * 0.8F, -1.0F, 1.0F);
         drive.warmth += (target - drive.warmth) * std::min(1.0F, delta * 1.2F);
 
         drive.silentSeconds = frame.silent ? drive.silentSeconds + delta : 0.0F;
     }
 
-    // Nothing playing for two seconds dims the cube and lets it slow down. The
-    // first onset after that snaps it back, so the wake-up is a moment the
-    // scene gets for free, with nothing scripting it.
+    // Two seconds of silence dim the cube and let it slow down. The first
+    // onset after that snaps it back, so the scene gets its wake-up for free,
+    // without a script.
     const float sleepTarget = drive.silentSeconds > 2.0F ? 1.0F : 0.0F;
     drive.sleepiness += (sleepTarget - drive.sleepiness) * std::min(1.0F, delta * 1.4F);
 
@@ -463,7 +473,7 @@ CubeStepOutput audioStep(const CubeStepInput* input) noexcept
     };
     decay(drive.spinBoost, 2.9F);
 
-    // Spring: the hit set a velocity above, this integrates it.
+    // Spring: the hit above set a velocity, and this code integrates it.
     drive.scaleVelocity +=
         (-scaleStiffness * drive.scaleOffset - scaleDamping * drive.scaleVelocity) * delta;
     drive.scaleOffset += drive.scaleVelocity * delta;
@@ -474,8 +484,8 @@ CubeStepOutput audioStep(const CubeStepInput* input) noexcept
 
     output.scale = cubeBaseScale * std::clamp(1.0F + drive.scaleOffset, 0.86F, 1.18F);
 
-    // The tint multiplies the face colours. Resting below 1 is what makes the
-    // snap to full on an onset visible at all.
+    // The tint multiplies the face colours. A resting tint below 1 makes the
+    // snap to full on an onset visible.
     const float rest = tintRest + (tintSleep - tintRest) * drive.sleepiness;
     drive.tintLevel += (rest - drive.tintLevel) * std::min(1.0F, delta * 4.0F);
     const float level = drive.tintLevel;
@@ -509,8 +519,8 @@ void addQuad(std::vector<Vertex>& out,
     push(d);
 }
 
-// A quad whose two edges carry different alphas, so it fades across its width.
-// addQuad gives every corner the same value, which cannot express a tail.
+// Adds a quad with different alphas on its two edges, so it fades across its
+// width. addQuad gives every corner the same alpha, and a tail needs a fade.
 void addGradientQuad(std::vector<Vertex>& out,
                      const QVector3D& a,
                      const QVector3D& b,
@@ -532,12 +542,12 @@ void addGradientQuad(std::vector<Vertex>& out,
     push(d, alphaCD);
 }
 
-// A line drawn as a camera-facing ribbon, so its width is set in pixels and
-// stays readable whatever depth it ends up at.
+// Adds a line drawn as a camera-facing ribbon, so its width is set in pixels
+// and the line stays readable at any depth.
 //
-// Each line is laid down twice, a wide faint halo under a narrow bright core.
-// That pair is what makes a line look like it is glowing instead of like a
-// polygon that happens to be pale, and it costs one extra quad.
+// Each line is drawn twice, as a wide faint halo under a narrow bright core.
+// The pair makes a line look like it glows instead of like a pale polygon, and
+// it costs one extra quad.
 void addGlowLine(std::vector<Vertex>& out,
                  const QVector3D& a,
                  const QVector3D& b,
@@ -551,8 +561,8 @@ void addGlowLine(std::vector<Vertex>& out,
         return;
     }
     const QVector3D direction = along.normalized();
-    // The camera sits at the origin in view space, so this points from the
-    // middle of the edge back at it.
+    // The camera sits at the origin in view space, so this vector points from
+    // the middle of the edge back at the camera.
     const QVector3D midpoint = (a + b) * 0.5F;
     QVector3D across = QVector3D::crossProduct(direction, (-midpoint).normalized());
     if (across.lengthSquared() < 1.0e-6F) {
@@ -569,8 +579,8 @@ void addGlowLine(std::vector<Vertex>& out,
     ribbon(coreWidth, 1.0F);
 }
 
-// The shed shells: a wireframe copy of the cube per onset, frozen at the pose
-// the cube held when the hit landed and inflating away from it.
+// Builds the shed shells: a wireframe copy of the cube per onset, frozen in the
+// cube's pose at the moment of the hit and inflating away from the cube.
 void buildShells(std::vector<Vertex>& out, const VizState& state, const float pixelScale)
 {
     static const std::array<QVector3D, 8> corners{
@@ -590,32 +600,33 @@ void buildShells(std::vector<Vertex>& out, const VizState& state, const float pi
             continue;
         }
         const float t = std::clamp(shell.elapsed / shell.lifespan, 0.0F, 1.0F);
-        // Fading on a gentler curve than the rings: a shell should still be
-        // legible halfway through its life, because that is when the offset
-        // from the parent cube is most readable.
+        // A shell fades on a gentler curve than the rings: it should still be
+        // visible halfway through its life, because the offset from the cube
+        // is easiest to see then.
         const float fade = std::pow(1.0F - t, 1.5F);
-        // Birth alpha stays under 1, because anything above it clamps at blend
-        // time and every shell then arrives at the same brightness. Strength
-        // goes to line width instead, which has no ceiling in the way.
+        // The alpha at birth stays under 1, because any value above 1 is
+        // clamped when blending, and every shell would then arrive at the same
+        // brightness. The strength goes into the line width instead, and the
+        // line width is not clamped that way.
         const float alpha = fade * (0.5F + 0.5F * std::clamp(shell.strength, 0.0F, 1.0F));
         const float coreWidth = 1.5F + 1.5F * std::clamp(shell.strength, 0.0F, 1.0F);
         const QVector3D colour = lightTemperature(shell.centroid);
 
-        // Two ghosts at earlier points on this shell's own inflation curve,
-        // then the shell itself. Inside a single frame it is then visibly
-        // leaving the cube, not a box that happens to be larger than it was
-        // last frame. The trail is evaluated from the curve that produced it,
-        // so it needs no memory of past frames and no framebuffer
-        // to accumulate them in.
+        // Draw two ghosts at earlier points of this shell's own inflation
+        // curve, then the shell itself. Within a single frame the shell then
+        // visibly leaves the cube, and it does not look like a box that is
+        // merely larger than in the last frame. The trail is computed from the
+        // curve that produced it, so it does not need a memory of past frames
+        // or a framebuffer to accumulate them.
         constexpr std::array<float, 3> ghostSecondsBack{0.050F, 0.025F, 0.0F};
         constexpr std::array<float, 3> ghostWeight{0.18F, 0.40F, 1.0F};
 
         for (int pass = 0; pass < 3; ++pass) {
             const float when = std::max(shell.elapsed - ghostSecondsBack[pass], 0.0F);
             const float ghostT = std::clamp(when / shell.lifespan, 0.0F, 1.0F);
-            // Ease out: the shell leaps off the cube and then coasts, which is
-            // what ties the movement to the instant of the hit. Spreading it
-            // evenly over the shell's life would not.
+            // Ease out: the shell leaps off the cube and then coasts, and that
+            // ties the movement to the instant of the hit. An even spread over
+            // the shell's life would not.
             const float eased = 1.0F - std::pow(1.0F - ghostT, 3.0F);
             const float inflate = shellFrom + (shellTo - shellFrom) * eased;
 
@@ -629,7 +640,7 @@ void buildShells(std::vector<Vertex>& out, const VizState& state, const float pi
                 view[corner] = QVector3D(world.x(), world.y(), world.z() - cubeViewDistance);
             }
             // The ghosts are thinner as well as fainter, so the trail tapers
-            // back toward where the shell came from instead of reading as three
+            // back toward the shell's origin and does not look like three
             // separate wireframes.
             const float width = coreWidth * (0.55F + 0.45F * ghostWeight[pass]);
             for (const auto& edge : edges) {
@@ -640,17 +651,17 @@ void buildShells(std::vector<Vertex>& out, const VizState& state, const float pi
     }
 }
 
-// A mirrored pair of arcs, not one sweep all the way round: bass sits at the
-// bottom and the spectrum climbs both sides to meet at the top. The symmetry is
-// what makes it look arranged instead of merely circular.
+// Builds a mirrored pair of arcs, not one sweep all the way round: the bass is
+// at the bottom, and the spectrum climbs both sides to meet at the top. The
+// symmetry makes the ring look arranged and not merely circular.
 void buildSpectrumRing(std::vector<Vertex>& out,
                        const audio_analysis::Frame& frame,
                        const float flash,
                        const float aspect)
 {
-    // Each side sweeps a full half-circle: bass at the bottom, climbing both
-    // ways to meet at the top. The mirroring is what makes it read as arranged
-    // and not as a strip bent into a circle.
+    // Each side sweeps a full half-circle, from the bass at the bottom to the
+    // top. The mirroring makes the ring look arranged and not like a strip
+    // bent into a circle.
     constexpr float span = 180.0F;
     constexpr float step = span / static_cast<float>(barCount);
     constexpr float halfWidth = 0.5F * step - 0.5F * barGapDegrees;
@@ -659,22 +670,23 @@ void buildSpectrumRing(std::vector<Vertex>& out,
         const float position = static_cast<float>(band) / static_cast<float>(barCount - 1);
         const float level = frame.bands[band];
 
-        // A floor under the length so the rig still has a shape in silence.
-        // Straight normalized dB leaves most of a busy mix bunched near the
-        // top of the range, so every bar ends up the same length. The curve
-        // pushes the quiet bands back down and leaves the peaks alone.
+        // A minimum length, so the rig keeps its shape in silence. With plain
+        // normalized dB, most bands of a busy mix are bunched near the top of
+        // the range, and every bar ends up the same length. The curve pushes
+        // the quiet bands back down and leaves the peaks as they are.
         const float shaped = std::pow(level, 1.7F);
         const float length = 0.04F + barMaxLength * shaped;
         const float outerRadius = ringInnerRadius + length;
 
-        // Position along the spectrum picks the temperature, so the bass end
-        // of the ring is amber and the treble end ice, matching what an onset
-        // from that part of the spectrum will throw.
+        // The position along the spectrum selects the temperature, so the bass
+        // end of the ring is amber and the treble end ice blue, the same
+        // colours as the shapes thrown by onsets from those parts of the
+        // spectrum.
         const QVector3D colour = ambientTemperature(position);
-        // Held dim, and barely flashing. This is the largest continuous element
-        // on screen, and the beat belongs to the events: a rig that brightens on
-        // every onset competes with the shell being born and leaves nothing on
-        // screen looking sharp.
+        // The ring is held dim and barely flashes. It is the largest continuous
+        // element on the screen, and the events should show the beat: a rig
+        // that brightens on every onset competes with the shell being born,
+        // and then every element on the screen looks soft.
         const float alpha = std::clamp(0.10F + 0.90F * shaped, 0.0F, 1.0F)
             * (1.0F + 0.20F * std::min(flash, 1.0F)) * 0.38F;
 
@@ -698,9 +710,9 @@ void buildSpectrumRing(std::vector<Vertex>& out,
     }
 }
 
-// Rings in the plane the cube turns in, expanding outward through the scene.
-// They are drawn in world space and then moved into view space by hand, which
-// is what lets the cube occlude the half of each ring that is behind it.
+// Builds rings in the cube's plane of rotation, expanding outward through the
+// scene. They are built in world space and then moved into view space by
+// hand, so the cube hides the half of each ring that is behind it.
 void buildShockwaves(std::vector<Vertex>& out, const VizState& state)
 {
     QVector3D u = QVector3D::crossProduct(spinAxis, QVector3D(0.0F, 0.0F, 1.0F));
@@ -714,8 +726,8 @@ void buildShockwaves(std::vector<Vertex>& out, const VizState& state)
         if (wave.life <= 0.0F) {
             continue;
         }
-        // Thins as it grows and fades on a curve, not linearly, so it leaves
-        // the frame instead of switching off in it.
+        // A ring thins as it grows and fades on a curve, not linearly, so it
+        // leaves the frame instead of switching off inside it.
         const float fade = wave.life * wave.life;
         const float thickness = (0.006F + 0.022F * wave.life) * (0.5F + 0.5F * wave.strength);
         const float alpha = 1.15F * fade * std::clamp(wave.strength, 0.3F, 1.4F);
@@ -733,12 +745,12 @@ void buildShockwaves(std::vector<Vertex>& out, const VizState& state)
                 return QVector3D(world.x(), world.y(), world.z() - cubeViewDistance);
             };
 
-            // The tail trails inward, from where the ring was about an eighth
-            // of a second ago up to the ring itself, fading to nothing at the
-            // far end. A still frame cannot tell an expanding ring from a
-            // painted ellipse; with the tail the direction is in the shape, and
-            // it comes from the speed already being integrated, with no record
-            // of past frames.
+            // The tail trails inward, from the ring's position about an eighth
+            // of a second ago up to the ring itself, fading to zero at the far
+            // end. In a still frame an expanding ring looks the same as a
+            // painted ellipse; the tail shows the direction of motion in the
+            // shape, and it is computed from the speed that is already being
+            // integrated, without a record of past frames.
             const float tailInner = std::max(wave.radius - wave.speed * 0.12F, 0.05F);
             addGradientQuad(out,
                             point(a0, tailInner),
@@ -772,24 +784,26 @@ void buildParticles(std::vector<PointVertex>& out,
         const QVector3D view(particle.position.x(),
                              particle.position.y(),
                              particle.position.z() - cubeViewDistance);
-        // Treble drives a shimmer, and every particle carries its own phase, so
-        // the field twinkles instead of pulsing as one object. With nothing
-        // bright in the mix it sits almost still, which is the point: this is
-        // the layer that has to look alive during a quiet passage.
+        // The treble makes the particles shimmer, and every particle has its
+        // own phase, so the field twinkles instead of pulsing as one object.
+        // When the mix has little treble, the field sits almost still, and
+        // that is intended: this layer has to look alive during a quiet
+        // passage.
         const float twinkle =
             0.65F
             + 0.35F * std::sin(state.clock * particle.twinkleRate + particle.phase)
                 * frame.treble;
-        // Point size divides by w, so a particle drifting close to the camera
-        // becomes a screen-filling blob. Fading the last couple of units keeps
-        // the field in the room instead of in the lens.
+        // The point size is divided by w, so a particle drifting close to the
+        // camera would become a blob that fills the screen. Fading the
+        // particles over the last couple of units keeps the field in the room
+        // and out of the lens.
         const float nearFade = std::clamp(-view.z() / 2.5F, 0.0F, 1.0F);
         const float alpha = std::clamp(
             particle.brightness * twinkle * nearFade * (0.75F + 0.45F * flash), 0.0F, 1.0F);
-        // A particle still carrying puff velocity is drawn as a short streak
-        // back along its own velocity, not as a dot. The puff then reads as the
-        // field being pushed outward, which is what it is, instead of as the
-        // dots briefly getting brighter.
+        // A particle that still has velocity from a puff is drawn as a short
+        // streak back along its own velocity, not as a dot. The puff then looks
+        // like the field being pushed outward, as it is, and not like the dots
+        // briefly getting brighter.
         const float speed = particle.velocity.length();
         if (speed > 0.55F) {
             const QVector3D from = particle.position - particle.velocity * 0.04F;
@@ -808,10 +822,11 @@ void buildParticles(std::vector<PointVertex>& out,
     }
 }
 
-// A radial lift of the background driven by smoothed loudness, drawn as a fan
-// at far depth so only pixels the cube did not write accept it. Nobody looks at
-// this directly; it is what makes loud and quiet feel different and not only
-// look different, and without it the scene sits on flat black.
+// Builds a radial lift of the background that follows the smoothed loudness,
+// drawn as a fan at far depth, so the depth test lets it through only where
+// the cube did not draw. Viewers do not look at it directly; it makes loud and
+// quiet passages feel different and not only look different, and without it
+// the scene sits on flat black.
 void buildRoomLight(std::vector<Vertex>& out, const float intensity, const float aspect)
 {
     if (intensity <= 0.002F) {
@@ -819,8 +834,9 @@ void buildRoomLight(std::vector<Vertex>& out, const float intensity, const float
     }
     constexpr int segments = 44;
     constexpr float depth = 60.0F;
-    // Reaches just past the top and bottom of the frame, so the corners fall
-    // outside the fan and stay dark. That is the vignette, for no extra work.
+    // The fan reaches just past the top and bottom of the frame, so the
+    // corners fall outside it and stay dark. That gives the vignette without
+    // extra work.
     const float radius = depth * std::tan(22.5F * pi / 180.0F) * 1.08F;
     const QVector3D colour(0.09F, 0.12F, 0.20F);
 
@@ -849,8 +865,8 @@ void advance(VizState& state,
 {
     state.clock += delta;
 
-    // Kicks are handled before beats, so the beat below can ask whether one has
-    // just fired, with no guessing from the spectrum.
+    // Kicks are handled before beats, so the beat below can check whether a
+    // kick has just fired without guessing from the spectrum.
     if (frame.kickCount != state.seenKicks) {
         state.seenKicks = frame.kickCount;
         state.lastKickAt = state.clock;
@@ -863,14 +879,15 @@ void advance(VizState& state,
         slot->radius = 0.6F;
         slot->life = 1.0F;
         slot->strength = std::clamp(0.45F + 0.55F * frame.kickStrength, 0.3F, 1.5F);
-        // Clamped against the beat interval the same way a shell is, so a ring
-        // is gone by about the time the next kick lands. Amber means "a kick
-        // just happened" only while one ring at a time is showing it.
+        // The ring's life is clamped to the beat interval, as a shell's is, so
+        // a ring is gone by about the time the next kick lands. Amber means "a
+        // kick just happened" only while one ring at a time shows it.
         const float interval = frame.bpm > 20.0F ? 60.0F / frame.bpm : 0.8F;
         slot->decayRate = std::clamp(1.0F / (0.9F * interval), 1.0F, 2.6F);
-        // Speed follows from the decay, so a ring reaches much the same radius
-        // whatever the tempo and fades out before the frame edge instead of
-        // crossing it while still bright enough to read as a live event.
+        // The speed follows from the decay, so a ring reaches much the same
+        // radius at any tempo and fades out before the frame edge, instead of
+        // crossing the edge while it is still bright enough to look like a live
+        // event.
         const float deathRadius = 1.85F + 0.30F * std::clamp(frame.kickStrength, 0.0F, 1.5F);
         slot->speed = (deathRadius - slot->radius) * slot->decayRate;
     }
@@ -896,20 +913,20 @@ void advance(VizState& state,
                 QJsonDocument(payload).toJson(QJsonDocument::Compact).constData());
         }
 
-        // One event, one gesture. A kick trips both detectors, so a shell here
-        // would answer it a second time and teach the eye that the shapes are
-        // decoration.
+        // One event, one gesture. A kick triggers both detectors, so a shell
+        // here would answer it a second time and teach the eye that the shapes
+        // are decoration.
         //
-        // The test is whether a kick fired, because a fired kick is exactly what
-        // draws the other shape. Where the energy sits answers a different
-        // question: an onset can be low and still miss the 30-170 Hz kick band,
-        // a tom or a bass stab being the usual case, and that onset needs its
-        // shell or nothing is drawn for it at all. The window covers a kick
-        // landing an analysis hop either side of the beat, which happens often
-        // enough at 94 hops a second.
+        // The test is whether a kick fired, because a fired kick draws the
+        // other shape. The position of the energy in the spectrum answers a
+        // different question: an onset can be low and still miss the
+        // 30-170 Hz kick band, usually a tom or a bass stab, and such an onset
+        // needs its shell, or it would go undrawn. The window covers a kick
+        // that lands one analysis hop before or after the beat; at 94 hops a
+        // second that happens often.
         if (state.clock - state.lastKickAt > 0.07F) {
-            // Oldest slot wins, so a dense passage replaces the shell nearest
-            // to finishing instead of refusing to show the new one.
+            // The oldest slot is reused, so in a dense passage the new shell
+            // replaces the shell nearest to finishing and is still shown.
             Shell* slot = &state.shells[0];
             for (Shell& candidate : state.shells) {
                 if (!candidate.active) {
@@ -922,21 +939,23 @@ void advance(VizState& state,
             }
             slot->active = true;
             slot->elapsed = 0.0F;
-            // Clamped against the estimated beat interval, so shells never pile
-            // up at a fast tempo and never leave a gap at a slow one.
+            // The shell's life is clamped to the estimated beat interval, so
+            // shells do not pile up at a fast tempo or leave a gap at a slow
+            // one.
             const float interval = frame.bpm > 20.0F ? 60.0F / frame.bpm : 0.55F;
             slot->lifespan = std::clamp(0.85F * interval, 0.26F, 0.78F);
-            // Frozen here: the parent goes on turning, and the growing offset
-            // between the two is what makes the shell read as a moment past.
+            // The pose is frozen here: the cube goes on turning, and the growing
+            // offset between the two makes the shell look like a moment in the
+            // past.
             slot->angleAtHit = cube->m_angleDegrees;
             slot->scaleAtHit = cube->m_scale;
             slot->strength = std::clamp(frame.beatStrength, 0.0F, 2.0F);
             slot->centroid = frame.beatCentroid;
         }
 
-        // The one big gesture the dust field gets, and only on the loudest
-        // hits. Every beat pushing it would leave it permanently churning and
-        // the push would stop meaning anything.
+        // This puff is the dust field's one big gesture, and only the loudest
+        // hits trigger it. If every beat pushed the field, it would churn all
+        // the time, and the push would lose its meaning.
         if (frame.beatStrength > 0.9F && state.clock - state.lastPuff > 1.4F) {
             state.lastPuff = state.clock;
             for (Particle& particle : state.particles) {
@@ -946,8 +965,8 @@ void advance(VizState& state,
         }
     }
 
-    // Fast up, slow down, so the room swells with a loud passage and takes its
-    // time coming back, without tracking every bar.
+    // The room light rises fast and falls slowly, so it swells with a loud
+    // passage and takes its time coming back, without following every bar.
     const float loudTarget = std::clamp(frame.loudness * 1.7F, 0.0F, 1.0F);
     state.roomLight += (loudTarget - state.roomLight)
         * std::min(1.0F, delta * (loudTarget > state.roomLight ? 3.3F : 0.7F));
@@ -977,7 +996,7 @@ void advance(VizState& state,
 
     // A weak spring back toward the shell plus heavy drag: the field breathes
     // outward on a hit and drifts home, so quiet passages still have motion in
-    // them without anything escaping the frame.
+    // them, and the particles stay inside the frame.
     for (Particle& particle : state.particles) {
         const float radius = particle.position.length();
         const float target = particle.homeRadius;
@@ -992,8 +1011,9 @@ void advance(VizState& state,
     }
 }
 
-// Scene invokes this exactly once for a rendered host frame. No slice callback
-// may sample the analyzer, advance envelopes/history, or publish beat events.
+// The scene calls this exactly once for each rendered host frame. A slice
+// callback must not sample the analyzer, advance the envelopes or the
+// history, or publish beat events.
 void prepareFrame(CubeWidget* cube)
 {
     if (viz == nullptr) {
@@ -1045,7 +1065,8 @@ void prepareFrame(CubeWidget* cube)
         buildParticles(state.points, state.triangles, state, frame, state.flash, pixelScale);
     }
 
-    // Upload once. Replaying a clipped interval only binds these buffers.
+    // Upload the buffers once; drawing a clipped interval again only binds
+    // them.
     if (!state.triangles.empty()) {
         state.glowBuffer.bind();
         state.glowBuffer.allocate(state.triangles.data(),
@@ -1113,8 +1134,8 @@ void seedParticles(VizState& state)
     // every time this is switched on, so a screenshot is reproducible.
     for (int i = 0; i < particleCount; ++i) {
         const float index = static_cast<float>(i);
-        // Fibonacci sphere, which spreads points evenly without clumping at the
-        // poles the way a naive angle pair does.
+        // A Fibonacci sphere spreads the points evenly; a naive pair of angles
+        // would clump them at the poles.
         const float y = 1.0F - 2.0F * (index + 0.5F) / static_cast<float>(particleCount);
         const float radiusAtY = std::sqrt(std::max(0.0F, 1.0F - y * y));
         const float theta = pi * (1.0F + std::sqrt(5.0F)) * index;
@@ -1132,7 +1153,7 @@ void seedParticles(VizState& state)
     }
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options, QString& error)
 {
     auto candidate = std::make_shared<audio_analysis::Analyzer>();
@@ -1191,14 +1212,15 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
 
     viz = state;
 
-    // Asking the host to make audioStep what the cube's step function reaches.
-    // Nothing in the application holds a pointer for this: the host installs
-    // whatever redirection the target needs and hands back the binding.
+    // Ask the host to make the cube's step function reach audioStep. The
+    // application does not hold a pointer for this: the host installs the
+    // redirection needed by the target and returns the binding.
     RuntimeAgentPatchBinding bound{};
-    // No flags, so the host answers to whatever its build recorded about this
-    // target. On a build that did not record it, this is refused, which is the
-    // behaviour worth showing. RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE exists for
-    // a module that has decided it can live with missing some callers.
+    // The call passes 0 for the flags, so the host applies its build's record
+    // about this target, and on a build that did not record the target, it
+    // refuses the binding; the snippet shows that refusal on purpose.
+    // RUNTIME_AGENT_PATCH_ACCEPT_INCOMPLETE is for a module that accepts
+    // missing some callers.
     const std::int32_t boundResult = hookHost.patch_bind(
         hookHost.agent_context,
         reinterpret_cast<void*>(&cube_step_builtin),
@@ -1208,7 +1230,8 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
     if (boundResult != 0) {
         error = QStringLiteral("the host refused to bind the audio step function (%1)")
                     .arg(boundResult);
-        // The scene is acquired only after the bind, so there is none to leave.
+        // The scene is acquired only after the bind, so this error path does
+        // not have to leave it.
         state->glowArray.destroy();
         state->glowBuffer.destroy();
         state->pointArray.destroy();
@@ -1235,9 +1258,12 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
         drawPreparedFrame(&slice);
     };
     state->scene->addGeometryOwner(state->renderOwner, std::move(passes));
-    // advanceAnimation clamps step output to at least 0.05. Run after its
-    // timer slot, before the queued paint, to hide the base mesh completely.
-    // This hook leaves other scene widgets and their drawing untouched.
+    // advanceAnimation clamps the step's scale to at least 0.05, so the step
+    // function alone cannot hide the cube. This connection runs after
+    // advanceAnimation on the same timer, before the queued paint, and sets
+    // the scale to 0 for the city and waterfall styles, so the base mesh is
+    // hidden completely. The hook does not change other scene widgets or
+    // their drawing.
     hideCubeConnection = QObject::connect(
         &cube->m_timer, &QTimer::timeout, cube,
         [cube] { if (visualStyle != VisualStyle::Ring) cube->m_scale = 0.0F; },
@@ -1247,10 +1273,11 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
     return true;
 }
 
-// Needs the widget's OpenGL context to be current.
+// The widget's OpenGL context must be current.
 void remove(CubeWidget* cube)
 {
-    // Remove every draw callback before freeing any state it can reference.
+    // Remove every draw callback before freeing the state that a callback can
+    // reference.
     if (viz != nullptr) {
         if (viz->scene != nullptr && viz->renderOwner != nullptr) {
             viz->scene->removeOwner(viz->renderOwner);
@@ -1263,16 +1290,17 @@ void remove(CubeWidget* cube)
 
     if (analyzer != nullptr) {
         analyzer->requestStop();
-        // Dropped, not joined. The capture thread holds its own
-        // reference and tears the stream down when it next wakes; see the note
+        // The analyzer is dropped and not joined. The capture thread holds its
+        // own reference and closes the stream when it next wakes; see the note
         // in audio_analysis.h.
         analyzer.reset();
     }
 
     if (viz != nullptr) {
         if (viz->binding != 0 && hookHostValid) {
-            // Releasing, not restoring a pointer. Something bound after
-            // this one stays selected, which a raw store would have destroyed.
+            // Release the binding through the host instead of restoring a
+            // pointer, so a binding made after this one stays selected. A raw
+            // store would replace that later binding.
             (void)hookHost.patch_unbind(hookHost.agent_context, viz->binding);
             viz->binding = 0;
         }
@@ -1284,18 +1312,21 @@ void remove(CubeWidget* cube)
         viz = nullptr;
     }
 
-    // The step function is gone, so the last tint and scale it produced would
-    // otherwise stay on the cube until something else moved them.
+    // The step function is unbound, so without this reset the cube would keep
+    // the last tint and scale produced by it until the next tick, and for as
+    // long as the cube is paused.
     cube->m_tint = QVector3D(1.0F, 1.0F, 1.0F);
     cube->m_scale = 1.0F;
     drive = StepDrive{};
     cube->update();
 }
 
-// Whether this generation has taken what the previous one handed over and
-// come up; until then it writes nothing over the entry it came up from.
+// Whether this generation has taken over the state handed over by the
+// previous one and come up. Until then the generation does not write its
+// handover entry, so the entry written by the previous generation stays as it
+// was.
 bool cameUp = false;
-// The handover entry, kept current (module_handover.h).
+// Keeps the handover entry up to date (module_handover.h).
 module_handover::Keeper keeper;
 QJsonObject handover();
 
@@ -1344,8 +1375,9 @@ void ensureToggleAction(CubeWidget* cube)
         QStringLiteral("&Beat visualizer"),
         QStringLiteral("Ctrl+Shift+B"),
         [cube](const bool enabled) {
-            // The menu runs on the GUI thread with no current context, and both
-            // installing and removing need one, so the work waits for a frame.
+            // The menu runs on the GUI thread without a current context, and
+            // installing and removing both need one, so the work is queued for
+            // the next frame.
             if (scene_toggle::ownContextIsCurrent(cube)) {
                 QString ignored;
                 setEnabled(cube, enabled, currentOptions, ignored);
@@ -1369,8 +1401,8 @@ void ensureToggleAction(CubeWidget* cube)
 
 constexpr const char* descriptorName = "drive the cube from the system audio mix";
 
-// Everything a new generation needs to come up as this one is, in the fields
-// of a run request (module_handover.h).
+// Returns the fields of a run request that bring a new generation up in the
+// state of this one (module_handover.h).
 QJsonObject handover()
 {
     QJsonObject configuration{{QStringLiteral("sensitivity"), currentOptions.sensitivity},
@@ -1404,10 +1436,10 @@ void release(const RuntimeAgentHost* host)
                             "{\"removed\":false,\"note\":\"nothing was installed\"}");
         return;
     }
-    // Tearing down GL objects and putting the step function back both have to
-    // have happened before this reports completion, because a handover is
-    // sequenced on it. Deferring to the next frame would report done while the
-    // cube is still being driven by code the next generation is replacing.
+    // The GL objects must be destroyed and the step function put back before
+    // this release reports completion, because a handover is ordered after
+    // it. Deferring to the next frame would report completion while the cube
+    // still runs code being replaced by the next generation.
     if (!scene_toggle::ownContextIsCurrent(cube)) {
         host->fail(host->invocation_context,
                    "the cube's OpenGL context is not current in its paint; an earlier call in this frame left "
@@ -1450,7 +1482,7 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (!scene_toggle::ownContextIsCurrent(cube)) {
-        // The host runs this module in the cube's paint, whose context is
+        // The host runs this module in the cube's paint. The cube's context is
         // current there, unless an earlier call in the same frame left another
         // context current.
         host->fail(host->invocation_context,
@@ -1460,17 +1492,18 @@ void run(const RuntimeAgentHost* host)
     }
 
     if (!hookHostValid) {
-        // Everything except invocation_context is process-lifetime, so a copy
-        // with that one cleared is what the menu handler and the draw hook use
-        // after this call returns.
+        // Every field except invocation_context stays valid for the life of
+        // the process, so after this call returns, the menu handler and the
+        // draw hook use a copy with that one field cleared.
         hookHost = *host;
         hookHost.invocation_context = nullptr;
         hookHostValid = true;
     }
 
-    // A generation coming up takes what the previous one handed over as
-    // defaults under the request's own fields. When the outgoing generation's
-    // visualizer was off, the new one only takes the menu entry.
+    // A generation that comes up uses the state handed over by the previous
+    // one as defaults, and the request's own fields override them. When the
+    // outgoing generation's visualizer was off, the new one only adds the menu
+    // entry.
     const bool comingUp = !cameUp;
     if (comingUp) {
         QJsonObject handed = module_handover::handed(host, descriptorName);
@@ -1480,8 +1513,8 @@ void run(const RuntimeAgentHost* host)
         request = module_handover::withHandover(handed, request);
     }
 
-    // Parameters persist across an off/on cycle, so switching the effect back on
-    // from the menu reuses whatever it was last given.
+    // Parameters persist across an off/on cycle, so switching the effect back
+    // on from the menu reuses the last parameters.
     if (request.contains(QStringLiteral("device"))) {
         currentOptions.device = request.value(QStringLiteral("device")).toString().toStdString();
     }
@@ -1516,7 +1549,8 @@ void run(const RuntimeAgentHost* host)
 
     if (viz != nullptr && visualStyle != VisualStyle::Ring) cube->m_scale = 0.0F;
 
-    // Every run that completes leaves this generation the current one.
+    // Every run that completes makes this generation the current one: it
+    // marks the generation installed and writes its handover entry.
     const auto complete = [host,cube](QJsonObject result) {
         module_handover::markInstalled(host, descriptorName);
         cameUp = true;
@@ -1549,9 +1583,10 @@ void run(const RuntimeAgentHost* host)
         || request.value(QStringLiteral("remove")).toBool()
         || (request.value(QStringLiteral("toggle")).toBool() && viz != nullptr);
     if (takeOff) {
-        // Rebind an unchecked action even when this generation stays disabled.
-        // The later user enable then installs this generation without opening
-        // capture or binding the step during the disabled handover itself.
+        // Connect an unchecked menu entry to this generation even when the
+        // generation stays disabled. When the user later enables it, the entry
+        // installs this generation, and the disabled handover itself does not
+        // open the capture or bind the step.
         ensureToggleAction(cube);
         if (viz == nullptr) {
             complete(QJsonObject{
@@ -1568,8 +1603,8 @@ void run(const RuntimeAgentHost* host)
 
     if (viz != nullptr) {
         ensureToggleAction(cube);
-        // Already running. Report what it is doing instead of installing a
-        // second copy of a draw hook.
+        // When the visualizer is already running, report its state instead of
+        // installing a second copy of the draw hook.
         const audio_analysis::Frame frame =
             analyzer != nullptr ? analyzer->snapshot() : audio_analysis::Frame{};
         complete(QJsonObject{
@@ -1590,8 +1625,9 @@ void run(const RuntimeAgentHost* host)
         return;
     }
 
-    // A failed installation leaves the old generation's unchecked menu
-    // handler intact, so its retained module can be restored directly.
+    // After a failed installation the old generation's unchecked menu handler
+    // stays connected, so the old generation's module can be restored
+    // directly; the host keeps that module loaded.
     ensureToggleAction(cube);
     complete(QJsonObject{
         {QStringLiteral("installed"), true},
