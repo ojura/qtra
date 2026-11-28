@@ -1528,32 +1528,35 @@ attribute and its context's default framebuffer.
 
 ### Sharing the CPU with tests and builds
 
-A live host draws every frame on its GUI thread, which wakes a few hundred
-times per frame, while test hosts, their display servers and builds take every
-CPU they can get. `tools/cpu_weight.py` keeps them apart, with no root needed:
+A live host draws every frame on its GUI thread, and that thread wakes a few
+hundred times per frame, while test hosts, their display servers and builds
+use every CPU available to them. `tools/cpu_weight.py` separates the two kinds
+of work, without root privileges:
 
-| | test processes, their displays and hosts; the build oracle's cmake, ninja, compiler and linker runs | a host `agentctl up` starts or attaches to |
+| | test processes, their displays and hosts; the build oracle's cmake, ninja, compiler and linker runs | a host started or attached to by `agentctl up` |
 |---|---|---|
 | systemd user scope | a scope of its own in `background.slice` (CPUWeight 30, shared by all of them) | a scope of its own beside `app.slice` and `session.slice`, CPUWeight 1000 |
 | cores | every CPU except the two fastest physical cores with their SMT siblings | those two cores |
 | slice | the default | 100 µs for every thread |
 
-The weight decides how a contended CPU is shared between groups. The cores keep
-background work off the cores the live host's threads run on, because an
+The weight determines how a contended CPU is shared between groups. The core
+assignment keeps background work off the live host's cores, because an
 efficiency core or a busy SMT sibling makes each frame take longer even when
-the GUI thread never waits. The slice decides how long a woken thread waits for
-the task that runs on its CPU: with the default 2.8 ms slice, the live party
+the GUI thread does not wait. The slice limits how long a woken thread waits
+for the task running on its CPU: with the default 2.8 ms slice, the live party
 host's GUI thread waited 11.0 ms per frame for a CPU at load 31 to 36, and with
 100 µs it waited 1.2 ms. The weight alone did not shorten that wait.
 
-`child_environment` and `OwnDisplay` (`tools/private_display.py`) make the test
-process background work before it starts anything, so everything it starts,
-directly or through `agentctl`, runs the same way. A test process gets a scope
-of its own even inside another test's, and a watcher ends everything left in
-it once it ends, however it ends, so a host or a display server it started does
-not keep drawing after it. `agentctl up` called from background work leaves
-the host it starts or attaches to as it is, so a test's host stays a test's
-host. `up`'s report says where the host runs under `cpu`, and
+`child_environment` and `OwnDisplay` (`tools/private_display.py`) turn the test
+process into background work before it starts anything, so every process
+started by it, directly or through `agentctl`, runs the same way. A test
+process gets a scope of its own even inside another test's scope. When the test
+process ends, however it ends, a watcher ends every process left in its scope,
+so a host or a display server started by the test does not keep drawing after
+the test. When `agentctl up` is called from background work, it leaves the
+placement of the started or attached host unchanged, so a test's host remains
+background work. `up` reports the host's placement under `cpu`. These commands
+show and change the placement of processes:
 
 ```bash
 python3 tools/cpu_weight.py show PID            # scope, weights, cores and slice of a process
@@ -1562,38 +1565,43 @@ python3 tools/cpu_weight.py background PID...   # make running processes backgro
 python3 tools/cpu_weight.py run -- COMMAND...   # run a command as background work
 ```
 
-A build or a test run started by hand runs as background work through `run`,
-as `scripts/build.sh` runs its configure, build and tests:
+Run a build or a test by hand as background work through `run`, as
+`scripts/build.sh` does for its configure, build and test steps:
 
 ```bash
 python3 tools/cpu_weight.py run -- cmake --build build/release
 ```
 
-Without it, it runs where the shell runs, in `app.slice`, on every core,
-including the two kept for live hosts. Without a user manager on the bus,
-processes stay in the group they were started in, and the cores and the slice
-are set all the same.
+Without `run`, the command runs in the shell's group, `app.slice`, on every
+core, including the two kept for live hosts. Without a user manager on the
+bus, processes stay in their original group, and the cores and the slice are
+still set.
 
 ### Checking the host before and after a change
 
 `reload`, `up` and `patch --deliver` read the host just before their first
 write and again after their last, and their answer's `checks` section compares
-the two readings (`tools/host_state.py` states every rule). The readings take
-`hello`, `module.list`, `patch.entries`, the index of shared objects, and what
-each installed generation declares a change keeps of it. The core's checks
-hold for every application: `host` (the same process), `stayed` (every module
-that was not replaced is identical in every `module.list` field, and every
-module that appeared is one the change loaded), `successor:<descriptor name>`
-(each replaced or loaded module is the installed generation of its name,
-admitted, and ran under the executor its descriptor declares), `patch.entries`
-(a module replaced by releasing it first hands its bindings, and those of the
-runtime it took over in an earlier coordinated replacement, to its successor;
-a coordinated replacement keeps every binding as it was; every other entry is
-unchanged field for field) and `shared.index` (one identity per shared object,
-and every join held by an installed generation).
+the two readings (`tools/host_state.py` defines every rule). Each reading
+includes `hello`, `module.list`, `patch.entries`, the index of shared objects,
+and the state declared as kept by each installed generation (`QTRA_KEEP`,
+below). The core's checks apply to every application:
 
-A module declares what a change keeps of its own state in its source, beside
-the code that produces it (`QTRA_KEEP`, `include/agent/module_handover.h`):
+- `host`: the host is the same process.
+- `stayed`: every module that was not replaced is identical in every
+  `module.list` field, and every new module was loaded by the change.
+- `successor:<descriptor name>`: each replaced or loaded module is the
+  installed generation with its name, was admitted, and ran on the executor
+  declared in its descriptor.
+- `patch.entries`: a module that is replaced by releasing it first hands its
+  bindings to its successor, together with the bindings of any runtime adopted
+  by it in an earlier coordinated replacement; a coordinated replacement keeps
+  every binding unchanged; every other entry is unchanged field by field.
+- `shared.index`: there is one identity per shared object, and every join is
+  held by an installed generation.
+
+A module declares the parts of its own state to be kept across a change in
+its source, beside the code that produces that state (`QTRA_KEEP`,
+`include/agent/module_handover.h`):
 
 ```cpp
 QTRA_KEEP(R"({"objects": ["registry", "port/engine"],
@@ -1603,166 +1611,179 @@ QTRA_KEEP(R"({"objects": ["registry", "port/engine"],
 
 The build checks the declaration and copies it into the module's interface
 record (`keep`), and each reading reads it from the file of every installed
-generation, so a plain `reload` checks what the code running in the host
-declares. An object, named by its object name or by a path of names, keeps its
-id and address (`object:<name>`). A request goes to the module's installed
-generation, and each field of its answer follows its rule: `equal`; `rising`,
-a number that is the same or larger after; or `changes`, reported but allowed
-to change (`<descriptor name>#<field>`, where a `*` in the field's path
-compares every key both answers have). The request must change nothing:
+generation, so a plain `reload` checks the declarations of the code running in
+the host. A declared object, identified by its object name or by a path of
+names, must keep its id and address (`object:<name>`). A declared request is
+sent to the module's installed generation, and each field of the answer is
+checked by its rule: `equal`; `rising`, a number that is the same or larger
+afterwards; or `changes`, a field that is reported but may change
+(`<descriptor name>#<field>`; a `*` in the field's path compares every key
+present in both answers). The request must not change anything:
 `{"handover": true}`, or `{"status": true}` for a module that answers it
 ([protocol](docs/protocol.md#module-handover)). The host records every run of
-a module in `module.list`, so a reading asks only a generation whose last run
-succeeded under the executor it declares, whose record a request leaves as it
-was; a generation that has not run, such as the successor a coordinated
-replacement selected, is not asked, and neither is a generation built before
-its module declared anything. Their fields are not compared. A
-change planned to alter what a check covers, such as an engine takeover that
-replaces an object, says so with `--expect-change <check>`: the check then
-passes when the value changed and fails when it did not, and an
-`--expect-change` that names no check this change could run is refused before
-anything is written. `up --plan` lists the checks and the requests the
-readings would send.
+a module in `module.list`, so a reading sends the request only to a generation
+whose last run succeeded on its declared executor: for such a generation,
+another successful run leaves the record unchanged. A generation that has not
+run, such as the successor selected by a coordinated replacement, is not
+asked, and neither is a generation whose build does not contain declarations.
+Their fields are not compared. When a change is meant to alter a checked
+value, such as an engine takeover that replaces an object, give
+`--expect-change <check>`: the check then passes when the value changed and
+fails when it did not, and an `--expect-change` that does not match any check
+of this change is refused before anything is written. `up --plan` lists the
+checks and the requests to be sent by the readings.
 
-A failed check is reported with both values and makes the exit code 1; it
-takes nothing back by itself, and the report's own fields still say what was
-installed. The section's `rollback` lists, for each replacement, the
-generation it replaced and the file that one was loaded from, and the handover
-the new generation came up from, which the stash still holds. A change that
-stops with an error after the first reading prints the error together with the
-checks of what the host holds then.
+A failed check is reported with both values and sets the exit code to 1; it
+does not undo anything by itself, and the report's own fields still show what
+was installed. The section's `rollback` lists, for each replacement, the
+replaced generation, the file it was loaded from, and the handover used to
+start the new generation; the stash still holds that handover. When a change
+stops with an error after the first reading, it prints the error together with
+the checks of the host's state at that moment.
 
 ### Refusing a module built against a different host interface
 
 A module compiled with `-fno-access-control` reads application members
 directly, and `cube->m_angleDegrees` becomes a byte offset when that module is
-compiled. The offset describes the declarations the module saw. Load it into a
-process built from declarations where that member moved, and it reads and
-writes whatever now lives at that offset.
+compiled. The offset matches the declarations used to compile the module. If
+the module is loaded into a process whose declarations put that member
+elsewhere, it reads and writes whatever is now at that offset.
 
-So every binary records the host interface it was compiled against.
-`tools/module_interface.py` is the only code that makes the record; CMake calls
-it after each link of the host and of every module target, and the build
-oracle (`agentctl.py compile`, `tools/compile_snippet.py`) calls it for every
-module it builds. For every header the compiler read, the record holds its place in
-the source tree (`source:include/agent/patch_manager.h`), or its absolute path
-outside it; how the source spelled it when a `-I` or `-iquote` directory found
-it (`include:agent/patch_manager.h`); a digest of its declarations, in which
-comments and whitespace do not count; and, for a header in the source tree, its
-git blob id, so the text can be fetched again from the repository. It also holds
-the compiler family and version, the effective C++ ABI version, and the options
-that affect type layout. The recorder asks each translation unit's compiler
-with its own options. A host recorded with this evidence compares it, so a
-compiler alias does not affect admission on that host. Older hosts keep
-their existing layout digest and header checks; their native readers do not
-compare the producer compiler version or C++ ABI. `compile --host` reports
-which comparison it used.
-The record also holds the translation units and the build directory, for the
-refusal's advice. The record is a section the loader
-never maps. Before loading a module the host reads the module's record from its
-file and compares it with its own, read from `/proc/self/exe`:
+Every binary therefore records the host interface used to compile it.
+`tools/module_interface.py` is the only code that writes the record; CMake
+calls it after each link of the host and of every module target, and the build
+oracle (`agentctl.py compile`, `tools/compile_snippet.py`) calls it after
+building each module. For every header read by the compiler, the record
+holds the header's path in the source tree
+(`source:include/agent/patch_manager.h`), or its absolute path outside the
+tree; the spelling used in the source's `#include` when the header was found
+through a `-I` or `-iquote` directory (`include:agent/patch_manager.h`); a
+digest of its declarations that ignores comments and whitespace; and, for a
+header in the source tree, its git blob id, so the text can be fetched again
+from the repository. The record also holds the compiler family and version,
+the effective C++ ABI version, and the options that affect type layout. The
+recorder queries each translation unit's compiler with that unit's own
+options. A host whose record includes this compiler information compares it,
+so a compiler alias (the same compiler under another name) does not affect
+admission on that host. A host built before this information was recorded
+keeps its layout digest and header checks, and its reader does not compare the
+producer's compiler version or C++ ABI. `compile --host` reports the
+comparison it used. The record also holds the translation units and the build
+directory, so that a refusal can give advice. The record is in the
+`.qtra_interface` section; that section is not allocated, so the loader does
+not map it. Before loading a module, the host reads the module's record from
+its file and compares it with its own record, read from `/proc/self/exe`:
 
 | the module's record | what happens |
 |---|---|
-| every header both read has the same declarations, and the compiler, C++ ABI and layout options agree | it loads, `admittedBy: interface` |
-| a header both read differs | it is refused before `dlopen`, so its code does not run; the error names the headers and the two ways in below |
-| the same, with `snippet.load` naming every differing header in `acceptHeaders` | it loads, `admittedBy: accepted`, and `acceptedHeaders` lists them |
-| the digest method differs, or a host with toolchain evidence sees missing or different producer evidence | it is refused, whatever `acceptHeaders` says |
-| an older host sees a different legacy layout digest | it is refused, whatever `acceptHeaders` says |
-| absent | it is refused, unless `snippet.load` says `acceptUnchecked`; then it loads, `admittedBy: unchecked` |
+| every header read by both has the same declarations, and the compiler, C++ ABI and layout options agree | it loads, `admittedBy: interface` |
+| a header read by both differs | it is refused before `dlopen`, so its code does not run; the error lists the headers and the two ways to load the module that are described below |
+| the same, with every differing header listed in `snippet.load`'s `acceptHeaders` | it loads, `admittedBy: accepted`, and `acceptedHeaders` lists them |
+| the digest method differs, or the host records the toolchain and the module's toolchain record is missing or different | it is refused, whatever `acceptHeaders` contains |
+| a host built before toolchain recording finds a different legacy layout digest | it is refused, whatever `acceptHeaders` contains |
+| absent | it is refused, unless `snippet.load` sets `acceptUnchecked`; then it loads, `admittedBy: unchecked` |
 
-Both sides read a header when they name the same file by its place or by a
-spelling in common. A changed copy placed earlier on a module's search path is
-compared with the host's by its spelling, and a host header a module reaches by
-a relative path outside its search directories is compared by its place.
-`include/agent/agent_abi.h` is left out (`"compared": false` in the record),
-because its structures are versioned by `struct_size`.
+The two records count as having read the same header when they refer to the
+same file by its path or by a common spelling. A changed copy placed earlier
+on a module's search path is compared with the host's copy by its spelling,
+and a host header reached by a module through a relative path outside its
+search directories is compared by its path. `include/agent/agent_abi.h` is
+excluded from the comparison (`"compared": false` in the record), because its
+structures are versioned by `struct_size`.
 
 The record does not depend on the host binary, so building a module does not
-build the host, and a module built after the host was relinked with no header
-changed, after a reconfigure for instance, loads into the host that is still
-running. `hello` reports the running `buildId`, which is information: no check
-uses it.
+build the host, and a module built after the host was relinked without a
+header change, for instance after a reconfigure, loads into the host that is
+still running. `hello` reports the running `buildId` for information; no
+check uses it.
 
-The record also says where its binary came from, and nothing compares it: the
-git blob id of each translation unit in the source tree (`sourceBlobs`, written
-into the object database like the headers'), and `revision`, the checkout's
-HEAD when the binary was recorded with the recorded files whose content was not
-that commit's. A host reports its own as `builtFrom` in `hello`, so a tool that
-needs a unit as the running host was compiled from it takes it by its blob.
+The record also contains the binary's origin, and the comparison does not use
+it: the git blob id of each translation unit in the source tree
+(`sourceBlobs`, written into the object database like the headers'), and
+`revision`, the checkout's HEAD at the time of recording, together with the
+recorded files whose content differed from that commit. A host reports its own
+origin as `builtFrom` in `hello`, so a tool that needs a translation unit in
+the version compiled into the running host fetches it by its blob id.
 
 #### When a host header has changed since the host was built
 
-The comparison refuses more than is incompatible: a non-virtual method added to
-a host header moves nothing, and every module that reads that header is still
-refused by a host built before the change. Two ways let such a module into the
-running host, and the refusal states both, with the command for the first.
+The comparison refuses more than the incompatible modules: a non-virtual
+method added to a host header does not move any member, and yet a host built
+before the change refuses every module that reads that header. A module
+refused this way can be loaded into the running host in two ways, and the
+refusal describes both, with the command for the first.
 
-Build it against the host's interface. The build oracle takes the host as a
-running host's PID or socket, or as an executable, reads the host's record
-(from `/proc/<pid>/exe`, or from the executable), fetches the host's project
-headers from git by their blob ids into a directory below the build directory,
-and puts that directory's counterpart of each search directory right before it:
+The first way is to build the module against the host's interface. The build
+oracle takes the host as a running host's PID or socket, or as an executable,
+reads the host's record (from `/proc/<pid>/exe` or from the executable),
+fetches the host's project headers from git by their blob ids into a directory
+below the build directory, and puts that directory's counterpart of each
+search directory immediately before the original:
 
 ```bash
 python3 tools/agentctl.py compile booth/stage/stage.cpp --host /run/user/1000/agent.sock
 ```
 
-The module is then compiled against exactly the headers the host was compiled
-against, its record agrees, and the oracle checks that it does before it
-returns. A module whose own source needs something a newer header added fails
-to compile, which is the true answer: that module needs the objects of the
-changed types replaced together with the code that uses them. The oracle keeps
-every option of the context's compile, its optimization level included, unless
-`--optimization` names another, and writes the module to its target's output as
-an ordinary `agentctl.py compile` does; every translation unit of a module of
-several is built against the host's headers.
+The module is then compiled against exactly the headers used to compile the
+host, so its record agrees with the host's, and the oracle checks the
+agreement before it returns. A module whose own source needs a declaration
+added by a newer header fails to compile, and that is the correct result: such
+a module requires replacing the objects of the changed types together with the
+code that uses them. The oracle keeps every option of the context's compile,
+its optimization level included, unless `--optimization` gives another, and
+writes the module to its target's output as an ordinary `agentctl.py compile`
+does; every translation unit of a module with several units is built against
+the host's headers.
 
-Or accept the difference. Where an operator judges the difference in a named
-header harmless and the oracle does not suit, `snippet.load` takes the headers
-whose difference is accepted (`agentctl.py reload --accept-header HEADER`, once
-per header, with the names the refusal printed). The host admits the module only
-if every difference is on the list; a difference in the layout options is never
-accepted.
+The second way is to accept the difference. When an operator judges the
+difference in a listed header harmless and the build oracle is not an option,
+`snippet.load` takes the headers whose difference is accepted
+(`agentctl.py reload --accept-header HEADER`, once per header, with the names
+printed in the refusal). The host admits the module only if every difference
+is on the list; a difference in the layout options is not accepted in any
+case.
 
-A header committed anywhere stays fetchable by its blob id. Recording writes
-every source-tree header into the object database, so one that was only in the
-working tree when the host was built can be fetched until `git gc` prunes
-unreachable objects (`gc.pruneExpire`, two weeks by default); committing it
-keeps it. A generated header in the build tree has no blob id, and the module
-reads its own build's copy, which the comparison then decides on. A system or Qt
-header is recorded by its digest alone. When a package update changes one that
-the running host read, every module built afterwards that reads it is refused
-by that host: build such a module with the previous package's headers placed
-first (an overlay of the old files, as the oracle builds for project headers,
-from the package's previous version), or accept the header where the change is
-known to leave the types the module uses as they were.
+Any committed header remains available by its blob id. Recording writes every
+source-tree header into the object database, so a header that existed only in
+the working tree when the host was built can be fetched until `git gc` prunes
+unreachable objects (`gc.pruneExpire`, two weeks by default); committing the
+header keeps it permanently. A generated header in the build tree does not
+have a blob id; the module reads the copy in its own build tree, and the
+comparison then decides on that copy. A system or Qt header is recorded by its
+digest alone. When a package update changes a header read by the running
+host, that host refuses every module built afterwards that reads it: build
+such a module with the previous package's headers placed first (an overlay of
+the old files from the package's previous version, as the oracle builds for
+project headers), or accept the header when the change is known to leave the
+types used by the module unchanged.
 
-#### What the digest does not see
+#### Limits of the header digest
 
-The digest is of each header's text, so it answers whether the declarations a
-module compiled against are the host's only as far as that text decides them.
-Three things change what a header declares without changing its text: a macro
-defined before the include (by the source or a command-line `-D` outside the
-layout options), such as one that selects a member or an `#if` branch, which
-gives the same text another layout; a different header found under the same
-name through another search directory, which the record names by place and so
-compares; and a type completed differently through a forward declaration and
-another header. Only the first escapes the check. Comparing the types' layouts
-themselves would close it: the record would hold, for every class a module
-reads through `-fno-access-control`, its size, alignment and member offsets,
-taken from the DWARF of each translation unit (the build already writes it,
-split into `.dwo` files), and the host would compare those of the types both
-use. That costs a DWARF reader in `tools/module_interface.py` (pyelftools, or
-`llvm-dwarfdump --debug-info` output), a record a few hundred kilobytes larger
-for the host, and a comparison in `src/agent/module_interface.cpp` keyed by
-type name; the text digest would stay, for inline functions and constants,
-whose changes a layout comparison does not see.
+The digest covers each header's text, so it shows whether a module was
+compiled against the host's declarations only as far as that text determines
+them. Three things change a header's declarations without changing its text:
+a macro defined before the include (by the source, or by a command-line `-D`
+that is not one of the layout options), such as one that selects a member or
+an `#if` branch, so that the same text gives another layout; a different
+header found under the same name through another search directory (the
+comparison catches this case, because the record identifies the header by its
+path); and a type completed differently through a forward declaration and
+another header. Of the three, the check misses only the first. Comparing the layouts
+of the types would close that gap: for every class read by a module through
+`-fno-access-control`, the record would hold the class's size, alignment and
+member offsets, taken from the DWARF of each translation unit (the build
+already writes it, split into `.dwo` files), and the host would compare them
+for the types used by both. That needs a DWARF reader in
+`tools/module_interface.py` (pyelftools, or `llvm-dwarfdump --debug-info`
+output), a host record a few hundred kilobytes larger, and a comparison in
+`src/agent/module_interface.cpp` keyed by type name. The text digest would
+remain for inline functions and constants, because a layout comparison does
+not detect changes to them.
 
-### Declaring how a module lets go
+### Declaring a module's release
 
-A snippet that installs something lasting can declare how to undo it, as a
-fifth field in its descriptor:
+A snippet that installs something that outlasts its run can declare how to undo
+it, in a fifth field of its descriptor:
 
 ```cpp
 const RuntimeAgentSnippet descriptor{
@@ -1771,96 +1792,109 @@ const RuntimeAgentSnippet descriptor{
 ```
 
 `release` receives a host and reports through `complete_json`/`fail` exactly as
-`run` does, so a release that fails is an error a program can act on.
+`run` does, so a client program learns of a failed release and can act on it.
 
-A sixth field, `executor_utf8`, declares the executor the module needs
+A sixth field, `executor_utf8`, declares the module's required executor
 (`"gui"`, `"render"` or `"object"`). The host runs and releases the module
-there when a request names no executor, refuses a request naming another with
-`wrong_executor`, and shows the declaration in `module.list` as
-`declaredExecutor`. The refusal's code and words have one definition,
-`src/agent/declared_executor.h`.
+there when a request does not give an executor, refuses a request that gives
+another executor with `wrong_executor`, and shows the declaration in
+`module.list` as `declaredExecutor`. `src/agent/declared_executor.h` defines
+the refusal's code and text in one place.
 
-`RUNTIME_AGENT_ABI` is 1 and stays 1. It would earn its keep by refusing a
-module built against a header this host no longer has, and nothing is in that
-position: every module here is compiled by the same cmake run as the host, from
-the same file. What catches a stale module is its interface record, compared
-with the host's at load.
+`RUNTIME_AGENT_ABI` is version 1 (`0x0001'0000`), and it is kept at that
+value. A version number is useful for refusing a module built against an
+`agent_abi.h` that the host does not have, and the modules here do not need it
+for that: the structures in `agent_abi.h` are versioned by `struct_size`, and
+the host catches a module built against other host headers by comparing the
+module's interface record with its own at load.
 
-The loader accepts only an exact match, so a module that somehow carries another
-number fails to load rather than reading fields the host never wrote. Rebuild the
-snippets when the header changes; a stale `.so` under `runtime-snippets/` is
-rejected at load.
+The loader accepts only an exact match of the version, so a module with
+another number fails to load instead of reading fields not written by the
+host. Rebuild the snippets when the header changes; a stale `.so` under
+`runtime-snippets/` is rejected at load.
 
-A null `release` declares that the module has nothing to undo. Of the
-snippets here, `inspect_cube` and `render_probe` install nothing that outlives
-the call and declare no release; `install_observer` connects a frame observer
-that stays, writes its installed entry, and its release disconnects the
-observer, so a reload replaces it.
+A null `release` declares that the module does not need a release. Of the
+snippets here, `inspect_cube` and `render_probe` do not install anything that
+outlives the call, and they do not declare a release; `install_observer`
+connects a frame observer that remains connected and writes its installed
+entry, and its release disconnects the observer, so a reload replaces it.
 
 ```bash
 python3 tools/agentctl.py call snippet.release --params '{"moduleId":1}'
 python3 tools/agentctl.py call module.list
 ```
 
-No executor is needed. The agent records how each module was last run
-*successfully*, and runs the release there. The last success, since a snippet
-needing a GL context fails under `gui` with "use executor=render" and is
-retried. `module.list` reports that record alongside `declaresRelease`. Passing
-`executor` or `target` overrides it; a recorded target that no longer exists is
+A release request does not need an executor. A module that declares an
+executor is released on it, and a request that gives another executor is
+refused. For a module without a declaration, the agent uses the executor given
+in the request; without one, it uses the executor of the module's last
+*successful* run, and after that the executor of its last attempted run. The
+last successful run comes first because a snippet that needs a GL context
+fails on `gui` with "use executor=render" and is then run again on `render`;
+the last attempted run is used when a run installed something and then failed.
+`module.list` reports these records beside `declaresRelease`. `target`
+overrides the recorded target, and a recorded target that no longer exists is
 reported as `recorded_target_gone`.
 
-Release must not report completion before its effects are applied, because a
-handover is sequenced on that completion. The scene snippets refuse for this
-reason: releasing one under `gui` returns an error telling you to use `render`,
+A release must not report completion before its effects are applied, because a
+handover waits for that completion before its next step. For this reason the
+scene snippets refuse a release on `gui`: the error tells you to use `render`,
 because a deferred teardown would report success while the cube is still
 collapsed.
 
-What this does not do is verify the effects are gone. It establishes that the
-release ran and reported, and nothing beyond that: a buggy release that leaves
-half its state behind reports success. The declaration is also one bit per
-module, so a snippet that installed three things cannot say it can undo two. The
-install-time defences, such as the scene snippets refusing to save an
-already-collapsed vertex buffer, matter for that reason, because nothing
-distinguishes "nothing to release" from "the author forgot".
+The release does not verify that its effects are gone. It establishes only
+that the release ran and reported: a faulty release that leaves half of its
+state in place still reports success. The declaration is also a single bit per
+module, so a snippet that installed three things cannot declare that it can
+undo only two of them. The checks at install time, such as the scene snippets'
+refusal to save an already-collapsed vertex buffer, matter for that reason:
+the declaration cannot distinguish "nothing to release" from "the author
+forgot".
 
 ### The byte stash
 
-A module that overwrites host state can put the original where the host owns it:
+A module that overwrites host state can store the original in memory owned by
+the host:
 
 ```cpp
 host->stash_put(host->agent_context, "jack_in_the_box/face-front",
                 vertices.data(), byteCount, /*overwrite=*/1);
 ```
 
-The reason is narrower than "plan your cleanup". Undo *code* can be written
-later: Qt keeps connection, filter and action state, so a module written
-afterwards can disconnect a hook it never installed. Undo *data* cannot be
-reconstructed once it is gone. The jack's six original vertices would otherwise
-live only in its own `static` behind an anonymous-namespace pointer, so a later
-repair module could remove the draw hook and never put the face back.
+The reason is more specific than "plan your cleanup". Undo *code* can be
+written later: Qt keeps the state of connections, filters and actions, so a
+module written afterwards can disconnect a hook that it did not install. Undo
+*data* cannot be reconstructed after it is overwritten, unless the binary or
+the source contains it (see the end of this section). Without the stash, the
+jack's six original vertices would exist only in its own `static` behind an
+anonymous-namespace pointer, and a later repair module could remove the draw
+hook but would not have the data to restore the face.
 
-An entry means *what the displacement currently in effect displaced*, not the
-oldest value ever seen, so installing overwrites it. Keeping the first copy
-forever would replay factory vertices over a later legitimate edit and revert it
-silently.
+An entry holds *the data displaced by the displacement currently in effect*,
+not the oldest value ever seen, so each install overwrites it. If the first
+copy were kept forever, replaying it would write the widget's original vertices
+over a later legitimate edit and revert that edit silently.
 
-Two rules follow from that meaning, and both are matters of placement:
+Two rules follow from that meaning, and both are about where the module writes
+and replays the entry:
 
-- **Deposit behind the guard that makes the install safe.** The jack refuses to
-  install onto an already-collapsed face, and the deposit sits after that check,
-  so nothing can reach it with bytes the module has not just validated. There is
-  no separate obligation on whoever writes the next snippet.
+- **Write the entry after the check that makes the install safe.** The jack
+  refuses to install onto an already-collapsed face, and the write to the
+  stash comes after that check, so only bytes just validated by the module
+  reach the stash. The author of the next snippet does not have to do anything
+  extra.
 - **Replay only onto your own displacement.** Before writing the saved bytes
-  back, the jack checks the face still holds the zeros it wrote. If something
-  else changed it since, the bytes are left alone and the result says so. That
-  check is what makes an entry which outlives its release safe to keep.
+  back, the jack checks that the face still holds the zeros it wrote. If
+  something else has changed the face since then, the jack leaves the bytes in
+  place and reports this in the result. That check makes it safe to keep an
+  entry after its release.
 
-The stash holds the *only* copy. The jack keeps no private duplicate and its
-own restore reads it back from there. That is deliberate: a saved copy nobody
-reads is a copy nobody notices going wrong, whereas here the bytes another
-module would rely on are the bytes this module's own restore needs. Drop the
-entry while the face is still open and releasing reports that the face could not
-be restored, leaving the buffer untouched.
+The stash holds the *only* copy. The jack does not keep a private duplicate,
+and its own restore reads the bytes from the stash. This is deliberate: if no
+code read a saved copy, a fault in it would go unnoticed, whereas here the
+module's own restore uses the same bytes as any other module would. If the
+entry is dropped while the face is still open, the release reports that the
+face could not be restored and leaves the buffer unchanged.
 
 ```bash
 python3 tools/agentctl.py call stash.list
@@ -1868,28 +1902,31 @@ python3 tools/agentctl.py call stash.get --params '{"key":"jack_in_the_box/face-
 python3 tools/agentctl.py call stash.drop --params '{"key":"jack_in_the_box/face-front"}'
 ```
 
-The host never interprets the bytes. It stamps each entry with size, a monotonic
-time, and the id of the module that wrote it, so provenance does not depend on
-the depositor reporting it honestly. The namespace is flat on purpose: scoping
-keys per module would shut out exactly the later repair module the stash exists
-to serve. The convention is `<module-name>/<what>`.
+The host does not interpret the bytes. It stamps each entry with its size, a
+monotonic time and the id of the module that wrote it, so the record of an
+entry's origin does not depend on the writing module reporting it honestly.
+The namespace is flat on purpose: scoping keys per module would prevent access
+by a later repair module, and serving such a module is the reason the stash
+exists. The convention is `<module-name>/<what>`.
 
-Entries are not dropped when a module releases. Deciding that a restore actually
-worked takes an observation no module can make about itself, so that call
-belongs to whoever is driving; and a restore that corrupts must not delete the
-only good copy as its final act.
+Entries are not dropped when a module releases. Deciding that a restore
+actually worked needs an observation from outside the module, because a module
+that checked its own restore could repeat the restore's mistakes, so the
+client that controls the host makes that decision; and a restore that corrupts
+the state must not delete the only good copy as its last step.
 
-This is not an undo log. The host stores bytes and has no idea what they mean,
-which is the point: a host that had to replay effects would need a vocabulary
-covering everything a snippet might do, and that contradicts snippets being able
-to do almost anything.
+The stash is not an undo log. The host stores bytes without knowing what they
+mean, and that is intended: a host that had to replay effects would need a
+vocabulary for everything a snippet might do, and that contradicts the
+principle that a snippet can do almost anything.
 
 Not everything needs saving. `cubeVertices` is `constexpr` in an anonymous
-namespace, so it is absent from `.dynsym` and `symbol.resolve` misses it (which
-reads `.symtab` for functions only), but it is still in `.symtab` and readable
-from the live process with `unsafe.memory.read` at a load base derived from any
-resolvable symbol, and it is in the repository as source besides. The rule is to save what you overwrite
-*unless it is reconstructible from the binary or the source*.
+namespace, so it is absent from `.dynsym`, and `symbol.resolve` does not find
+it because that command reads `.symtab` only for functions. It is still in
+`.symtab`, so it can be read from the live process with `unsafe.memory.read`
+at an address computed from the load base of any resolvable symbol, and the
+repository also contains it as source. The rule is: save the data you
+overwrite *unless it can be reconstructed from the binary or the source*.
 
 ## Replacing a function
 
