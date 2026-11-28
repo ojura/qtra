@@ -1635,13 +1635,12 @@ for that purpose. The registries do not have such adapters today.
 The build target `test_party_dance_layout_shift` builds the dance from
 `booth/tests/dance_layout_shift.cpp`, a file that includes the dance's
 source, with `-DQTRA_SHARED_IDENTITY_VARIANT=shift`; the define gives the
-build a second identity for all three registries. The target is built only
-when it is asked for:
+build a second identity for all three registries. The dance tests ask CMake
+to build this target before starting their hosts:
 
 ```sh
-cmake --build build/release --target test_party_dance_layout_shift
-python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_layouts -v
-python3 -m unittest discover -s booth/tests -p test_dance.py -k registries_leave -v
+python3 tools/cpu_weight.py run -- python3 -m unittest discover -s booth/tests -p test_dance.py -k registry_layouts -v
+python3 tools/cpu_weight.py run -- python3 -m unittest discover -s booth/tests -p test_dance.py -k registries_leave -v
 ```
 
 The two identity cases run that dance beside a stage of the normal identity.

@@ -15,6 +15,10 @@ from agentctl import bring_up, reload_modules, run_snippet
 class VisualReload(unittest.TestCase):
     audio_color, stage_color = "2359d5", "77db31"
 
+    @classmethod
+    def setUpClass(cls):
+        test_stage.build_fixture("booth-visual-test-builds")
+
     def test_replacing_waterfall_and_stage_keeps_the_cube_off_screen(self):
         booth = test_stage.PartyStage()
         self.addCleanup(booth.doCleanups)

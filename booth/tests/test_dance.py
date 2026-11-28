@@ -80,6 +80,10 @@ class BeatStream:
 
 @unittest.skipUnless(fixture.can_draw(), "a private display is required")
 class PartyDance(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        fixture.build_fixture("test_party_dance_layout_shift")
+
     def setUp(self):
         self.stage = fixture.PartyStage()
         self.addCleanup(self.stage.doCleanups)
@@ -1952,10 +1956,6 @@ class PartyDance(unittest.TestCase):
         the shifted module's id, the two probes, and the identities of the
         normal and of the shifted build."""
         path = fixture.BUILD / "test_party_dance_layout_shift.so"
-        dance = fixture.BUILD / "agent_snippet_party_dance.so"
-        self.assertTrue(path.exists() and path.stat().st_mtime >= dance.stat().st_mtime,
-                        f"build the test variant after the dance: cmake --build {fixture.BUILD} "
-                        "--target test_party_dance_layout_shift")
         normal, shifted = self.registry_probe(0), self.registry_probe(1)
         layout = normal()["layout"]
         other = shifted()["layout"]

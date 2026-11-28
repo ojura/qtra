@@ -80,8 +80,8 @@ agent_module(agent_snippet_party_dance)
 # test_party_dance_layout_shift is a test build of the dance that joins the
 # party's shared objects at a second identity (QTRA_SHARED_IDENTITY_VARIANT,
 # include/agent/shared_object.h), so that tests/test_dance.py can run two
-# builds of the registries in one host. The default build leaves it out, and
-# the stage suite builds it first (booth-test-builds below).
+# builds of the registries in one host. The dance tests build the variant
+# before starting their private hosts.
 add_library(test_party_dance_layout_shift MODULE EXCLUDE_FROM_ALL tests/dance_layout_shift.cpp)
 target_include_directories(test_party_dance_layout_shift PRIVATE ${BOOTH_STAGE_INCLUDES})
 target_compile_definitions(test_party_dance_layout_shift PRIVATE QTRA_SHARED_IDENTITY_VARIANT=shift)
@@ -91,8 +91,7 @@ target_compile_options(test_party_dance_layout_shift PRIVATE -fno-access-control
 set_target_properties(test_party_dance_layout_shift PROPERTIES
     PREFIX "" OUTPUT_NAME "test_party_dance_layout_shift")
 agent_module(test_party_dance_layout_shift)
-# tests/test_dance.py requires the variant to be newer than
-# agent_snippet_party_dance, so the variant links after the dance.
+# The registry tests load both builds of the dance.
 add_dependencies(test_party_dance_layout_shift agent_snippet_party_dance)
 
 if(BUILD_TESTING AND Python3_Interpreter_FOUND)
@@ -119,10 +118,8 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
         drawing_test_generation(test_audio_draw agent_snippet_audio_pulse
             ${PROJECT_SOURCE_DIR}/snippets/audio_pulse.cpp tests/marked_audio.cpp)
         drawing_test_generation(test_stage_draw agent_snippet_party_stage stage/stage.cpp tests/marked_stage.cpp)
-        add_test(NAME booth-visual-test-builds COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR}
-            --target test_booth_presenter test_audio_draw test_stage_draw qt_runtime_cube
-                     agent_snippet_audio_pulse agent_snippet_party_stage agent_snippet_orbit_sphere agent_snippet_mobius_ring)
-        set_tests_properties(booth-visual-test-builds PROPERTIES FIXTURES_SETUP booth-visual-test-builds)
+        add_custom_target(booth-visual-test-builds DEPENDS test_booth_presenter test_audio_draw test_stage_draw
+            qt_runtime_cube agent_snippet_audio_pulse agent_snippet_party_stage agent_snippet_orbit_sphere agent_snippet_mobius_ring)
     endif()
 
     # service/deps.py prints the folder of the booth's Python packages, and
@@ -137,38 +134,23 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
                        "booth/README.md says how to install them")
     endif()
 
-    # Before the stage suite runs, booth-test-builds builds the targets needed
-    # by the suite and left out of the default build.
-    add_test(NAME booth-test-builds
-             COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target test_party_dance_layout_shift)
-    set_tests_properties(booth-test-builds PROPERTIES FIXTURES_SETUP booth-test-builds)
-
-    # The stage, dance and window toggle tests start private hosts of this
-    # configuration's build. Each file is one ctest test,
-    # booth-stage-tests.<file>, so `ctest -R booth-stage-tests` runs them all,
-    # `-j` runs them side by side, and each has a time limit of its own. Their
-    # hosts run below the live ones (tools/private_display.py), and they are
-    # slow: with all the files in one test, the run reached ctest's default
-    # limit of 1500 seconds in test_stage.py, and as separate tests run side by
-    # side at a load average of about 9, test_stage.py took 886 seconds and
-    # test_dance.py 976. Each file therefore has BOOTH_STAGE_TEST_SECONDS.
+    # Each file runs against a private host of this build and gets its own
+    # time limit. The longer suites can exceed CTest's default timeout when
+    # several software-rendered hosts are drawing at once.
     set(BOOTH_STAGE_TEST_SECONDS 3600)
     file(GLOB booth_stage_test_files CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_*.py)
     foreach(test_file IN LISTS booth_stage_test_files)
         get_filename_component(test_module ${test_file} NAME_WE)
         string(REGEX REPLACE "^test_" "" test_name ${test_module})
-        set(test_fixture booth-test-builds)
-        if(test_name STREQUAL "visual_reload")
-            if(NOT TARGET test_booth_presenter OR NOT RUNTIME_AGENT_CAN_RECORD OR CMAKE_INTERPROCEDURAL_OPTIMIZATION)
-                continue()
-            endif()
-            set(test_fixture booth-visual-test-builds)
+        if(test_name STREQUAL "visual_reload" AND (NOT TARGET booth-visual-test-builds OR
+                NOT RUNTIME_AGENT_CAN_RECORD OR CMAKE_INTERPROCEDURAL_OPTIMIZATION))
+            continue()
         endif()
         add_test(NAME booth-stage-tests.${test_name}
                  COMMAND ${Python3_EXECUTABLE} -m unittest discover
                          -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p "${test_module}.py" -v)
         set_tests_properties(booth-stage-tests.${test_name} PROPERTIES
-            FIXTURES_REQUIRED ${test_fixture} TIMEOUT ${BOOTH_STAGE_TEST_SECONDS} ENVIRONMENT
+            TIMEOUT ${BOOTH_STAGE_TEST_SECONDS} ENVIRONMENT
             "PYTHONPATH=${BOOTH_PYTHON_DEPS}:${PROJECT_SOURCE_DIR}/tools;BOOTH_PYTHON_DEPS=${BOOTH_PYTHON_DEPS};RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
     endforeach()
     # The window switcher's tests wait for a test host to answer requests, and

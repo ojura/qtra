@@ -30,7 +30,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 from agentctl import AgentClient, ProtocolError, handed_over
 from private_display import OwnDisplay, can_draw, child_environment, host_for_tests
 
-from compile_snippet import preset_tree  # noqa: E402
+from compile_snippet import build_tree_lock, preset_tree  # noqa: E402
+from cpu_weight import run_in_background  # noqa: E402
+from file_lock import exclusive  # noqa: E402
 # The guest input bounds and the admin token file come from the service's own
 # modules, as the service publishes them in its state.
 sys.path.insert(0, str(ROOT / "booth" / "service"))
@@ -53,6 +55,12 @@ DRAWING_PROBE = BUILD / "test_drawing_probe.so"
 # MOBIUS_NAME is the Möbius module's descriptor name and the prefix of its
 # handover entry.
 MOBIUS_NAME = "rotating translucent Mobius strip around the scene"
+
+
+def build_fixture(target):
+    """Build an optional test target before starting the hosts that load it."""
+    with exclusive(build_tree_lock(BUILD)):
+        run_in_background(["cmake", "--build", str(BUILD), "--target", target], check=True)
 
 
 def cover_png(rgb, width=64, height=64):
