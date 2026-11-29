@@ -1033,6 +1033,25 @@ if(BUILD_TESTING)
     add_test(NAME coverage-admission-order COMMAND coverage_admission_selftest)
 endif()
 
+# Each test states in its LABELS the files whose change it checks, and
+# tools/landing_tests.py runs the tests that a change needs before it lands.
+# "covers:<pattern>" matches paths of the checkout ("*" within one directory,
+# "**" across directories), and "always" runs the test for every change.
+function(test_covers test)
+    set(labels)
+    foreach(pattern IN LISTS ARGN)
+        if(pattern STREQUAL "always")
+            list(APPEND labels always)
+        else()
+            list(APPEND labels "covers:${pattern}")
+        endif()
+    endforeach()
+    set_property(TEST ${test} APPEND PROPERTY LABELS ${labels})
+endfunction()
+# The files built into the host and its modules.
+set(HOST_COVERS "src/**" "include/**" "snippets/**" "patches/**" "CMakeLists.txt" "CMakePresets.json"
+    "scripts/build.sh")
+
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
@@ -1048,7 +1067,24 @@ if(BUILD_TESTING)
         # would stop them.
         set_tests_properties(python-tool-tests PROPERTIES TIMEOUT 3600
             ENVIRONMENT "PYTHONPATH=${CMAKE_SOURCE_DIR}/tools;RUNTIME_AGENT_TEST_BUILD_DIR=${CMAKE_BINARY_DIR}")
+        # The checks that read the sources without a build or a display run
+        # for every change (tools/landing_tests.py). python-tool-tests runs
+        # them too, as part of tests/.
+        add_test(NAME source-checks
+                 COMMAND ${Python3_EXECUTABLE} -m unittest -v tests.test_tool_modules tests.test_core_names
+                         tests.test_doc_test_references tests.test_test_files
+                 WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+        test_covers(source-checks always "**/*.md")
+        test_covers(python-tool-tests ${HOST_COVERS} "tools/**" "tests/**" "scripts/**"
+                    "booth/CMakeLists.txt" "booth/stage/**")
     endif()
+    # Every other test in this directory is a native selftest of the host's
+    # code, built from tests/.
+    get_property(native_tests DIRECTORY PROPERTY TESTS)
+    list(REMOVE_ITEM native_tests python-tool-tests source-checks)
+    foreach(test IN LISTS native_tests)
+        test_covers(${test} ${HOST_COVERS} "tests/*.cpp" "tests/*.h")
+    endforeach()
 endif()
 
 # The DJ booth is an application that runs inside the cube's host.

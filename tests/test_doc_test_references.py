@@ -11,8 +11,8 @@ file and line, when:
   that does not match any tracked test file, or a `-k` filter that does not
   match any test in the files discovered by the command;
 - a word in backticks that starts with `test_` is neither a Python function,
-  method or class, nor a CMake target, nor a quoted string in a source file
-  (such as an event's name).
+  method or class, nor a CMake target, function or macro, nor a quoted string
+  in a source file (such as an event's name).
 
 The test files are parsed, not imported, so the check runs without a build
 and without a display. A `-k` filter is matched as unittest matches it: against the test's
@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FENCE = re.compile(r"^\s*(```|~~~)")
 CODE_SPAN = re.compile(r"`([^`]+)`")
 CITED = re.compile(r"^test_\w+$")
-CMAKE_TARGET = re.compile(r"\badd_(?:library|executable|custom_target)\(\s*(\w+)")
+CMAKE_NAME = re.compile(r"\b(?:add_(?:library|executable|custom_target)|function|macro)\(\s*(\w+)")
 SHELL_OPERATORS = {"|", "||", "&&", ";", "&", ">", ">>", "<", "2>&1"}
 # VALUE_OPTIONS holds the options of `python3 -m unittest discover` that take a
 # value.
@@ -204,8 +204,8 @@ def selection_problems(commands: list[Command], files: set[Path], read, root: Pa
 
 def defined_names(files: set[Path], read) -> set[str]:
     """Return the possible targets of a cited `test_` word: every Python function,
-    method and class, every CMake target, and every `test_` word quoted in a
-    source file."""
+    method and class, every CMake target, function and macro, and every `test_`
+    word quoted in a source file."""
     names: set[str] = set()
     for path in files:
         if path.suffix == ".py":
@@ -215,7 +215,7 @@ def defined_names(files: set[Path], read) -> set[str]:
                     names.add(node.name)
             names.update(re.findall(r"['\"](test_\w+)['\"]", source))
         elif path.name == "CMakeLists.txt" or path.suffix == ".cmake":
-            names.update(CMAKE_TARGET.findall(read(path)))
+            names.update(CMAKE_NAME.findall(read(path)))
         elif path.suffix in SOURCE_SUFFIXES:
             names.update(re.findall(r"['\"](test_\w+)['\"]", read(path)))
     return names
@@ -228,7 +228,7 @@ def citation_problems(markdown: dict[Path, str], names: set[str], root: Path) ->
             word = code.strip()
             if CITED.match(word) and word not in names:
                 problems.append(f"{path.relative_to(root)}:{number}: `{word}` is not a test, a function, a CMake "
-                                "target or a quoted name in any tracked file")
+                                "target, function or macro, or a quoted name in any tracked file")
     return problems
 
 
@@ -269,24 +269,26 @@ class DocTestReferences(unittest.TestCase):
                 "import unittest\n"
                 "class Base:\n    def test_inherited(self): pass\n"
                 "class Sample(Base, unittest.TestCase):\n    def test_kept_name(self): pass\n")
-            (root / "CMakeLists.txt").write_text("add_library(test_build_target MODULE x.cpp)\n")
+            (root / "CMakeLists.txt").write_text("add_library(test_build_target MODULE x.cpp)\n"
+                                                "function(test_cmake_helper name)\nendfunction()\n")
             (root / "guide.md").write_text(
                 "Run the tests:\n\n```sh\n"
                 "python3 -m unittest discover -s checks -p test_sample.py \\\n"
                 "  -k Sample -k kept_name -k 'test_sample.*.test_inh*' -k old_name -v\n"
                 "```\n\n"
-                "The test `test_kept_name` stays, the target `test_build_target` builds, and\n"
+                "The test `test_kept_name` stays, the target `test_build_target` builds,\n"
+                "the CMake function `test_cmake_helper` labels a test, and\n"
                 "`test_renamed_away` was renamed. `python3 -m unittest discover -s missing`\n"
                 "starts in a directory that does not exist.\n")
             files = [root / "checks" / "test_sample.py", root / "CMakeLists.txt", root / "guide.md"]
             problems, commands, cited = check(root, files)
         self.assertEqual(commands, 2)
-        self.assertEqual(cited, 3)
+        self.assertEqual(cited, 4)
         self.assertEqual(problems, [
             "guide.md:4: -k old_name does not match any test in checks/test_sample.py",
-            "guide.md:9: the start directory missing does not exist",
-            "guide.md:9: `test_renamed_away` is not a test, a function, a CMake target or a quoted name in any "
-            "tracked file",
+            "guide.md:10: the start directory missing does not exist",
+            "guide.md:10: `test_renamed_away` is not a test, a function, a CMake target, function or macro, or "
+            "a quoted name in any tracked file",
         ])
 
 

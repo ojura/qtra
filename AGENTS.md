@@ -205,6 +205,15 @@ you relay another agent's report.
 - Report a frame-rate measurement together with the load average at the time
   of the measurement; other agents' software-rendered test hosts load the
   machine heavily.
+- Before a change lands, `python3 tools/landing_tests.py`, run in the change's
+  worktree, builds the worktree's tree and runs the tests that the change
+  needs, and the change lands only when they pass. Each ctest test states in
+  its labels the paths it checks (`test_covers` in `CMakeLists.txt`), and the
+  tool runs the static source checks for every change, every test that
+  covers a changed path, and every test when a changed path is outside every
+  test's coverage. A new test states its coverage where it is registered;
+  agents do not choose suites by hand for a landing. `--list` prints the
+  selection and the reason for each test.
 
 ## Agents working together
 
@@ -231,8 +240,8 @@ you relay another agent's report.
   patch service's `check` action, not by a weaker rule of the procedure's own.
   A procedure that compares a reading with an earlier one states which fields
   may differ and why.
-- **Landing order follows readiness:** each change lands when its own tests
-  pass, and later changes rebase onto it. Avoid making one agent wait for
+- **Landing order follows readiness:** each change lands when the tests chosen
+  by `tools/landing_tests.py` pass, and later changes rebase onto it. Avoid making one agent wait for
   another's landing, unless there is a good reason for it.
 - **Waits:** keep each wait under about 270 s, whether in a foreground command,
   a background task or for another agent, because the prompt cache expires

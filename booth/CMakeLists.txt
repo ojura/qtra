@@ -166,4 +166,16 @@ if(BUILD_TESTING AND Python3_Interpreter_FOUND)
                      -s ${CMAKE_CURRENT_SOURCE_DIR}/service -p "test_*.py" -v)
     set_tests_properties(booth-service-tests PROPERTIES ENVIRONMENT
         "PYTHONPATH=${BOOTH_PYTHON_DEPS};BOOTH_PYTHON_DEPS=${BOOTH_PYTHON_DEPS}")
+
+    # The files whose change each test checks (test_covers in the top-level
+    # CMakeLists.txt). The stage tests run the booth's modules in a host of
+    # this build and use the service's window switcher and launcher.
+    test_covers(booth-service-tests "booth/service/**" "booth/*.py" "booth/plugins/**" "booth/seeds/**"
+                "tools/**")
+    get_property(booth_tests DIRECTORY PROPERTY TESTS)
+    list(REMOVE_ITEM booth_tests booth-service-tests)
+    foreach(test IN LISTS booth_tests)
+        test_covers(${test} ${HOST_COVERS} "tools/**" "booth/stage/**" "booth/tests/**" "booth/plugins/**"
+                    "booth/seeds/**" "booth/service/**" "booth/CMakeLists.txt")
+    endforeach()
 endif()
