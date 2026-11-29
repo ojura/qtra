@@ -43,7 +43,15 @@ if(PATCH_READY)
         # DW_OP_entry_value goes into that ID, so the binary's build ID can
         # differ between two builds in the same directory. Variable tracking
         # stays on anyway, because debugging optimized code needs it.
-        add_compile_options(-g -gsplit-dwarf -fdump-ipa-clones)
+        #
+        # The tools prove that a tree reproduces the host by compiling its
+        # units with -ffunction-sections and comparing each function with the
+        # host's copy. GCC 14 aligns some labels inside a function to 32 or 64
+        # bytes, more than the function's own 16, so the padding before such a
+        # label depends on the function's position. With a section for each
+        # function, the linker places the function at its section's alignment,
+        # and the host and the reproduction have the same padding.
+        add_compile_options(-g -gsplit-dwarf -fdump-ipa-clones -ffunction-sections)
     else()
         message(FATAL_ERROR "PATCH_READY currently requires GCC")
     endif()
