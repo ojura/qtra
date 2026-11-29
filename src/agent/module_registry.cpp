@@ -211,29 +211,7 @@ bool ModuleRegistry::isDrained() const
     return m_draining && m_borrows == 0;
 }
 
-std::unique_ptr<ModuleRegistry>& ModuleRegistry::processSelection()
-{
-    static auto* const selection = new std::unique_ptr<ModuleRegistry>();
-    return *selection;
-}
-
 ModuleRegistry& ModuleRegistry::instance()
-{
-    return selected(defaultRegistry());
-}
-
-ModuleRegistry* ModuleRegistry::historicalSelection()
-{
-    return processSelection().get();
-}
-
-ModuleRegistry& ModuleRegistry::selected(ModuleRegistry& fallback)
-{
-    auto* choice = historicalSelection();
-    return choice ? *choice : fallback;
-}
-
-ModuleRegistry& ModuleRegistry::defaultRegistry()
 {
     // Never destroyed, because patched entries that outlive every adapter
     // refer to the records that it holds (instance() in the header).

@@ -182,33 +182,15 @@ public:
     // not bound the slot.
     [[nodiscard]] bool statusOf(void** slot, GotSlotStatus& into) const;
 
-    // A generation as recorded by a GotRegistry of an earlier host build (the
-    // historical owner), captured while its writers were stopped. These fields
-    // describe words that are already installed; importing them does not store
-    // to those words or change page permissions.
+    // One binding of a slot: the module that owns it, the replacement stored
+    // in the slot while it is the newest live generation, and whether it has
+    // been released.
     struct Generation {
         std::uint64_t id = 0;
         std::uint64_t owner = 0;
         void* replacement = nullptr;
         bool released = false;
     };
-
-    struct HistoricalSlot {
-        GotSite site;
-        void* original = nullptr;
-        bool mappingLeftWritable = false;
-        std::vector<Generation> generations;
-    };
-
-    // Builds a registry from the historical owner's slots. It uses the
-    // historical owner's external id source (ids) when there was one, and
-    // otherwise continues from its next local id. It returns null with error
-    // set when the slots' addresses, the binding ids or a word's current value
-    // do not match the records. The caller keeps the historical owner until
-    // every user of it has moved to the new registry.
-    [[nodiscard]] static std::unique_ptr<GotRegistry> stageHistorical(
-        std::vector<HistoricalSlot> slots, std::uint64_t nextLocalId,
-        std::uint64_t (*ids)(), SlotProtectFunction protect, std::string& error);
 
 private:
     struct Slot {

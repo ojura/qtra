@@ -137,10 +137,8 @@ public:
         }
     };
 
-    // Returns the registry selected by a historical handover when one has
-    // been published, and otherwise the default registry. Every adapter
-    // shares the default registry, and it is allocated once and never
-    // destroyed.
+    // Returns the registry shared by every adapter. It is allocated once and
+    // never destroyed.
     //
     // The registry of patched entries is never destroyed either, for the same
     // reason (PatchRegistry::instance). A generation records the id of the
@@ -151,12 +149,6 @@ public:
     // those modules either, so destroying the registry would not free their
     // code.
     [[nodiscard]] static ModuleRegistry& instance();
-    // Only dispatch on the application thread reads the selection. A callback
-    // uses the registry it was given, and does not read the application's
-    // selection. During historical validation, the candidate is selected but
-    // closed.
-    [[nodiscard]] static ModuleRegistry* historicalSelection();
-    [[nodiscard]] static ModuleRegistry& selected(ModuleRegistry& fallback);
 
     using IdSource = quint64 (*)();
     explicit ModuleRegistry(IdSource ids = &nextId) : m_ids(ids) {}
@@ -283,9 +275,6 @@ private:
     [[nodiscard]] Borrow acquire(bool inherited);
     void releaseBorrow();
     void endMigration();
-    template<class> friend class HistoricalModuleHandover;
-    [[nodiscard]] static std::unique_ptr<ModuleRegistry>& processSelection();
-    [[nodiscard]] static ModuleRegistry& defaultRegistry();
     [[nodiscard]] bool isDrained() const;
     [[nodiscard]] Publish publish(const Converter& convert, const Validator& validate, QString& error);
 

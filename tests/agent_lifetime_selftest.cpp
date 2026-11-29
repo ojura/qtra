@@ -336,8 +336,8 @@ int registryMigration(const QString& ingressPath, const QString& modulePath, con
     check(probe.isDetached(), "the old record was destroyed before the registry reopened");
     check(callAfter() && attributedRetainedLogs.load() == named + 5,
           "the same retained host callback now reads the replacement");
-    // Exercise the same command-layer module that can be loaded in a
-    // historical host. The cube path is registered as an app command here.
+    // Exercise the ingress module on an application writer command:
+    // fixture.patch.load is registered here in place of the cube's patch.load.
     int appLoads = 0;
     check(agent.registerCommand(QStringLiteral("fixture.patch.load"), {},
         [&](RuntimeAgent::Client client, const QJsonValue& id, const QJsonObject&) {

@@ -4,15 +4,13 @@
 #include "demo/cube_step_abi.h"
 
 #include <QFileInfo>
-#include <QJsonDocument>
 #include <QJsonObject>
 
 #include <dlfcn.h>
 #include <memory>
 
-// The patch.load command passes in the currently selected registry. Loading
-// a record does not need a CubePatches object or access to the entry bound by
-// CubePatches.
+// The patch.load command passes in the module registry. Loading a record does
+// not need a CubePatches object or access to the entry bound by CubePatches.
 inline QJsonObject loadCubeEntryPatch(runtime_agent::ModuleRegistry& registry,
                                       const QString& path, QString& error)
 {
@@ -75,65 +73,3 @@ inline QJsonObject loadCubeEntryPatch(runtime_agent::ModuleRegistry& registry,
     module->acceptedHeaders = admission.accepted;
     return describe(*registry.adopt(std::move(module)));
 }
-
-// A command layer over patch.load. Its owner is the application adapter that
-// is in the same image as the code that publishes the migrated registry. Until
-// a candidate registry is selected, the layer hands every request on to the
-// patch.load command below it.
-class CubePatchLoadLayer final {
-public:
-    CubePatchLoadLayer() = default;
-    CubePatchLoadLayer(const CubePatchLoadLayer&) = delete;
-    CubePatchLoadLayer& operator=(const CubePatchLoadLayer&) = delete;
-
-    [[nodiscard]] bool install(const RuntimeAgentHost& host)
-    {
-        if (m_layer || host.struct_size < offsetof(RuntimeAgentHost, command_continue) + sizeof(host.command_continue)
-            || !host.command_install || !host.command_remove || !host.command_answer || !host.command_continue
-            || !host.emit_event_json) return false;
-        if (host.command_install(host.agent_context, "patch.load", nullptr, &load, this, &m_layer)) return false;
-        m_host = host;
-        m_host.invocation_context = nullptr;
-        return true;
-    }
-
-    [[nodiscard]] bool remove()
-    {
-        if (!m_layer) return true;
-        if (runtime_agent::ModuleRegistry::historicalSelection()
-            || m_host.command_remove(m_host.agent_context, m_layer)) return false;
-        m_layer = 0;
-        return true;
-    }
-
-private:
-    static void load(void* opaque, void* request, const char* parameters)
-    {
-        auto& self = *static_cast<CubePatchLoadLayer*>(opaque);
-        auto* registry = runtime_agent::ModuleRegistry::historicalSelection();
-        if (!registry) {
-            self.m_host.command_continue(request, nullptr);
-            return;
-        }
-        // The candidate registry refuses every borrow during validation, so
-        // loadCubeEntryPatch returns an error there before it admits or loads
-        // a module.
-        const auto params = QJsonDocument::fromJson(parameters).object();
-        QString error;
-        const auto result = loadCubeEntryPatch(*registry, params.value(QStringLiteral("path")).toString(), error);
-        if (result.isEmpty()) {
-            self.m_host.command_answer(request, nullptr, "load_failed", error.toUtf8().constData());
-            return;
-        }
-        const auto json = QJsonDocument(result).toJson(QJsonDocument::Compact);
-        self.m_host.emit_event_json(self.m_host.agent_context, "patch.loaded", json.constData());
-        self.m_host.command_answer(request, json.constData(), nullptr, nullptr);
-    }
-
-    // The command layer holds a pointer to this object until remove() takes
-    // the layer away. remove() refuses while historicalSelection() returns a
-    // registry, so once a registry is published, this object must stay alive
-    // as long as that registry is selected.
-    RuntimeAgentHost m_host{};
-    std::uint64_t m_layer = 0;
-};

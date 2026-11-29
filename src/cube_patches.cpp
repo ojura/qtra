@@ -41,7 +41,7 @@ CubePatches::~CubePatches()
 
 QJsonObject CubePatches::loadPatchRecord(const QString& path, QString& error)
 {
-    return loadCubeEntryPatch(runtime_agent::ModuleRegistry::selected(m_registry), path, error);
+    return loadCubeEntryPatch(m_registry, path, error);
 }
 
 void CubePatches::refreshLabel()
@@ -54,7 +54,7 @@ void CubePatches::refreshLabel()
     const runtime_agent::PatchStatus patch = m_patches.status();
     QString label = QStringLiteral("builtin");
     if (patch.state == runtime_agent::PatchState::GatewayReplacement) {
-        auto& registry = runtime_agent::ModuleRegistry::selected(m_registry);
+        auto& registry = m_registry;
         const auto borrow = registry.borrow();
         const LoadedModule* owner = borrow ? registry.module(patch.selectedOwner) : nullptr;
         label = owner != nullptr
@@ -83,7 +83,7 @@ bool CubePatches::activateEntryPatch(const quint64 id,
                                      const bool acceptIncompleteCoverage,
                                      QString& error)
 {
-    auto& registry = runtime_agent::ModuleRegistry::selected(m_registry);
+    auto& registry = m_registry;
     const auto borrow = registry.borrow();
     if (!borrow) {
         error = QStringLiteral("the module registry is waiting to migrate its records");
@@ -191,7 +191,7 @@ QJsonObject CubePatches::patchStatus()
 
 QJsonObject CubePatches::moduleStatus(const quint64 id, bool* draining) const
 {
-    auto& registry = runtime_agent::ModuleRegistry::selected(m_registry);
+    auto& registry = m_registry;
     const auto borrow = registry.borrow();
     if (draining != nullptr) {
         *draining = !borrow;

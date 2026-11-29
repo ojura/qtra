@@ -11,8 +11,8 @@ ctest --preset release --output-on-failure
 
 CMakeLists.txt and booth/CMakeLists.txt register the tests, and
 `ctest --preset release -N` lists the tests registered in this build. A few of
-them are registered only when CMake finds their requirements, such as git for
-the migration tests and Python 3 for `python-tool-tests`.
+them are registered only when CMake finds their requirements, such as Python 3
+for `python-tool-tests`.
 
 The same suite runs in a build with GCC's link-time optimization. In that build,
 `-fno-lto` on `src/cube_step.cpp` has to keep the target an ordinary object,
