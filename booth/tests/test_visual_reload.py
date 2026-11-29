@@ -45,7 +45,7 @@ class VisualReload(unittest.TestCase):
             return pixels > 800 and longest_run > 40
 
         def invoke_audio(module, request):
-            operation = run_snippet(client, module, "render", request, None, 15)["finished"]["data"]
+            operation = run_snippet(client, module, "render", request, None, test_stage.STALL_SECONDS)["finished"]["data"]
             self.assertEqual(operation["outcome"], "completed", operation)
             return operation["result"]
 
@@ -98,7 +98,7 @@ class VisualReload(unittest.TestCase):
         booth.eventually(lambda: all(n < 64 for n in frames()[-1][3:5]), "old drawing routines were not restored")
         self.assertEqual(owners(), old)
         begin_reload = time.monotonic_ns()
-        rc, replaced, shared = reload_modules(client, files, replace=old, timeout=20)
+        rc, replaced, shared = reload_modules(client, files, replace=old, timeout=test_stage.STALL_SECONDS)
         self.assertEqual(rc, 0, (replaced, shared))
         incoming = [entry["loaded"]["moduleId"] for entry in replaced]
         self.assertEqual([r.get("mode") for r in replaced], ["coordinated"] * 2)
@@ -133,11 +133,11 @@ class VisualReload(unittest.TestCase):
         # A reload with a request that changes the installation state is not a
         # change of the drawing alone, so agentctl refuses it without
         # --release-first.
-        rc, refused, _ = reload_modules(client, files, replace=incoming, request={"events": False})
+        rc, refused, _ = reload_modules(client, files, replace=incoming, request={"events": False}, timeout=test_stage.STALL_SECONDS)
         self.assertEqual(rc, 1, refused)
         self.assertIn("--release-first", refused[0]["note"])
         self.assertEqual(owners(), incoming)
-        rc, reinstalled, _ = reload_modules(client, files, replace=incoming, release_first=True)
+        rc, reinstalled, _ = reload_modules(client, files, replace=incoming, release_first=True, timeout=test_stage.STALL_SECONDS)
         self.assertEqual(rc, 0, reinstalled)
         self.assertEqual([r["mode"] for r in reinstalled], ["release-first"] * 2)
         booth.module = reinstalled[1]["loaded"]["moduleId"]

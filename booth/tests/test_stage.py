@@ -55,6 +55,16 @@ DRAWING_PROBE = BUILD / "test_drawing_probe.so"
 # MOBIUS_NAME is the Möbius module's descriptor name and the prefix of its
 # handover entry.
 MOBIUS_NAME = "rotating translucent Mobius strip around the scene"
+# STALL_SECONDS is how long a test waits for a host's own progress, such as
+# frames drawn, before it fails. Test hosts draw in software at a low CPU
+# priority, so a busy machine slows them down. A test that waits for the
+# progress itself, for at most STALL_SECONDS, passes on a slow host and fails
+# on a stopped one.
+STALL_SECONDS = 30
+# OBSERVATION_REFRESH_SECONDS is how often keep_spotify_observed stamps the
+# Spotify observation. It leaves an observation at most a fifth of the stage's
+# 10 s limit old.
+OBSERVATION_REFRESH_SECONDS = 2
 
 
 def build_fixture(target):
@@ -363,6 +373,11 @@ class PartyStage(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory(prefix="qtra-party-")
         self.addCleanup(self.directory.cleanup)
         self.folder = Path(self.directory.name)
+        # state_lock serializes writes of the state file, which come from the
+        # test and from keep_spotify_observed. observing is set by
+        # keep_spotify_observed.
+        self.state_lock = threading.Lock()
+        self.observing = False
         # Match the laptop's physical screen: pointer tests must not target an
         # enlarged qtra window outside a smaller Xvfb viewport.
         self.display = OwnDisplay(screen="2560x1600x24")
@@ -435,7 +450,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             self.assertIsNone(self.process.poll(), "qtra exited during startup")
-            self.client = AgentClient(str(self.folder / "agent.sock"), timeout=10)
+            self.client = AgentClient(str(self.folder / "agent.sock"), timeout=STALL_SECONDS)
             try:
                 self.client.connect()
                 break
@@ -450,7 +465,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
             module = self.client.request("snippet.load", {"path": str(BUILD / f"agent_snippet_{name}.so")})["moduleId"]
             self.geometry_modules[name] = module
             operation = self.client.request("snippet.run", {"moduleId": module, "executor": "render", "request": {"restore": True}})
-            finished = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
+            finished = self.client.wait_for_operation(operation["operationId"], timeout=STALL_SECONDS)["data"]
             self.assertEqual(finished["outcome"], "completed", finished)
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
         self.assertNotEqual(self.server.server_port, 8787, "the fixture must not use the party service port")
@@ -543,10 +558,49 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.thread.join(3)
 
     def write_state(self):
-        self.server.state_snapshot = copy.deepcopy(self.state)
+        """Write self.state to the state file and serve it as the service's
+        state. While keep_spotify_observed runs, a connected Spotify's
+        observation is stamped with the current time first."""
+        with self.state_lock:
+            spotify = self.state.get("spotify")
+            if self.observing and isinstance(spotify, dict) and spotify.get("connected"):
+                spotify["observedAt"] = int(time.time() * 1000)
+            self.publish_state(copy.deepcopy(self.state))
+
+    def publish_state(self, state):
+        # Callers hold state_lock.
+        self.server.state_snapshot = state
         staged = self.state_file.with_suffix(".new")
-        staged.write_text(json.dumps(self.state))
+        staged.write_text(json.dumps(state))
         staged.replace(self.state_file)
+
+    def keep_spotify_observed(self):
+        """Stamp a connected Spotify's observation with the current time
+        every OBSERVATION_REFRESH_SECONDS and publish the state again, as the
+        service does while Spotify answers, until the test ends. The stage
+        takes an observation older than 10 s as stale (TrackClock::holdsMs)
+        and then disables the playback controls. A test that holds a connected
+        Spotify across steps that a busy machine slows down, such as a module
+        reload, keeps the observation fresh with this. A test of a stale
+        observation does not call it. The refresh publishes the state last
+        written by the test, so it never publishes a change the test is still
+        making."""
+        stop = threading.Event()
+
+        def refresh():
+            while not stop.wait(OBSERVATION_REFRESH_SECONDS):
+                with self.state_lock:
+                    state = copy.deepcopy(self.server.state_snapshot)
+                    spotify = state.get("spotify") if isinstance(state, dict) else None
+                    if isinstance(spotify, dict) and spotify.get("connected"):
+                        spotify["observedAt"] = int(time.time() * 1000)
+                        self.publish_state(state)
+
+        self.observing = True
+        thread = threading.Thread(target=refresh, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(stop.set)
 
     def run_stage(self, **request):
         # The explicit private URL must reach the constructor before the
@@ -554,16 +608,33 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         # supplies an invalid state.
         request.setdefault("requestBaseUrl", getattr(self, "request_base_url", f"http://127.0.0.1:{self.server.server_port}"))
         started = self.client.request("snippet.run", {"moduleId": self.module, "executor": "gui", "request": request})
-        finished = self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+        finished = self.client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]
         self.assertEqual(finished["outcome"], "completed", finished)
         return finished["result"]
 
-    def eventually(self, check, message, seconds=8):
+    def eventually(self, check, message, seconds=STALL_SECONDS):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             if check():
                 return
             time.sleep(.08)
+        self.fail(message)
+
+    def rise(self, read, key, more_than, message, seconds=STALL_SECONDS):
+        """Wait until read()[key] grows by more than `more_than` between two
+        consecutive reads, and return those two readings. The pause between
+        reads starts at a quarter of a second and doubles up to 4 s, so a host
+        that draws slowly is given longer pauses instead of failing. A counter
+        that a read advances by one at most, such as a frame count that a
+        status call repaints, still has to grow by itself between the reads.
+        Fail when the counter has not grown that much for `seconds`."""
+        previous, pause, deadline = read(), .25, time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            time.sleep(pause)
+            current = read()
+            if current[key] - previous[key] > more_than:
+                return previous, current
+            previous, pause = current, min(pause * 2, 4)
         self.fail(message)
 
     def set_text(self, object_name, value):
@@ -804,7 +875,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         def probe(**request):
             operation = self.client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": request})
-            result = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
+            result = self.client.wait_for_operation(operation["operationId"], timeout=STALL_SECONDS)["data"]
             self.assertEqual(result["outcome"], "completed", result)
             return result["result"]
 
@@ -1375,7 +1446,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             self.window_capture = self.client.request("snippet.load", {"path": str(WINDOW_CAPTURE)})["moduleId"]
         started = self.client.request("snippet.run", {"moduleId": self.window_capture, "executor": "gui",
                                                       "request": {"window": "mainWindow", "path": str(path)}})
-        finished = self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+        finished = self.client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]
         self.assertEqual(finished["outcome"], "completed", finished)
         return finished["result"]
 
@@ -1389,7 +1460,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
             if "client" in request:
                 request["as"] = request.pop("client")
             started = self.client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": request})
-            finished = self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+            finished = self.client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]
             self.assertEqual(finished["outcome"], "completed", finished)
             return finished["result"]
         call.module = module
@@ -1397,7 +1468,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
     def release_endpoint(self, endpoint):
         started = self.client.request("snippet.release", {"moduleId": endpoint.module, "executor": "gui"})
-        self.assertEqual(self.client.wait_for_operation(started["operationId"], timeout=10)["data"]["outcome"], "completed")
+        self.assertEqual(self.client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]["outcome"], "completed")
 
     def test_endpoint_serves_a_client_and_installs_its_engine(self):
         admin_token_file(self.folder).write_text("private-fixture-token")
@@ -1408,7 +1479,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertTrue({"post", "complete", "declare", "rules", "overlay", "listen", "status"} <= set(status["verbs"]))
         self.assertFalse({"policy", "retire"} & set(status["verbs"]))
         self.assertIn("error", endpoint(verb="policy", arguments={"place": "delivery"}))
-        listener = AgentClient(str(self.folder / "agent.sock"), timeout=10)
+        listener = AgentClient(str(self.folder / "agent.sock"), timeout=STALL_SECONDS)
         listener.connect()
         self.addCleanup(listener.close)
         listener.subscribe(["des."])
@@ -1522,7 +1593,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         def run(module, executor, request):
             started = self.client.request("snippet.run", {"moduleId": module, "executor": executor, "request": request})
-            return self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+            return self.client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]
 
         # The stage and the controller's endpoint declare the gui executor, so
         # the host refuses either under render at the request
@@ -1564,7 +1635,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         def run(executor, request):
             started = self.client.request("snippet.run", {"moduleId": probe, "executor": executor, "request": request})
-            return self.client.wait_for_operation(started["operationId"], timeout=10)["data"]
+            return self.client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]
 
         return run
 
@@ -2293,7 +2364,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         probe_module = self.client.request("snippet.load", {"path": str(probe_library)})["moduleId"]
         def probe(action="status"):
             operation = self.client.request("snippet.run", {"moduleId": probe_module, "executor": "gui", "request": {"action": action}})
-            result = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
+            result = self.client.wait_for_operation(operation["operationId"], timeout=STALL_SECONDS)["data"]
             self.assertEqual(result["outcome"], "completed", result)
             return result["result"]
 
@@ -2929,7 +3000,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.run_stage(restore=True)
         for request in ({"getComposerDraft": True}, {"setSearchIntent": cue}):
             operation = self.client.request("snippet.run", {"moduleId": self.module, "executor": "gui", "request": request})
-            finished = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
+            finished = self.client.wait_for_operation(operation["operationId"], timeout=STALL_SECONDS)["data"]
             self.assertEqual(finished["outcome"], "failed", finished)
             self.assertIn("inactive", str(finished))
             names = {item.get("objectName") for item in self.client.request("object.list", {})}
@@ -3764,9 +3835,9 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
                                    for k in range(3)]
             self.write_state()
             self.eventually(lambda: self.run_stage()["revision"] == self.state["revision"], "the state change did not arrive")
-        time.sleep(.5)
-        after = self.run_stage()["sceneDepth"]["window"]
-        self.assertGreater(after["passes"] - before["passes"], 10, "the scene did not see passes of the window")
+        window = lambda: self.run_stage()["sceneDepth"]["window"]
+        self.eventually(lambda: window()["passes"] - before["passes"] > 10, "the scene did not see passes of the window")
+        after = window()
         self.assertEqual(after["passesWithoutCubeFrame"] - before["passesWithoutCubeFrame"], 0,
                          "a state read made the window composite outside a frame")
 
@@ -4748,7 +4819,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         def probe(**request):
             started = client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": request})
-            result = client.wait_for_operation(started["operationId"], timeout=10)["data"]
+            result = client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]
             self.assertEqual(result["outcome"], "completed", result)
             return result["result"]
 
@@ -4840,7 +4911,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         def probe(**request):
             started = client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": request})
-            result = client.wait_for_operation(started["operationId"], timeout=10)["data"]
+            result = client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]
             self.assertEqual(result["outcome"], "completed", result)
 
         def overlaps(a, b):
@@ -5026,7 +5097,7 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
 
         def invoke(module, executor="render", **request):
             started = client.request("snippet.run", {"moduleId": module, "executor": executor, "request": request})
-            result = client.wait_for_operation(started["operationId"], timeout=10)["data"]
+            result = client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]
             self.assertEqual(result["outcome"], "completed", result)
             return result["result"]
 
@@ -5100,12 +5171,10 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertEqual(city["backgroundDraws"], city["framesPrepared"])
         self.assertEqual(city["sliceDraws"], 0)
         invoke(audio, style="ring")
-        before = invoke(audio)
-        time.sleep(.25)
-        after = invoke(audio)
+        before, after = stage.rise(lambda: invoke(audio), "framesPrepared", 2,
+                                   "the ring style did not prepare frames")
         after_probe = probe()
         prepared = after["framesPrepared"] - before["framesPrepared"]
-        self.assertGreater(prepared, 2)
         # These counters share one native status read. Separate socket calls
         # can span arbitrary real paints while the host is busy.
         self.assertEqual(after_probe["prepared"], after_probe["scene"]["frames"])

@@ -18,11 +18,9 @@ import test_stage as fixture
 from agentctl import ProtocolError
 
 # PROP_REST_SECONDS is how much of the dance's time the prop test waits,
-# in each act, to see every carrier's prop at rest. PROP_STALL_SECONDS is
-# how long the test lets the dance go without drawing a frame before it
-# fails.
+# in each act, to see every carrier's prop at rest. The test fails when the
+# dance draws no frame for fixture.STALL_SECONDS.
 PROP_REST_SECONDS = 20
-PROP_STALL_SECONDS = 30
 
 
 class BeatStream:
@@ -129,7 +127,7 @@ class PartyDance(unittest.TestCase):
 
     def run_dance(self, **request):
         operation = self.client.request("snippet.run", {"moduleId": self.module, "executor": "gui", "request": request})
-        result = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
+        result = self.client.wait_for_operation(operation["operationId"], timeout=fixture.STALL_SECONDS)["data"]
         self.assertEqual(result["outcome"], "completed", result)
         return result["result"]
 
@@ -214,11 +212,10 @@ class PartyDance(unittest.TestCase):
         self.assertEqual(active["bpm"], 128)
         self.assertEqual(active["width"], active["parentWidth"])
         self.assertLess(active["width"], 2560)
-        # The animation must repaint without help from status calls, so the
-        # test waits without making one. The private display renders the
-        # multisampled scene in software, so the wait is half a second.
-        time.sleep(.5)
-        self.assertGreater(self.run_dance()["frames"], active["frames"] + 2, "animation timer stopped")
+        # The animation must repaint without help from status calls. A status
+        # call repaints at most once, so more than two frames between two
+        # status calls were drawn by the animation's timer.
+        self.stage.rise(self.run_dance, "frames", 2, "animation timer stopped")
         for index, (title, theme) in enumerate([
                 ("Volim piti", "bottles"), ("Koktel ljubavi", "cocktail"),
                 ("Gdje Sam Bio", "compass"), ("Podigla Me Iz Pepela", "embers"),
@@ -1385,8 +1382,8 @@ class PartyDance(unittest.TestCase):
                     status = self.run_dance()
                     if first is None or status["frames"] != last["frames"]:
                         drawn_at = time.monotonic()
-                    self.assertLess(time.monotonic() - drawn_at, PROP_STALL_SECONDS,
-                                    f"{act} {theme}: the dance did not draw a frame for {PROP_STALL_SECONDS} s")
+                    self.assertLess(time.monotonic() - drawn_at, fixture.STALL_SECONDS,
+                                    f"{act} {theme}: the dance did not draw a frame for {fixture.STALL_SECONDS} s")
                     first, last = first or status, status
                     for prop in status["props"]:
                         label = f"{act} {theme}: {prop['carrier']} {prop['carry']} {prop['theme']} {prop['pose']} {prop['side']}"
@@ -1854,7 +1851,7 @@ class PartyDance(unittest.TestCase):
             self.assertEqual(self.stage.editor_draft(), draft)
         for owner, remaining in ((self.module, 1), (self.stage.module, 0)):
             operation = self.client.request("snippet.release", {"moduleId": owner, "executor": "gui"})
-            result = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
+            result = self.client.wait_for_operation(operation["operationId"], timeout=fixture.STALL_SECONDS)["data"]
             self.assertEqual(result["outcome"], "completed", result)
             if remaining:
                 self.assertEqual(self.stage.run_stage()["sceneDepth"]["owners"], remaining)
@@ -1968,7 +1965,7 @@ class PartyDance(unittest.TestCase):
 
     def run_module(self, module, **request):
         operation = self.client.request("snippet.run", {"moduleId": module, "executor": "gui", "request": request})
-        result = self.client.wait_for_operation(operation["operationId"], timeout=10)["data"]
+        result = self.client.wait_for_operation(operation["operationId"], timeout=fixture.STALL_SECONDS)["data"]
         self.assertEqual(result["outcome"], "completed", result)
         return result["result"]
 

@@ -143,6 +143,13 @@ act:
 - The stage fixture fills freed memory with a pattern by default, through
   `child_environment` in `tools/private_display.py` (`poison_freed=True` in
   `booth/tests/test_stage.py`).
+- A test host draws in software at a low CPU priority, so a busy machine
+  slows it down. A test waits for the host's own progress, for at most
+  `STALL_SECONDS` (`booth/tests/test_stage.py`): `eventually` for a
+  condition, `rise` for a counter such as frames drawn, and
+  `keep_spotify_observed` for a Spotify observation that must stay fresh
+  across slow steps. A test does not sleep for a fixed time and then expect
+  a fixed amount of work done.
 - While developing or testing, never send real playback or queue commands to
   Spotify; the user tests those. When you run the party as its DJ, follow
   `booth/PLAYBOOK.md`.

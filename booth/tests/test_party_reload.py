@@ -62,7 +62,7 @@ class PartyReload(unittest.TestCase):
 
     def run_module(self, module: str, executor: str, **request) -> dict:
         operation = self.client.request("snippet.run", {"moduleId": module, "executor": executor, "request": request})
-        result = self.client.wait_for_operation(operation["operationId"], timeout=20)["data"]
+        result = self.client.wait_for_operation(operation["operationId"], timeout=fixture.STALL_SECONDS)["data"]
         self.assertEqual(result["outcome"], "completed", result)
         return result["result"]
 
@@ -189,8 +189,10 @@ class PartyReload(unittest.TestCase):
 
         installed = self.up()
         stage = installed["agent_snippet_party_stage.so"]["id"]
-        # Timestamp the observation after startup, once render and GUI are ready.
+        # Timestamp the observation after startup, once render and GUI are ready,
+        # and keep it fresh through the reload below, as the service does.
         set_paused(False)
+        booth.keep_spotify_observed()
         win = subprocess.check_output(["xdotool", "search", "--pid", str(booth.process.pid), "--name", "LARICS"],
                                       env=booth.environment, text=True).splitlines()[-1]
         def control():
