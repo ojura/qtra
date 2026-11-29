@@ -17,14 +17,14 @@ import argparse
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import elf_file  # noqa: E402
-
 # When this file runs as a script, it registers itself as the module
-# read_build_id, so a module that imports read_build_id gets this module and
-# its classes, not a second copy.
+# read_build_id before it imports elf_file, so a module that imports
+# read_build_id gets this module and its classes, not a second copy.
 if __name__ == "__main__":
     sys.modules.setdefault("read_build_id", sys.modules[__name__])
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import elf_file  # noqa: E402
 
 class BuildIdError(RuntimeError):
     pass
