@@ -27,7 +27,7 @@ sudo ./scripts/install_deps_debian.sh
 Build the optimized application and every module:
 
 ```bash
-export CMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64   # only if cmake cannot find Qt
+export CMAKE_PREFIX_PATH=/path/to/Qt/<version>/gcc_64   # only if cmake cannot find Qt
 ./scripts/build.sh release
 ```
 

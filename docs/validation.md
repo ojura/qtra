@@ -39,13 +39,10 @@ patcher leaves `endbr64` intact and changes the bytes that start at
 without an `ENDBR64` landing pad for a target whose prepared area follows an
 `ENDBR64`.
 
-All three builds need Qt 6. For a Qt outside the system's default prefixes, set
-the `CMAKE_PREFIX_PATH` environment variable, because the presets do not set
-it:
-
-```bash
-export CMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64
-```
+All three builds need Qt 6 at or above the minimum version given to
+`find_package(Qt6 ...)` in CMakeLists.txt. The presets do not set
+`CMAKE_PREFIX_PATH`; to use a Qt outside the system's default prefixes, set it
+as shown in the README's [Quick start](../README.md#quick-start).
 
 `./scripts/validate.sh` configures, builds and tests all three. For each build
 it then compiles the wobble patch through the build oracle against that build's
