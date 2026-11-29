@@ -717,9 +717,9 @@ if(BUILD_TESTING)
     add_test(NAME module-teardown
              COMMAND module_teardown_selftest $<TARGET_FILE:teardown_module>)
 
-    # Tests destroying an agent while module code runs. The test runs in its
-    # own process, because other tests assume a process whose agent has not been
-    # destroyed.
+    # Tests destroying an agent while module code runs, and a run that an
+    # executor accepts and starts later. The test runs in its own process,
+    # because other tests assume a process whose agent has not been destroyed.
     add_library(lifetime_module MODULE tests/lifetime_module.cpp)
     target_include_directories(lifetime_module PRIVATE include src)
     set_target_properties(lifetime_module PROPERTIES PREFIX "" OUTPUT_NAME "lifetime_module")
@@ -756,7 +756,9 @@ if(BUILD_TESTING)
     target_link_libraries(agent_lifetime_selftest
         PRIVATE Qt6::Core Qt6::Network Qt6::Gui Qt6::Widgets ${CMAKE_DL_LIBS})
     target_compile_options(agent_lifetime_selftest PRIVATE -Wall -Wextra -Wpedantic)
-    add_dependencies(agent_lifetime_selftest lifetime_module)
+    target_compile_definitions(agent_lifetime_selftest PRIVATE
+        TEARDOWN_MODULE_PATH="$<TARGET_FILE:teardown_module>")
+    add_dependencies(agent_lifetime_selftest lifetime_module teardown_module)
     add_test(NAME agent-lifetime
              COMMAND agent_lifetime_selftest $<TARGET_FILE:lifetime_module>)
 

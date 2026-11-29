@@ -10,6 +10,9 @@
 // The test is a binary of its own: it destroys an agent and races threads
 // against the destruction, and other tests should not share a process that has
 // done that.
+//
+// It also checks a run that an executor accepts and starts later, before any
+// agent is destroyed (checkHeldRun).
 
 #include "agent/module_registry.h"
 #include "agent/runtime_agent.h"
@@ -18,13 +21,16 @@
 #include <QEvent>
 #include <QFile>
 #include <QLocalSocket>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <dlfcn.h>
+#include <functional>
 #include <sys/stat.h>
 #include <memory>
 #include <string>
@@ -66,6 +72,130 @@ void captureMessages(QtMsgType type, const QMessageLogContext& context, const QS
     }
 }
 
+// Sends one request to the agent.
+void send(QLocalSocket& client, const int id, const QString& command, const QJsonObject& parameters = {})
+{
+    const QJsonObject request{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("command"), command},
+        {QStringLiteral("params"), parameters},
+    };
+    client.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+    client.flush();
+}
+
+// Returns the result of the reply to request `id`, or an undefined value if
+// the reply does not arrive within five seconds. Events share the stream, so
+// every other line is skipped.
+QJsonValue replyTo(QCoreApplication& application, QLocalSocket& client, const int id)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        application.processEvents();
+        while (client.canReadLine()) {
+            const QJsonObject line = QJsonDocument::fromJson(client.readLine()).object();
+            if (line.contains(QStringLiteral("id")) && line.value(QStringLiteral("id")).toInt() == id) {
+                return line.value(QStringLiteral("result"));
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return {};
+}
+
+// An executor accepts a call and decides when and where to run it
+// (registerExecutor in runtime_agent.h). Here the executor keeps the call, and
+// the test runs it later on a thread of its own. While the call waits, hello
+// lists the run as in progress. The module's record (hadAttemptedRun,
+// hadSuccessfulRun, lastExecutor) is written only on the agent's thread, by
+// the completion that the finished run posts there, and that completion
+// publishes operation.finished once.
+void checkHeldRun(QCoreApplication& application)
+{
+    std::printf("a run that an executor accepts and starts later\n");
+
+    QString error;
+    auto* module = runtime_agent::ModuleRegistry::instance().loadSnippet(
+        QStringLiteral(TEARDOWN_MODULE_PATH), error, {true, {}});
+    check(module != nullptr, module != nullptr ? "a module that completes at once loads" : qPrintable(error));
+    if (module == nullptr) {
+        return;
+    }
+
+    QObject root;
+    RuntimeAgent agent(&root, QStringLiteral("/tmp/agent-lifetime-held-%1.sock").arg(::getpid()));
+    std::function<void()> held;
+    const bool registered = agent.registerExecutor(
+        QStringLiteral("held"), [&held](std::function<void()> call) {
+            if (held) {
+                return false;
+            }
+            held = std::move(call);
+            return true;
+        });
+    check(registered, "an executor that keeps the call it accepts is registered");
+    check(agent.start(error), error.isEmpty() ? "its agent is listening" : qPrintable(error));
+
+    QLocalSocket client;
+    client.connectToServer(agent.socketName());
+    check(client.waitForConnected(5000), "a client connects");
+
+    send(client, 1, QStringLiteral("snippet.run"),
+         QJsonObject{{QStringLiteral("moduleId"), QString::number(module->id)},
+                     {QStringLiteral("executor"), QStringLiteral("held")},
+                     {QStringLiteral("request"), QJsonObject{}}});
+    const QJsonValue operationId =
+        replyTo(application, client, 1).toObject().value(QStringLiteral("operationId"));
+    check(operationId.isString() && static_cast<bool>(held), "the run is accepted, and the executor keeps it");
+    if (!held) {
+        return;
+    }
+
+    send(client, 2, QStringLiteral("hello"));
+    const QJsonArray waiting = replyTo(application, client, 2)
+                                   .toObject().value(QStringLiteral("operationsInProgress")).toArray();
+    check(waiting.size() == 1
+              && waiting.first().toObject().value(QStringLiteral("operationId")) == operationId,
+          "hello lists the waiting run under its operation id");
+    check(!module->hadAttemptedRun && !module->hadSuccessfulRun, "the module's record shows no run yet");
+
+    std::thread worker(std::move(held));
+    worker.join();
+    held = nullptr;
+    check(!module->hadAttemptedRun && !module->hadSuccessfulRun && module->lastExecutor.isEmpty(),
+          "the run has returned on its own thread, and the record is still unwritten");
+
+    QCoreApplication::sendPostedEvents(&agent, QEvent::MetaCall);
+    check(module->hadAttemptedRun && module->hadSuccessfulRun
+              && module->lastExecutor == QStringLiteral("held"),
+          "the completion posted to the agent's thread writes the record");
+
+    send(client, 3, QStringLiteral("event.history"));
+    int finishedEvents = 0;
+    bool describesTheRun = true;
+    const QJsonArray events = replyTo(application, client, 3).toArray();
+    for (const QJsonValue& item : events) {
+        const QJsonObject event = item.toObject();
+        const QJsonObject data = event.value(QStringLiteral("data")).toObject();
+        if (event.value(QStringLiteral("event")).toString() != QStringLiteral("operation.finished")
+            || data.value(QStringLiteral("operationId")) != operationId) {
+            continue;
+        }
+        ++finishedEvents;
+        describesTheRun = describesTheRun
+            && data.value(QStringLiteral("moduleId")).toString() == QString::number(module->id)
+            && data.value(QStringLiteral("outcome")).toString() == QStringLiteral("completed");
+    }
+    check(finishedEvents == 1 && describesTheRun,
+          "operation.finished is published once, for this module, with the outcome completed");
+
+    send(client, 4, QStringLiteral("hello"));
+    check(replyTo(application, client, 4)
+              .toObject().value(QStringLiteral("operationsInProgress")).toArray().isEmpty(),
+          "and afterwards hello lists no run in progress");
+    client.disconnectFromServer();
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -76,6 +206,8 @@ int main(int argc, char** argv)
         return 2;
     }
     const QString modulePath = QString::fromLocal8Bit(argv[1]);
+
+    checkHeldRun(application);
 
     void* handle = ::dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (handle == nullptr) {
