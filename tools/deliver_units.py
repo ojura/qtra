@@ -43,7 +43,6 @@ import re
 import struct
 import subprocess
 import sys
-import tempfile
 from typing import Any, Iterable
 
 # When this file runs as a script, it registers itself as the module
@@ -60,9 +59,6 @@ from delivery_dwarf import Layout, LocalEvidence, debug_entries, layouts_in  # n
 from delivery_layouts import (  # noqa: E402
     LayoutBuild, LayoutComparison, LayoutEvidenceMissing, LayoutId, comparison_of, enumerators_added, layout_difference,
 )
-import delivery_history  # noqa: E402
-from delivery_history import unit_file  # noqa: E402
-import delivery_supersession  # noqa: E402
 import elf_file  # noqa: E402
 import immutable_readers  # noqa: E402
 import module_interface  # noqa: E402
@@ -83,7 +79,6 @@ from inline_patch import (  # noqa: E402
     check_module_layout,
     compare_objects,
     choose_module_base,
-    host_layout,
     demangle,
     reproduction_difference,
     run_command,
@@ -108,6 +103,40 @@ SOURCE_OPTIONS = ["-O0", "-fmerge-constants", "-ffunction-sections", "-fdata-sec
 # Keep type definitions and their references in one uncompressed .debug_info section.
 LAYOUT_OPTIONS = ["-ffunction-sections", "-fdata-sections", "-g", "-gno-split-dwarf",
                   "-fno-debug-types-section", "-gz=none", "-femit-class-debug-always"]
+
+
+def unit_file(folder: pathlib.Path, unit: str, suffix: str) -> pathlib.Path:
+    """Keep the full source path, including its extension, in each unit's output name."""
+    source = pathlib.Path(unit)
+    if source.is_absolute() or ".." in source.parts or not source.name:
+        raise ValueError(f"expected a source path relative to the repository: {unit!r}")
+    # The source path becomes a directory, so two units whose names differ
+    # only in their extensions (x.cpp and x.cpp.cc) get separate outputs.
+    return folder / source / source.with_suffix(suffix).name
+
+
+def references(path: pathlib.Path) -> set[tuple[int, int, str]]:
+    """Return the references made by linked branches, RIP-relative operands
+    and relative dynamic relocations, as (site, target address, kind) tuples.
+    The set shows that those references exist. It does not find addresses
+    that are computed or looked up at run time."""
+    disassembly = subprocess.check_output(["objdump", "-dwr", str(path)], text=True)
+    references = set()
+    for row in disassembly.splitlines():
+        at = re.match(r"\s*([0-9a-f]+):\s", row)
+        if not at:
+            continue
+        # The part after # is objdump's resolved address for a RIP operand.
+        operand = re.search(r"#\s*([0-9a-f]+)\s+<", row)
+        if operand:
+            references.add((int(at[1], 16), int(operand[1], 16), "RIP operand"))
+        elif branch := re.search(r"\b(?:callq?|j[a-z]+)\s+([0-9a-f]+)\s+<", row):
+            references.add((int(at[1], 16), int(branch[1], 16), "branch"))
+    for relocation in elf_file.loader_relocations(elf_file.read(path)):
+        target = relocation.pointer_target
+        if target is not None and target[0] is None:
+            references.add((relocation.offset, target[1], "dynamic relative relocation"))
+    return references
 
 
 def git(repository: pathlib.Path, *args: str, check: bool = True) -> str:
@@ -479,7 +508,6 @@ class EarlierDelivery:
     changed_objects: tuple[str, ...] = ()      # the module's own state that differs from its initial bytes
     identity: dict[str, Any] = dataclasses.field(default_factory=dict)
     mapped: tuple[int, int] | None = None
-    history: delivery_history.History | None = None
     # An offline fixture reads its own file. Live planning supplies a
     # PinnedMapping, an open descriptor that stays valid for every ELF read of
     # this plan.
@@ -556,212 +584,17 @@ def current_deliveries(earlier: list[EarlierDelivery], identities: dict[str, str
         current = verified
 
 
-class EarlierDeliveryRefused(PatchRefused):
-    def __init__(self, reasons: list[dict[str, str]], earlier: Iterable[EarlierDelivery]) -> None:
-        super().__init__(reasons)
-        self.earlier_deliveries = earlier_history(earlier)
-        self.supersession: dict[str, Any] | None = None
 
 
-def earlier_refusal(delivery: EarlierDelivery, name: str,
-                    earlier: Iterable[EarlierDelivery] | None = None) -> EarlierDeliveryRefused:
+def earlier_refusal(delivery: EarlierDelivery, name: str) -> PatchRefused:
     state = (f"; it holds changed state in {', '.join(delivery.changed_objects)}"
              if delivery.changed_objects else "")
-    return EarlierDeliveryRefused([{
+    return PatchRefused([{
         "name": name,
         "reason": f"earlier delivery {delivery.module_id} is still bound and its compiled code and inputs "
                   f"have not been verified against the tree{state}",
         "remedy": "verify its inputs or arrange to replace the earlier delivery while preserving its state",
-    }], [delivery] if earlier is None else earlier)
-
-
-def earlier_history(earlier: Iterable[EarlierDelivery]) -> list[dict[str, Any]]:
-    return [{"moduleId": d.module_id, "sameTree": False, "historical": d.history.to_json()}
-            for d in earlier if d.history is not None]
-
-
-def historical_dependencies(earlier: list[EarlierDelivery]) -> None:
-    """Check linked references against the verified sections of the earlier
-    modules and against the host entries reported as bound by them. A
-    reference to a host entry is an observation about today's bindings, not a
-    direct link."""
-    ranges = {d.module_id: delivery_history.allocated_ranges(d.image_file) for d in earlier}
-    local_proof = {d.module_id: bool(d.history and d.history.verified and d.history.mapped) for d in earlier}
-    # Check all local replays before propagating a dependency's issue, so the
-    # results do not depend on the order of the modules in the host's list.
-    outgoing: dict[str, set[str]] = {}
-    for delivery in earlier:
-        history = delivery.history
-        if history is None:
-            continue
-        recorded = delivery.identity.get("usesDeliveries")
-        history.recordedDependencies = list(recorded) if recorded is not None else None
-        calls = delivery_history.references(delivery.image_file)
-        own_calls_to_changed_definitions(delivery, calls)
-        linked: set[str] = set()
-        for other in earlier:
-            if other is delivery:
-                continue
-            entries = {m["host"]: n for n, m in other.members.items() if m.get("host") and m["role"] == "entry"}
-            direct, host_entries = [], []
-            for at, target, kind in sorted(calls):
-                if any(lo <= target < hi for lo, hi in ranges[other.module_id]):
-                    direct.append({"at": hex(at), "target": hex(target), "kind": kind})
-                if target in entries and kind == "branch":
-                    host_entries.append({"at": hex(at), "target": hex(target), "member": entries[target]})
-            if direct or host_entries:
-                history.dependencies.append({"moduleId": other.module_id, "linkedReferences": direct,
-                                             "currentHostEntryCalls": host_entries})
-            if direct:
-                linked.add(other.module_id)
-        outgoing[delivery.module_id] = linked | set(recorded or ())
-    verified = {key for key, proven in local_proof.items() if proven}
-    while True:
-        remaining = {key for key in verified if outgoing.get(key, set()) <= verified}
-        if verified == remaining:
-            break
-        verified = remaining
-    for delivery in earlier:
-        if delivery.history is not None:
-            for dependency in sorted(outgoing[delivery.module_id] - verified):
-                delivery.history.missing.append(f"verified mapped image for earlier dependency {dependency}")
-
-
-def own_calls_to_changed_definitions(delivery: EarlierDelivery, calls: set[tuple[int, int, str]]) -> None:
-    """Record, for each changed definition of the earlier image, the calls to
-    it from that image, including the calls to its local helpers. A new
-    binding at a host entry would not redirect these calls."""
-    rows = delivery.history.proposed.values()
-    changed = {delivery.definitions[name][0]: (name, row)
-               for row in rows for name in row.get("changedLinkedDefinitions", {})}
-    assembly = elf_file.read(delivery.image_file)
-    defined = [(s.value, s.value + s.size, s.name) for s in elf_file.symbols(assembly)
-               if s.table == ".symtab" and s.size and s.name in delivery.definitions
-               and delivery.definitions[s.name][1] == "FUNC"]
-    for at, target, kind in sorted(calls):
-        if target not in changed:
-            continue
-        name, row = changed[target]
-        owner = next(((start, symbol) for start, end, symbol in defined if start <= at < end), None)
-        row.setdefault("referencesToChangedDefinitions", []).append({
-            "at": hex(at), "caller": owner[1] if owner else None,
-            "callerAddress": hex(owner[0]) if owner else None,
-            "target": name, "targetAddress": hex(target), "kind": kind})
-
-
-def verify_earlier_history(earlier: list[EarlierDelivery], image: HostImage,
-                           build_dir: pathlib.Path, workdir: pathlib.Path, repository: pathlib.Path,
-                           graph: dict[str, Any], assembly_paths: dict[str, pathlib.Path],
-                           entries: list[CompileEntry] | None = None) -> None:
-    """Verify an independently checked historical baseline for each earlier
-    delivery that does not record a compiled identity for every unit. The
-    result is never passed to current_deliveries as a compiled identity."""
-    legacy = [d for d in earlier if not d.units or not all(d.units.values())]
-    if not legacy:
-        return
-    outputs = {o["output"].split(".dir/", 1)[-1].removesuffix(".o"): o["output"]
-               for o in graph["objects"] if o.get("output")}
-    with tempfile.TemporaryDirectory(prefix="history-", dir=workdir) as temp:
-        for index, delivery in enumerate(legacy):
-            scratch = pathlib.Path(temp) / str(index)
-            scratch.mkdir()
-            path = pathlib.Path(delivery.path)
-            delivery.history = delivery_history.verify(path, delivery.identity, delivery.members,
-                                                        delivery.changed_objects, repository, build_dir,
-                                                        scratch, outputs, mapped=delivery.mapped is not None,
-                                                        image_file=delivery.image_file)
-            try:
-                compare_proposed_delivery(delivery, image, assembly_paths, scratch)
-            except (OSError, ValueError, BuildOracleError, subprocess.SubprocessError) as exc:
-                delivery.history.proposed["comparisonError"] = {"reason": str(exc)}
-            if entries is not None:
-                compare_proposed_layouts(delivery, entries, graph, repository, scratch)
-        historical_dependencies(earlier)
-
-
-def compare_proposed_delivery(delivery: EarlierDelivery, image: HostImage,
-                              assembly_paths: dict[str, pathlib.Path], scratch: pathlib.Path) -> None:
-    history = delivery.history
-    for unit, checks in history.units.items():
-        current = assembly_paths.get(unit)
-        if current is None:
-            history.proposed[unit] = {"missing": "the proposed build did not supply this unit's assembly"}
-            continue
-        older, selected = delivery_history.retained_assembly(pathlib.Path(delivery.path), unit, delivery.units)
-        if not older.is_file() or not selected.is_file():
-            history.proposed[unit] = {"missing": "the historical full or selected assembly is absent"}
-            continue
-        previous, proposed = older.read_bytes(), current.read_bytes()
-        report: dict[str, Any] = {"assemblyMatches": previous == proposed}
-        history.proposed[unit] = report
-        if previous == proposed:
-            continue
-        objects = [unit_file(scratch, unit, suffix) for suffix in (".old.o", ".proposed.o")]
-        objects[0].parent.mkdir(parents=True, exist_ok=True)
-        for source, output in zip((older, current), objects):
-            run_command([checks["compiler"], "-c", str(source), "-o", str(output)], scratch)
-        left, right = map(defined_in, objects)
-        extraction = AssemblyUnit(selected.read_text())
-        changed = {}
-        for name in sorted(extraction.types.keys() & delivery.definitions.keys()):
-            a, b = left.get(name), right.get(name)
-            if not a:
-                continue
-            if not b or a.kind != b.kind:
-                changed[name] = "not emitted as the same kind of symbol"
-            elif a.kind == "FUNC" and not same_code(image, a, b, *objects):
-                changed[name] = "instructions or their references differ"
-            elif a.kind == "OBJECT" and (a.size != b.size or object_content(objects[0], a) != object_content(objects[1], b)):
-                changed[name] = "object size, initial data or relocations differ"
-        report["changedLinkedDefinitions"] = changed
-
-
-def compare_proposed_layouts(delivery: EarlierDelivery, entries: list[CompileEntry],
-                             graph: dict[str, Any], repository: pathlib.Path, scratch: pathlib.Path) -> None:
-    """Compare the retained layout analysis with DWARF from the proposed
-    build. Unlike the linked object sizes, the retained debug analysis is not
-    a measurement of a live object."""
-    history = delivery.history
-    before, after = LayoutBuild("retained object"), LayoutBuild("proposed build")
-    for unit in history.units:
-        report = history.proposed.setdefault(unit, {})
-        path = delivery_history.retained_file(pathlib.Path(delivery.path).parent / "layout", unit,
-                                              ".tree.o", delivery.units.keys() | history.units.keys())
-        if not path.is_file():
-            report["layoutEvidenceMissing"] = str(path)
-            continue
-        try:
-            entry, _ = unit_entry(entries, graph, repository, unit)
-            out = unit_file(scratch, unit, ".tree.o")
-            out.parent.mkdir(parents=True, exist_ok=True)
-            compile_unit(entry, repository / unit, out, LAYOUT_OPTIONS, None, repository)
-            old, new = layouts_in(path), layouts_in(out)
-        except (OSError, ValueError, BuildOracleError, PatchRefused, elf_file.ElfError) as exc:
-            report["layoutEvidenceMissing"] = str(exc)
-            continue
-        if not old or not new:
-            report["layoutEvidenceMissing"] = f"complete type layouts in {path if not old else out}"
-            continue
-        before.add(unit, old)
-        after.add(unit, new)
-    comparison = LayoutComparison(before, after)
-    for unit in before.units:
-        missing: set[str] = set()
-        differences = {}
-        for name in sorted(before.units[unit].keys() | after.units[unit].keys()):
-            for key in sorted(comparison.identities(unit, name)):
-                try:
-                    for build in (before, after):
-                        for dep in comparison.definition(build, key)[1]:
-                            comparison.definition(build, dep)
-                    if difference := comparison.direct_difference(key):
-                        differences[key.describe()] = str(difference)
-                except LayoutEvidenceMissing as exc:
-                    missing.add(str(exc))
-        report = history.proposed[unit]
-        report["layoutDifferences"] = differences
-        if missing:
-            report["layoutEvidenceMissing"] = "; ".join(sorted(missing))
+    }])
 
 
 class ImageWithDeliveries:
@@ -850,48 +683,16 @@ def data_readers(image: HostImage, symbol: HostSymbol) -> list[str]:
 # ---------------------------------------------------------------------------
 # The base.
 
-def base_candidates(repository: pathlib.Path, record: dict, executable: pathlib.Path,
-                    units: list[str]) -> list[str]:
-    """Return the commits the host may have been built from, newest first: the
-    newest commit not younger than its executable, then each earlier commit
-    that changed a unit. Only the commits where every header blob of the
-    host's record matches are kept. The search serves a host whose hello does
-    not report builtFrom."""
-    before = f"@{int(executable.stat().st_mtime)}"
-    newest = git(repository, "rev-list", "-1", f"--before={before}", "HEAD").split()
-    touching = git(repository, "rev-list", f"--before={before}", "HEAD", "--", *units).split()
-    ordered = list(dict.fromkeys(newest + touching))
-    headers = {name.removeprefix("source:"): entry["blob"] for name, entry in record.get("headers", {}).items()
-               if name.startswith("source:") and entry.get("blob")}
-    kept = []
-    for commit in ordered:
-        listed = git(repository, "ls-tree", "-r", commit, "--", *sorted(headers), check=False)
-        at = {}
-        for line in listed.splitlines():
-            meta, _, path = line.partition("\t")
-            parts = meta.split()
-            if len(parts) == 3:
-                at[path] = parts[2]
-        if all(at.get(path) == blob for path, blob in headers.items()):
-            kept.append(commit)
-    return kept
-
-
 def base_unit(repository: pathlib.Path, record: dict, commit: str, unit: str) -> tuple[str, bytes]:
     """Return the blob id and the exact source recorded for `unit`, even for
     an uncommitted unit."""
-    if "sourceBlobs" in record or "revision" in record:
-        blob = record.get("sourceBlobs", {}).get(f"source:{unit}")
-        if not isinstance(blob, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", blob):
-            raise refuse(unit, "the running executable's interface record does not give a valid source blob",
-                         "supply an interface record that identifies the exact source used by this build")
-    else:
-        # A record without sourceBlobs or revision: the candidate commit's unit
-        # is tested.
-        blob = git(repository, "rev-parse", "--verify", f"{commit}:{unit}", check=False).strip()
+    blob = record.get("sourceBlobs", {}).get(f"source:{unit}")
+    if not isinstance(blob, str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", blob):
+        raise refuse(unit, "the running executable's interface record does not give a valid source blob",
+                     "supply an interface record that identifies the exact source used by this build")
     done = subprocess.run(["git", "-C", str(repository), "cat-file", "blob", blob], capture_output=True)
     if done.returncode != 0:
-        raise refuse(unit, f"the base source blob {blob or f'{commit}:{unit}'} is unavailable in {repository}",
+        raise refuse(unit, f"the base source blob {blob} is unavailable in {repository}",
                      "restore the exact recorded blob from the repository used to build the running host")
     return blob, done.stdout
 
@@ -984,13 +785,10 @@ def delivery_assembly(entry: CompileEntry, source: pathlib.Path, output: pathlib
 
 @dataclasses.dataclass
 class Delivery:
-    # The commit used by the proof, and every candidate kept by the search. The
-    # commits between them did not change the text of the units compiled into
-    # the host, so each reproduces the host equally and any of them is a
-    # correct base.
+    # The commit recorded by the host and used by the proof, and where the
+    # revision was read (hello's builtFrom or the interface record).
     base: str
     baseFrom: str
-    baseCandidates: list[str]
     units: list[dict[str, Any]]
     members: list[dict[str, Any]]
     words: list[dict[str, Any]]
@@ -1053,7 +851,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     repository = dict(module_interface.trees(build_dir))["source"]
     entries = load_database(build_dir / "compile_commands.json")
     workdir.mkdir(parents=True, exist_ok=True)
-    overlay = module_interface.overlay(record, repository, workdir / "host-headers", historical=True)
+    overlay = module_interface.overlay(record, repository, workdir / "host-headers", reproduce=True)
 
     # 1 and 2: the base, proved by reproducing the host's code.
     reported_commit = (hello.get("builtFrom") or {}).get("commit")
@@ -1062,47 +860,35 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         raise refuse("base", "hello and the running executable's record report different revisions",
                      "use the interface record and hello from the same running build")
     built_from = recorded_commit or reported_commit
-    # The search serves a host whose hello does not report builtFrom
-    # (base_candidates).
-    candidates = [built_from] if built_from else base_candidates(repository, record, image.binary, units)
-    base_from = "hello.builtFrom" if reported_commit else "record.revision" if recorded_commit else "searched"
+    if not built_from:
+        raise refuse("base", "the host reports neither builtFrom in hello nor a revision in its interface record",
+                     "deliver into a host built from a git checkout of this repository")
+    base_from = "hello.builtFrom" if reported_commit else "record.revision"
+    base = built_from
     compiled: dict[str, dict[str, Any]] = {}
-    base = None
-    trials: list[str] = []
-    for commit in candidates:
-        proved = True
-        for unit in units:
-            entry, output = unit_entry(entries, graph, repository, unit)
-            blob, source = base_unit(repository, record, commit, unit)
-            place = workdir / "base" / commit[:12] / unit
-            place.parent.mkdir(parents=True, exist_ok=True)
-            place.write_bytes(source)
-            obj = unit_file(workdir / "base-objects" / commit[:12], unit, ".o")
-            obj.parent.mkdir(parents=True, exist_ok=True)
-            compile_unit(entry, place, obj, ANALYSIS_OPTIONS, overlay, repository, unit=unit)
-            file = pathlib.Path(unit).name
-            for name, defined in defined_in(obj).items():
-                if defined.kind != "FUNC" or defined.binding == "WEAK":
-                    continue
-                hosts = [s for s in image.lookup(name) if s.kind == "FUNC" and (not s.local or s.file == file)]
-                if not hosts:
-                    continue
-                difference = reproduction_difference(image, hosts[0], obj, defined.section)
-                if difference is not None:
-                    trials.append(f"{commit[:12]} {unit} {name}: {difference}")
-                    proved = False
-                    break
-            if not proved:
-                break
-            compiled[unit] = {"entry": entry, "output": output, "base": obj, "baseSource": place,
-                              "baseBlob": blob}
-        if proved:
-            base = commit
-            break
-    if base is None:
-        raise refuse("base", "the base did not reproduce the host's code "
-                     f"(tried {len(candidates)} revisions: {'; '.join(trials[:6])})",
-                     "supply the source, headers, and compiler settings used for the running executable")
+    for unit in units:
+        entry, output = unit_entry(entries, graph, repository, unit)
+        blob, source = base_unit(repository, record, base, unit)
+        place = workdir / "base" / base[:12] / unit
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes(source)
+        obj = unit_file(workdir / "base-objects" / base[:12], unit, ".o")
+        obj.parent.mkdir(parents=True, exist_ok=True)
+        compile_unit(entry, place, obj, ANALYSIS_OPTIONS, overlay, repository, unit=unit)
+        file = pathlib.Path(unit).name
+        for name, defined in defined_in(obj).items():
+            if defined.kind != "FUNC" or defined.binding == "WEAK":
+                continue
+            hosts = [s for s in image.lookup(name) if s.kind == "FUNC" and (not s.local or s.file == file)]
+            if not hosts:
+                continue
+            difference = reproduction_difference(image, hosts[0], obj, defined.section)
+            if difference is not None:
+                raise refuse("base", f"the base {base[:12]} did not reproduce the host's code "
+                             f"({unit} {name}: {difference})",
+                             "supply the source, headers, and compiler settings used for the running executable")
+        compiled[unit] = {"entry": entry, "output": output, "base": obj, "baseSource": place,
+                          "baseBlob": blob}
 
     # 3: what changed in source, and the set.
     #
@@ -1251,8 +1037,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                 or demangle(name).split("(")[0] in named)
 
     # Verify a bound delivery as a whole before reusing its code or state.
-    extra_units = {u for d in earlier for u in d.units
-                   if dry_run or all(d.units.values())} - identities.keys()
+    extra_units = {u for d in earlier for u in d.units if all(d.units.values())} - identities.keys()
     for unit in sorted(extra_units):
         try:
             entry, _ = unit_entry(entries, graph, repository, unit)
@@ -1261,28 +1046,10 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
             # If the plan needs this delivery, it refuses below or at lookup.
             continue
     same_tree = current_deliveries(earlier, identities)
-    if dry_run:
-        verify_earlier_history(earlier, image, build_dir, workdir, repository, graph, assembly_paths, entries)
     for delivery in earlier:
         overlap = sorted(delivery.units.keys() & compiled.keys())
         if delivery.module_id not in same_tree and (overlap or not delivery.units):
-            error = earlier_refusal(delivery, ", ".join(overlap) or delivery.path, earlier)
-            if dry_run:
-                affected = set(source_changed) | set(optimized_differs) | named
-                for old in earlier:
-                    if old.history:
-                        for report in old.history.proposed.values():
-                            affected.update(report.get("changedLinkedDefinitions", {}))
-                            affected.update(call["caller"].removesuffix(".cold")
-                                            for call in report.get("referencesToChangedDefinitions", ())
-                                            if call.get("caller"))
-                observed_base, _, _ = host_layout(pid)
-                candidates = {(name, observed_base + symbol.address)
-                              for name in affected if chosen(name) and name in tree_source_names
-                              for symbol in image.lookup(name) if symbol.kind == "FUNC"}
-                error.supersession = delivery_supersession.propose(earlier, candidates,
-                                                                  client.request("patch.entries"), same_tree)
-            raise error
+            raise earlier_refusal(delivery, ", ".join(overlap) or delivery.path)
         if duplicate_adapters := sorted(delivery.members.keys() & adapters.keys()):
             raise refuse(", ".join(duplicate_adapters), f"earlier delivery {delivery.module_id} already binds them",
                          "keep those bindings or arrange to replace that delivery while preserving its state")
@@ -1635,7 +1402,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                              "deliver every reader without leaving calls to the old copies")
             for previous in earlier:
                 if previous.module_id not in earlier_references:
-                    earlier_references[previous.module_id] = delivery_history.references(previous.image_file)
+                    earlier_references[previous.module_id] = references(previous.image_file)
                 if any(address <= target < address + symbol.size
                        for _, target, _ in earlier_references[previous.module_id]):
                     raise refuse(name, f"earlier delivery {previous.module_id} still references the host's copy",
@@ -1899,7 +1666,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
         not_reached.append(f"a value read from the word at {word['offset']} before the delivery still holds the address of "
                            f"the host's own {word['member']}; read by " + ", ".join(word["readBy"]))
 
-    delivery = Delivery(base=base, baseFrom=base_from, baseCandidates=list(candidates), units=unit_reports,
+    delivery = Delivery(base=base, baseFrom=base_from, units=unit_reports,
                         members=[dict(m, address=f"{m['address']:#x}") for m in members.values()],
                         words=words, adapters=[dict(a, address=f"{a['address']:#x}") for a in adapter_list],
                         left=sorted(left), startOnly=start_only,
@@ -1915,8 +1682,7 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
                                             "sameTree": d.module_id in same_tree,
                                             "alreadyDelivered": sorted(already.get(d.module_id, set())),
                                             "namesResolvedIntoIt": sorted(n for n, m in resolving.taken.items()
-                                                                          if m == d.module_id),
-                                            **({"historical": d.history.to_json()} if d.history else {})}
+                                                                          if m == d.module_id)}
                                            for d in earlier])
     if dry_run or (not members and not adapter_list and not at_bind and not precondition):
         return delivery

@@ -1133,7 +1133,7 @@ def host_record(host: str | Path | None = None, client: Any = None) -> tuple[dic
             own_client.close()
 
 
-def overlay(record: dict, repository: Path, under: Path, *, historical: bool = False) -> Path:
+def overlay(record: dict, repository: Path, under: Path, *, reproduce: bool = False) -> Path:
     """Return a directory that holds the source-tree headers listed in a
     host's record, each at its place in the tree and fetched from the
     repository by blob id: the host's project headers as they were when the
@@ -1141,11 +1141,11 @@ def overlay(record: dict, repository: Path, under: Path, *, historical: bool = F
 
     For new snippets, the headers excluded from admission are left out, so the
     snippets compile against the tree's own agent_abi.h and check
-    struct_size. A historical build (historical=True) uses every recorded
-    source header, to reproduce the host's code. Compiles against the same
-    headers share one directory."""
+    struct_size. A compile that reproduces the host's own code (reproduce=True)
+    uses every recorded source header. Compiles against the same headers share
+    one directory."""
     wanted = {name.partition(":")[2]: entry for name, entry in record.get("headers", {}).items()
-              if name.startswith("source:") and (historical or entry.get("compared") is not False)}
+              if name.startswith("source:") and (reproduce or entry.get("compared") is not False)}
     missing = sorted(name for name, entry in wanted.items() if not entry.get("blob"))
     if missing:
         raise RuntimeError("the host's record does not give a git blob id for " + ", ".join(missing)

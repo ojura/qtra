@@ -1,9 +1,6 @@
 """Compare the type layouts used by the host and the proposed delivery."""
 from __future__ import annotations
 
-from pathlib import Path
-import subprocess
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -55,34 +52,6 @@ class LayoutAdmission(unittest.TestCase):
                     if suffix == ".o":
                         self.assertIn(f"value{i}", delivery.defined_in(path))
                         self.assertNotIn(f"value{1 - i}", delivery.defined_in(path))
-
-    def test_short_retained_names_need_one_recorded_unit(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            legacy = folder / "item.tree.o"
-            legacy.touch()
-            retained = delivery.delivery_history.retained_file
-            self.assertEqual(retained(folder, "dir/item.cpp", ".tree.o", ["dir/item.cpp"]), legacy)
-            units = ["item.cpp", "dir/item.cpp"]
-            for unit in units:
-                self.assertFalse(retained(folder, unit, ".tree.o", units).exists())
-            for unit in units:
-                output = delivery.unit_file(folder, unit, ".tree.o")
-                output.parent.mkdir(parents=True, exist_ok=True)
-                output.touch()
-                self.assertEqual(retained(folder, unit, ".tree.o", units), output)
-
-    def test_a_historical_name_with_two_suffixes_does_not_replace_another_units_evidence(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder = Path(tmp)
-            units = ["model.cpp", "model.cpp.cc"]
-            wanted = folder / "model.tree.o"
-            other = folder / "model.cpp.tree.o"
-            wanted.touch()
-            other.touch()
-            retained = delivery.delivery_history.retained_file
-            self.assertEqual(retained(folder, units[0], ".tree.o", units), wanted)
-            self.assertEqual(retained(folder, units[1], ".tree.o", units), other)
 
     def test_an_unrelated_unit_cannot_supply_the_changed_private_types_layout(self):
         host = self.host_fixture()
@@ -225,30 +194,6 @@ extern "C" int value() {
         admitted = {delivery.LayoutId(name, "one.cpp")}
         change = delivery.LayoutComparison(a, b).difference(delivery.LayoutId(name, "two.cpp"), admitted)
         self.assertEqual(change.key, delivery.LayoutId(name, "two.cpp"))
-
-    def test_missing_historical_type_and_split_object_are_reported_as_missing_evidence(self):
-        host = self.host_fixture()
-        source = host.repo / host.UNIT
-        base = 'struct Visible { int x; }; struct Gone { int n; }; int read(Visible& v, Gone& g) { return v.x + g.n; }'
-        source.write_text(base)
-        host.build_host("host", {host.UNIT: "_Z4readR7VisibleR4Gone"})
-        work = host.build / "delivery"
-        retained = delivery.unit_file(work / "layout", host.UNIT, ".tree.o")
-        retained.parent.mkdir(parents=True)
-        module = work / "file.so"
-        scratch = host.build / "scratch"
-        entry = delivery.load_database(host.build / "compile_commands.json")[0]
-        graph = {"objects": [{"output": entry.output}]}
-        for split, reason in [(False, "does not describe the layout of Gone"), (True, "split DWARF")]:
-            with self.subTest(split=split):
-                source.write_text(base)
-                flags = ["-g", "-gsplit-dwarf" if split else "-gno-split-dwarf"]
-                subprocess.run(["c++", *flags, "-c", source, "-o", retained], check=True)
-                source.write_text('struct Visible { int x; }; int read(Visible& v) { return v.x; }')
-                history = delivery.delivery_history.History(str(module), units={host.UNIT: {}})
-                earlier = delivery.EarlierDelivery("1", str(module), {host.UNIT: None}, {}, {}, history=history)
-                delivery.compare_proposed_layouts(earlier, [entry], graph, host.repo, scratch)
-                self.assertIn(reason, history.proposed[host.UNIT]["layoutEvidenceMissing"])
 
 
 if __name__ == "__main__":

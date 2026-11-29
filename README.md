@@ -1371,16 +1371,6 @@ require a full reinstall; the tool reports the incompatible pair before it
 releases anything. `--release-first` requests that reinstall explicitly, for
 `reload` or `up`.
 
-A host built before `snippet.replace` existed can admit a drawing module and
-return its exact ID, but it does not have the code to select the module's
-renderer. The current client recognizes the module's opt-in record in the
-file. By default it reports the loaded candidate IDs with `installed: false`,
-keeps the outgoing generations installed, and stops before release or run.
-After this refusal, `up` also leaves new entries in the same manifest
-uninstalled. `--release-first` uses the older release-then-run sequence on
-purpose; with it, the old generation is released before the new one runs, so
-the module's effect is absent between the two steps.
-
 For ordinary modules, `mode: release-first` means that the outgoing
 generations release in reverse dependency order, and then the incoming
 generations run in forward order. When admission fails, the outgoing set stays
@@ -2128,9 +2118,7 @@ explains what blocks the delivery and how to proceed (`tools/deliver_units.py`):
 
 1. The base: the revision and the exact unit blobs recorded in the running
    executable's interface record, read through `/proc/<pid>/exe`. If a
-   recorded blob is unavailable, the planner refuses. For a host built before
-   the record included the revision, the planner searches for commits whose
-   header blobs match.
+   recorded blob is unavailable, the planner refuses.
 2. The proof: the base's units, compiled with the build's own options against
    the host's headers, are compared with the running executable's code.
 3. The set: the planner preprocesses with the build's own options, then

@@ -10,7 +10,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import deliver_units
-import delivery_history
 import elf_file
 import immutable_readers
 import inline_patch
@@ -110,7 +109,7 @@ int main(void){return direct(1)+indirect(0);}
         self.assertTrue(image.pointer_refers_to(saved.address, 'table', 4))
         self.assertFalse(image.pointer_refers_to(saved.address, 'table', 0))
         self.assertIn((saved.address, table.address + 4, 'dynamic relative relocation'),
-                      delivery_history.references(binary))
+                      deliver_units.references(binary))
         listing = subprocess.check_output(['objdump', '-d', '-w', '--no-show-raw-insn', str(binary)], text=True)
         readers, unknown = immutable_readers.evidence(image, table, listing)
         self.assertIn('direct', readers)

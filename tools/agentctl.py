@@ -415,12 +415,7 @@ def deliver_command(client: AgentClient, args: argparse.Namespace) -> tuple[int,
             adapters=adapters, adapter_sources=[Path(s).expanduser().resolve() for s in args.adapter_source],
             precondition=args.precondition, at_bind=args.at_bind, dry_run=args.dry_run and not args.build_only)
     except inline_patch.PatchRefused as refused:
-        result = {"refused": refused.reasons}
-        if history := getattr(refused, "earlier_deliveries", []):
-            result["earlierDeliveries"] = history
-        if supersession := getattr(refused, "supersession", None):
-            result["supersession"] = supersession
-        return 1, result
+        return 1, {"refused": refused.reasons}
     if args.dry_run or args.build_only or delivery.module is None:
         return 0, delivery.to_json()
     # The same readings and checks as a reload's (tools/host_state.py): the
@@ -910,18 +905,7 @@ def reload_modules(client: "AgentClient", sources: list[Path], *, replace: list[
     # Admission and the shared-object planner have fixed the exact module ids.
     # A drawing generation can keep its predecessor's runtime and change the
     # callbacks together (a coordinated replacement, snippet.replace), and that
-    # path must not discard explicit installation requests. A host without
-    # snippet.replace loads the module's descriptor but does not report its
-    # retainedRuntime field, while the file's interface record still shows that
-    # the module opts in. The reload then stops with a refusal instead of
-    # tearing the module down without a warning.
-    if not release_first:
-        for e in entries:
-            if e.get("outgoing") and "retainedRuntime" not in e["loaded"]:
-                import module_interface
-                if "retainedRuntime" in (module_interface.read(e["source"]) or {}):
-                    return stop(entries, "the host did not report the module's replacement capability; "
-                                         "deliver snippet.replace or pass --release-first", "coordinated-refused")
+    # path must not discard explicit installation requests.
     adopting = any(e["loaded"].get("retainedRuntime") is not None or
                    (e.get("outgoing") or {}).get("retainedRuntime") is not None for e in entries)
     if adopting and any(e.get("outgoing") for e in entries) and not release_first:
