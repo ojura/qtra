@@ -418,7 +418,7 @@ void ruleFile()
     s.des->onRuleFile(&m.owner, [&](const qtra::DesEdit& edit) { heard << edit; });
     s.des->useRuleFile(path);
     check(s.des->call(q("model")).value(q("ruleFile")).toString() == path && heard.isEmpty(), "a rule file that does not exist yet is an empty overlay");
-    const auto write = [&](const char* text) { QFile file(path); file.open(QIODevice::WriteOnly | QIODevice::Truncate); file.write(text); file.close(); spin(400); };
+    const auto write = [&](const char* text) { QFile file(path); check(file.open(QIODevice::WriteOnly | QIODevice::Truncate), "the rule file can be written"); file.write(text); file.close(); spin(400); };
     write(R"({"rules": {"also": "extra ⊗ band → show"}})");
     check(s.des->post(q("extra")).started, "a rule written to the file is in force a moment later");
     check(heard.size() == 1 && heard[0].applied && heard[0].errors.empty(), "and the listener hears that the edit applied");
@@ -1085,7 +1085,7 @@ void problemCodes()
     check(has(w.des->problemList(), "notTaken", {q("a1"), q("1"), q("r1")}), "complete parts not taken by any rule: the job, their count, and the resources held by them");
     // A rule file that is not JSON reports its code too.
     QTemporaryDir folder;
-    QFile bad(folder.filePath(q("rules.json"))); bad.open(QIODevice::WriteOnly); bad.write("{ broken"); bad.close();
+    QFile bad(folder.filePath(q("rules.json"))); check(bad.open(QIODevice::WriteOnly), "the broken rule file can be written"); bad.write("{ broken"); bad.close();
     w.des->useRuleFile(folder.filePath(q("rules.json")));
     const auto file = w.des->problemList();
     check(std::any_of(file.begin(), file.end(), [](const DesProblem& p) { return p.code == q("fileNotJson") && p.names.size() == 1; }),

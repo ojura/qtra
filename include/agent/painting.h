@@ -17,7 +17,7 @@
 //    which render through framebuffer objects, QOpenGLWidget among them,
 //    override the value returned by the context while their painting is
 //    active, so that code binding the "default" framebuffer binds the
-//    widget's. In Qt 6.9.3, the paint event of QOpenGLWidget and its
+//    widget's. In Qt 6.12.1, the paint event of QOpenGLWidget and its
 //    grabFramebuffer() both render through one internal function. That
 //    function stores the widget's framebuffer in the context just before it
 //    calls paintGL(), and 0 just after paintGL() returns; a QPainter opened on
@@ -26,7 +26,10 @@
 //    surface. That default is 0 on most platforms, and it is not one of
 //    the widget's own framebuffers. A stereo widget paints its right buffer
 //    with that buffer's framebuffer stored, so both target buffers are
-//    compared.
+//    compared. A widget used as a scroll area's viewport is the one
+//    exception in grabFramebuffer(): Qt sends it a paint event, the scroll
+//    area paints it with a QPainter, and the QPainter stores the
+//    framebuffer as above.
 //
 // The answer therefore does not depend on the driver, because it comes from
 // Qt's own bookkeeping. It is true inside paintGL() whether a paint event or a

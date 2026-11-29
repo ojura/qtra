@@ -19,9 +19,10 @@
 // reason, while a widget is drawing (qtra::drawingWidget, painting.h).
 //
 // QWidget::grab() draws each OpenGL widget in the window through the widget's
-// grabFramebuffer(): in Qt 6.9.3, QWidgetPrivate::drawWidget asks a widget
+// grabFramebuffer(): in Qt 6.12.1, QWidgetPrivate::drawWidget asks a widget
 // that renders to a texture for its framebuffer's image and paints that image.
-// grabFramebuffer() runs the widget's paintGL() outside any paint event and
+// grabFramebuffer() runs the widget's paintGL() outside any paint event (a
+// widget used as a scroll area's viewport gets a paint event instead) and
 // returns with the widget's context current. The capture puts back the
 // context that was current before (qtra::CurrentContextScope,
 // current_context.h).

@@ -44,7 +44,7 @@ the `CMAKE_PREFIX_PATH` environment variable, because the presets do not set
 it:
 
 ```bash
-export CMAKE_PREFIX_PATH=/path/to/Qt/6.9.3/gcc_64
+export CMAKE_PREFIX_PATH=/path/to/Qt/6.12.1/gcc_64
 ```
 
 `./scripts/validate.sh` configures, builds and tests all three. For each build
