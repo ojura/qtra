@@ -790,23 +790,33 @@ class RunningHostPatch(unittest.TestCase):
         # Each path prints, either from the rebuilt function on it or from the
         # module's own copy of detachAndGrow. The rebuilt functions call that
         # copy at the call sites where the compiler did not inline
-        # detachAndGrow.
+        # detachAndGrow. The compiler can also inline detachAndGrow into an
+        # out-of-line helper that a path's function calls; with Qt 6.12.1,
+        # GCC puts it into an instantiation of QMovableArrayOps<QString>::emplace
+        # called by readCoverageManifest. The set then contains the helper, so
+        # a path may also print from a member of the set other than the
+        # functions of the three paths.
         own_copy = f"(in {DETACH_AND_GROW})"
+        paths = {EXECUTOR_CHOICES, PARSE_PREFIXES, read_manifest}
+        helpers = {member.name for member in plan.found.members} - paths - {DETACH_AND_GROW}
+
+        def printed_by(function: str) -> tuple[str, ...]:
+            return tuple(f"(in {name})" for name in sorted({function, *helpers})) + (own_copy,)
         answer, lines = self.new_lines(self.executor_path)
         self.assertEqual(answer, executors)
         self.assertTrue(lines, "executorChoices did not print any output")
-        self.assertTrue(all(line.endswith((f"(in {EXECUTOR_CHOICES})", own_copy))
+        self.assertTrue(all(line.endswith(printed_by(EXECUTOR_CHOICES))
                             for line in lines), lines)
         # A list calls detachAndGrow only when it is out of room, so the number
         # of lines depends on how much room Qt adds each time the list grows,
         # and the test expects at least one line.
         answer, lines = self.new_lines(self.prefix_path)
         self.assertTrue(lines, "parseEventPrefixes did not print any output")
-        self.assertTrue(all(line.endswith((f"(in {PARSE_PREFIXES})", own_copy)) for line in lines), lines)
+        self.assertTrue(all(line.endswith(printed_by(PARSE_PREFIXES)) for line in lines), lines)
         answer, lines = self.new_lines(self.manifest_path)
         self.assertEqual(answer, reason)
         self.assertTrue(lines, "readCoverageManifest did not print any output")
-        self.assertTrue(all(line.endswith((f"(in {read_manifest})", own_copy)) for line in lines), lines)
+        self.assertTrue(all(line.endswith(printed_by(read_manifest)) for line in lines), lines)
 
         released = inline_patch.unbind(self.host.client, module_id)
         self.assertEqual(released["code"], 0, released)
