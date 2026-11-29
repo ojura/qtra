@@ -1206,12 +1206,20 @@ When that tree does not exist, the oracle configures it with that preset. The
 tools read the tree's location from the presets file (`preset_tree` in
 `tools/compile_snippet.py`), and agentctl's default `--build-dir` and the
 tests' default build directory come from the same place. That configure uses
-the Qt installation used to build the host: `CMAKE_PREFIX_PATH` from the
-environment when it is set, otherwise the `CMAKE_PREFIX_PATH` or `Qt6_DIR` in
-the `CMakeCache.txt` of the main worktree's tree; git finds the main worktree
-from any worktree. The answer reports the source of the Qt location under
-`configured`; when neither is available, the oracle refuses and describes both
-ways to supply it. The oracle refuses a tree configured for another checkout,
+the settings of the build that made the host, listed in `BUILD_SETTINGS`
+(`tools/compile_snippet.py`): the Qt installation and the C++ compiler. Each
+comes from its environment variable when it is set (`CMAKE_PREFIX_PATH`,
+`CXX`), and otherwise from the `CMakeCache.txt` of the main worktree's tree
+(`CMAKE_PREFIX_PATH` or `Qt6_DIR`, `CMAKE_CXX_COMPILER`); git finds the main
+worktree from any worktree. Every tree configured by the tools or the tests
+takes its options from `build_settings`, and a test checks that each cmake
+configure in the repository does. The answer reports the source of each
+setting under `configured`. Without a Qt location the oracle refuses and
+describes both ways to supply it; without a recorded compiler, cmake chooses
+its default compiler and the answer says so. A delivery's planner also
+compares the tree's compiler with the one in the host's interface record and
+refuses a tree that compiles with another compiler, before it reproduces any
+function. The oracle refuses a tree configured for another checkout,
 because its include paths, generated files and records describe that
 checkout's sources; a source in a worktree is therefore built with the
 worktree's tree and not with the main checkout's. Such a tree does not have to

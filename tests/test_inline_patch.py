@@ -55,8 +55,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from agentctl import AgentClient, ProtocolError  # noqa: E402
-from compile_snippet import (compiler_of_tree, configure_tree, derive_unit_command, load_database,  # noqa: E402
-                             preset_tree, qt_of_tree)
+from compile_snippet import (configure_tree, derive_unit_command, load_database,  # noqa: E402
+                             preset_tree, settings_of_tree)
 from private_display import OwnDisplay, can_draw, child_environment, host_for_tests  # noqa: E402
 import inline_patch  # noqa: E402
 from inline_patch import Change, PatchRefused  # noqa: E402
@@ -440,10 +440,9 @@ class RetiredDelivery(unittest.TestCase):
         self.build = preset_tree(self.tree)
         self.build.mkdir(parents=True)
         # The delivery rebuilds units against FIXTURE_HOST, so the fixture's
-        # tree is configured with the Qt and the compiler of the build that
-        # made that host.
-        built = BUILD / "CMakeCache.txt"
-        configure_tree(self.build, self.tree, qt_of_tree(built), compiler_of_tree(built))
+        # tree is configured with the settings of the build that made that
+        # host.
+        configure_tree(self.build, self.tree, settings_of_tree(BUILD / "CMakeCache.txt"))
 
     def deliver(self, host, workdir, *functions, dry_run=False):
         cmd = [sys.executable, str(self.tree / "tools" / "agentctl.py"), "--socket", str(host.socket),

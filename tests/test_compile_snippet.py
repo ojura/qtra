@@ -315,11 +315,12 @@ def configure_only(directory: Path) -> Path:
     that has not been built. The oracle promises to work in such a tree: it
     runs its own configure there and builds only the autogen steps needed by a
     module, because a crashed host is started again from the host binary in
-    such a tree. Qt is found by the oracle's rule (qt_location)."""
+    such a tree. It is configured with the host build's settings
+    (build_settings)."""
     import subprocess
     import compile_snippet
     import file_lock
-    options, _qt = compile_snippet.qt_location(ROOT)
+    options = compile_snippet.build_settings(ROOT).options
     directory.mkdir(parents=True, exist_ok=True)
     with file_lock.exclusive(compile_snippet.build_tree_lock(directory)):
         subprocess.run(["cmake", "-S", str(ROOT), "-B", str(directory), "-G", "Ninja",
@@ -637,7 +638,7 @@ file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/module-links/probe.json" CONTENT
         subprocess.run(["git", "-C", str(root), "add", "."], check=True)
         subprocess.run(["git", "-C", str(root), "-c", "user.name=test", "-c", "user.email=test@invalid",
                         "commit", "--quiet", "-m", "Qt fixture"], check=True)
-        options, _qt = compile_snippet.qt_location(ROOT)
+        options = compile_snippet.build_settings(ROOT).options
         subprocess.run(["cmake", "-S", str(root), "-B", str(build), "-G", generator,
                         f"-DCMAKE_BUILD_TYPE={config}", *options], check=True, capture_output=True, timeout=120)
         return root, build
@@ -752,6 +753,7 @@ target_sources(probe PRIVATE "${CMAKE_BINARY_DIR}/generated.h")
 class SubdirectoryContexts(unittest.TestCase):
     def test_the_next_compile_configures_a_changed_subdirectory_before_selecting_a_context(self) -> None:
         import subprocess
+        import compile_snippet
         from compile_snippet import binary_reading, stale_inputs
 
         scratch = tempfile.TemporaryDirectory(prefix="qtra-subdirectory-contexts-")
@@ -780,7 +782,8 @@ endfunction()
 variant(primary 1)
 ''')
         subprocess.run(["cmake", "-S", str(root), "-B", str(build), "-G", "Ninja",
-                        "-DCMAKE_BUILD_TYPE=Release"], check=True, capture_output=True, timeout=120)
+                        "-DCMAKE_BUILD_TYPE=Release", *compile_snippet.build_settings(ROOT).options],
+                       check=True, capture_output=True, timeout=120)
         subprocess.run(["cmake", "--build", str(build), "--target", "host"], check=True,
                        capture_output=True, timeout=120)
         host = build / "host"
@@ -867,51 +870,71 @@ class PresetTree(unittest.TestCase):
         self.assertEqual(compile_snippet.tree_for(source, None, BUILD), preset_tree(ROOT))
 
 
-class QtLocation(unittest.TestCase):
-    """qt_location reports the Qt used for a tree configured by the oracle, and
-    where that choice was read."""
+class BuildSettingsOfTheHost(unittest.TestCase):
+    """build_settings reports each setting of a tree configured by the oracle
+    (BUILD_SETTINGS) and where it was read, and configure_tree passes them to
+    cmake."""
 
     def setUp(self) -> None:
         import os
         import subprocess
-        scratch = tempfile.TemporaryDirectory(prefix="qtra-qt-location-")
+        import compile_snippet
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-build-settings-")
         self.addCleanup(scratch.cleanup)
         self.main = git_repository(Path(scratch.name) / "main")
         self.worktree = Path(scratch.name) / "worktree"
         subprocess.run(["git", "-C", str(self.main), "worktree", "add", "--detach", "--quiet", str(self.worktree)],
                        check=True)
         self.worktree = self.worktree.resolve()
-        saved = os.environ.pop("CMAKE_PREFIX_PATH", None)
-        if saved is not None:
-            self.addCleanup(os.environ.__setitem__, "CMAKE_PREFIX_PATH", saved)
+        for setting in compile_snippet.BUILD_SETTINGS:
+            saved = os.environ.pop(setting.environment, None)
+            if saved is not None:
+                self.addCleanup(os.environ.__setitem__, setting.environment, saved)
 
     def cache(self, *lines: str) -> Path:
         cache = preset_tree(self.main) / "CMakeCache.txt"
-        cache.parent.mkdir(parents=True)
+        cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text("".join(line + "\n" for line in ("CMAKE_BUILD_TYPE:STRING=Release", *lines)))
         return cache
 
     def test_the_environment_comes_first(self) -> None:
         import os
         import compile_snippet
-        self.cache("Qt6_DIR:PATH=/from/the/cache/lib/cmake/Qt6")
-        os.environ["CMAKE_PREFIX_PATH"] = "/from/the/environment"
-        self.addCleanup(os.environ.pop, "CMAKE_PREFIX_PATH", None)
-        self.assertEqual(compile_snippet.qt_location(self.worktree),
-                         ([], {"from": "the environment", "variable": "CMAKE_PREFIX_PATH",
-                               "value": "/from/the/environment"}))
+        self.cache("Qt6_DIR:PATH=/from/the/cache/lib/cmake/Qt6", "CMAKE_CXX_COMPILER:FILEPATH=/from/the/cache/g++")
+        for variable, value in (("CMAKE_PREFIX_PATH", "/from/the/environment"), ("CXX", "/from/the/environment/g++")):
+            os.environ[variable] = value
+            self.addCleanup(os.environ.pop, variable, None)
+        settings = compile_snippet.build_settings(self.worktree)
+        self.assertEqual(settings.options, [])
+        self.assertEqual(settings.report(), {
+            "qt": {"from": "the environment", "variable": "CMAKE_PREFIX_PATH", "value": "/from/the/environment"},
+            "compiler": {"from": "the environment", "variable": "CXX", "value": "/from/the/environment/g++"}})
 
-    def test_the_main_worktrees_cache_gives_its_prefix_else_its_qt6_dir(self) -> None:
+    def test_the_main_worktrees_cache_gives_each_setting(self) -> None:
         import compile_snippet
         self.assertEqual(compile_snippet.main_worktree(self.worktree), self.main)
         cache = self.cache("Qt6_DIR:PATH=/qt/lib/cmake/Qt6")
-        self.assertEqual(compile_snippet.qt_location(self.worktree),
-                         (["-DQt6_DIR=/qt/lib/cmake/Qt6"],
-                          {"from": str(cache), "variable": "Qt6_DIR", "value": "/qt/lib/cmake/Qt6"}))
-        cache.write_text("Qt6_DIR:PATH=/qt/lib/cmake/Qt6\nCMAKE_PREFIX_PATH:UNINITIALIZED=/qt\n")
-        self.assertEqual(compile_snippet.qt_location(self.worktree)[0], ["-DCMAKE_PREFIX_PATH=/qt"])
+        settings = compile_snippet.build_settings(self.worktree)
+        self.assertEqual(settings.options, ["-DQt6_DIR=/qt/lib/cmake/Qt6"])
+        self.assertEqual(settings.report()["qt"], {"from": str(cache), "variable": "Qt6_DIR", "value": "/qt/lib/cmake/Qt6"})
+        # Without a recorded compiler, cmake chooses its default.
+        self.assertEqual(settings.report()["compiler"],
+                         {"from": "cmake's default", "variable": "CMAKE_CXX_COMPILER", "value": ""})
+        # The first variable of a setting that the cache records counts.
+        self.cache("Qt6_DIR:PATH=/qt/lib/cmake/Qt6", "CMAKE_PREFIX_PATH:UNINITIALIZED=/qt",
+                   "CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++-14")
+        self.assertEqual(compile_snippet.build_settings(self.worktree).options,
+                         ["-DCMAKE_PREFIX_PATH=/qt", "-DCMAKE_CXX_COMPILER=/usr/bin/g++-14"])
 
-    def test_without_either_the_tree_is_not_configured(self) -> None:
+    def test_every_setting_reaches_the_options(self) -> None:
+        import compile_snippet
+        lines = [f"{setting.variables[0]}:STRING=/value/of/{setting.name}" for setting in compile_snippet.BUILD_SETTINGS]
+        self.cache(*lines)
+        options = compile_snippet.build_settings(self.worktree).options
+        self.assertEqual(options, [f"-D{setting.variables[0]}=/value/of/{setting.name}"
+                                   for setting in compile_snippet.BUILD_SETTINGS])
+
+    def test_without_qt_the_tree_is_not_configured(self) -> None:
         import compile_snippet
         tree = preset_tree(self.worktree)
         with self.assertRaises(BuildOracleError) as refused:
@@ -929,46 +952,7 @@ class QtLocation(unittest.TestCase):
             compile_snippet.configure_tree(tree, self.worktree)
         self.assertFalse(tree.exists())
 
-
-class CompilerLocation(unittest.TestCase):
-    """compiler_location reports the C++ compiler for a tree configured by the
-    oracle, from the same places as Qt, and configure_tree passes it to cmake."""
-
-    def setUp(self) -> None:
-        import os
-        import subprocess
-        scratch = tempfile.TemporaryDirectory(prefix="qtra-compiler-location-")
-        self.addCleanup(scratch.cleanup)
-        self.main = git_repository(Path(scratch.name) / "main")
-        self.worktree = Path(scratch.name) / "worktree"
-        subprocess.run(["git", "-C", str(self.main), "worktree", "add", "--detach", "--quiet", str(self.worktree)],
-                       check=True)
-        self.worktree = self.worktree.resolve()
-        saved = os.environ.pop("CXX", None)
-        if saved is not None:
-            self.addCleanup(os.environ.__setitem__, "CXX", saved)
-
-    def cache(self, *lines: str) -> Path:
-        cache = preset_tree(self.main) / "CMakeCache.txt"
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text("".join(line + "\n" for line in ("CMAKE_BUILD_TYPE:STRING=Release", *lines)))
-        return cache
-
-    def test_the_main_worktrees_cache_gives_the_compiler_and_the_environment_comes_first(self) -> None:
-        import os
-        import compile_snippet
-        self.assertEqual(compile_snippet.compiler_location(self.worktree),
-                         ([], {"from": "cmake's default", "variable": "CMAKE_CXX_COMPILER", "value": ""}))
-        cache = self.cache("CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++-14")
-        self.assertEqual(compile_snippet.compiler_location(self.worktree),
-                         (["-DCMAKE_CXX_COMPILER=/usr/bin/g++-14"],
-                          {"from": str(cache), "variable": "CMAKE_CXX_COMPILER", "value": "/usr/bin/g++-14"}))
-        os.environ["CXX"] = "/from/the/environment"
-        self.addCleanup(os.environ.pop, "CXX", None)
-        self.assertEqual(compile_snippet.compiler_location(self.worktree),
-                         ([], {"from": "the environment", "variable": "CXX", "value": "/from/the/environment"}))
-
-    def test_configure_tree_passes_the_compiler_of_the_given_tree(self) -> None:
+    def test_configure_tree_passes_the_settings_of_the_given_tree(self) -> None:
         import subprocess
         from unittest import mock
         import compile_snippet
@@ -981,11 +965,41 @@ class CompilerLocation(unittest.TestCase):
 
         with mock.patch.object(compile_snippet, "run_in_background", configured):
             result = compile_snippet.configure_tree(preset_tree(self.worktree), self.worktree,
-                                                    compile_snippet.qt_of_tree(other),
-                                                    compile_snippet.compiler_of_tree(other))
+                                                    compile_snippet.settings_of_tree(other))
         self.assertIn("-DCMAKE_CXX_COMPILER=/opt/gcc/bin/g++", calls[0])
         self.assertIn("-DQt6_DIR=/qt/lib/cmake/Qt6", calls[0])
         self.assertEqual(result["compiler"]["value"], "/opt/gcc/bin/g++")
+        self.assertEqual(result["qt"]["value"], "/qt/lib/cmake/Qt6")
+
+
+class EveryConfigureUsesTheBuildSettings(unittest.TestCase):
+    """Every cmake configure run by the tools or the tests takes its options
+    from build_settings, so a tree configured anywhere uses the host build's
+    settings, including a setting added to BUILD_SETTINGS later."""
+
+    def test_each_configure_call_reads_build_settings(self) -> None:
+        import ast
+        files = sorted(TOOLS_DIR.glob("*.py")) + sorted((ROOT / "tests").glob("*.py")) + \
+            sorted((ROOT / "booth").rglob("*.py"))
+        found = []
+        for path in files:
+            tree = ast.parse(path.read_text(), str(path))
+            functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            for call in ast.walk(tree):
+                if not (isinstance(call, ast.Call) and call.args and isinstance(call.args[0], ast.List)):
+                    continue
+                words = call.args[0].elts
+                if not (len(words) > 1 and all(isinstance(w, ast.Constant) for w in words[:2])
+                        and words[0].value == "cmake" and words[1].value in ("-S", "--preset")):
+                    continue
+                inside = [f for f in functions if f.lineno <= call.lineno <= (f.end_lineno or f.lineno)]
+                body = ast.get_source_segment(path.read_text(), min(inside, key=lambda f: f.end_lineno - f.lineno)) \
+                    if inside else ""
+                found.append(path)
+                with self.subTest(path=str(path.relative_to(ROOT)), line=call.lineno):
+                    self.assertTrue("build_settings(" in body or "settings.options" in body,
+                                    "a cmake configure that does not take its options from build_settings")
+        self.assertTrue(found, "the scan found no cmake configure at all; the pattern no longer matches the code")
 
 
 class SourceCheckout(unittest.TestCase):

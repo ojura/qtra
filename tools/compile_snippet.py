@@ -894,82 +894,104 @@ def main_worktree(checkout: Path) -> Path | None:
     return None
 
 
-def qt_of_tree(cache: Path) -> tuple[list[str], dict[str, str]] | None:
-    """Return the Qt used to configure a tree, as cmake options for another
-    configure, and where it was read: the CMAKE_PREFIX_PATH in its
-    CMakeCache.txt, else its Qt6_DIR. Return None when the cache does not
-    exist or contains neither."""
-    if not cache.is_file():
-        return None
+@dataclass(frozen=True)
+class BuildSetting:
+    """One setting that a tree configured by the tools shares with the build
+    of the host, so that code compiled in that tree matches the host's code.
+
+    The setting is read from the first of `variables` that the host build's
+    CMakeCache.txt records. cmake reads `environment` itself when that
+    variable is set, and the tools then pass nothing for the setting. A
+    `required` setting stops the configure when neither gives it; for any
+    other setting cmake chooses its default."""
+    name: str
+    description: str
+    variables: tuple[str, ...]
+    environment: str
+    required: bool
+
+
+# The settings that the host's build decides for every tree configured by the
+# tools. configure_tree and each test that configures a tree of its own take
+# their cmake options from build_settings, so a setting added here reaches all
+# of them.
+BUILD_SETTINGS = (
+    BuildSetting("qt", "Qt installation", ("CMAKE_PREFIX_PATH", "Qt6_DIR"), "CMAKE_PREFIX_PATH", True),
+    BuildSetting("compiler", "C++ compiler", ("CMAKE_CXX_COMPILER",), "CXX", False),
+)
+
+
+@dataclass(frozen=True)
+class BuildSettings:
+    """The cmake options of each setting and where each was read, keyed by
+    the setting's name."""
+    found: Mapping[str, tuple[list[str], dict[str, str]]]
+
+    @property
+    def options(self) -> list[str]:
+        return [option for options, _where in self.found.values() for option in options]
+
+    def report(self) -> dict[str, dict[str, str]]:
+        return {name: where for name, (_options, where) in self.found.items()}
+
+
+def settings_of_tree(cache: Path) -> BuildSettings:
+    """Return the settings recorded in a tree's CMakeCache.txt, as cmake
+    options for another configure and where each was read. A setting that the
+    cache does not record, or a cache that does not exist, leaves the setting
+    out."""
     values: dict[str, str] = {}
-    for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
-        name, _, value = line.partition("=")
-        variable = name.partition(":")[0]
-        if variable in ("CMAKE_PREFIX_PATH", "Qt6_DIR") and value and not value.endswith("-NOTFOUND"):
-            values[variable] = value
-    for variable in ("CMAKE_PREFIX_PATH", "Qt6_DIR"):
-        if variable in values:
-            return [f"-D{variable}={values[variable]}"], {"from": str(cache), "variable": variable,
-                                                          "value": values[variable]}
-    return None
+    if cache.is_file():
+        for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+            name, _, value = line.partition("=")
+            values[name.partition(":")[0]] = value
+    found: dict[str, tuple[list[str], dict[str, str]]] = {}
+    for setting in BUILD_SETTINGS:
+        for variable in setting.variables:
+            value = values.get(variable, "")
+            if value and not value.endswith("-NOTFOUND"):
+                found[setting.name] = ([f"-D{variable}={value}"], {"from": str(cache), "variable": variable,
+                                                                     "value": value})
+                break
+    return BuildSettings(found)
 
 
-def qt_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
-    """Return where a tree configured by the oracle finds Qt, as cmake
-    options, and where that was read. This is the environment's
-    CMAKE_PREFIX_PATH when it is set, and cmake reads that variable itself.
-    Otherwise it is read from the main worktree's own tree (the tree written
-    by its `release` preset, found through git): that tree's CMakeCache.txt
-    records the Qt used to build the main checkout's host (qt_of_tree). A
-    module must be built against the host's Qt, so without either source the
-    oracle does not configure."""
-    prefix = os.environ.get("CMAKE_PREFIX_PATH")
-    if prefix:
-        return [], {"from": "the environment", "variable": "CMAKE_PREFIX_PATH", "value": prefix}
+def build_settings(checkout: Path) -> BuildSettings:
+    """Return the settings of a tree configured by the tools for `checkout`.
+
+    For each setting this is its environment variable when it is set, and
+    cmake reads that variable itself. Otherwise it is the value recorded in
+    the main worktree's own tree (the tree written by its `release` preset,
+    found through git), the tree that built the main checkout's host. Code
+    compiled for a host must use the host's settings, so a required setting
+    that neither source gives stops with BuildOracleError. Any other setting
+    is then left to cmake's default, and the report says so."""
     main = main_worktree(checkout)
     cache = preset_tree(main) / "CMakeCache.txt" if main is not None else None
-    found = qt_of_tree(cache) if cache is not None else None
-    if found is not None:
-        return found
-    where = (f"{cache}: it " + ("sets neither CMAKE_PREFIX_PATH nor Qt6_DIR" if cache.is_file()
-                                   else "does not exist")) if cache is not None else \
-        f"the main worktree of {checkout}, not reported by git"
-    raise BuildOracleError(f"the oracle does not know the Qt installation for configuring {preset_tree(checkout)}: "
-                           f"CMAKE_PREFIX_PATH is not set, and the main worktree's tree does not give one ({where}). "
-                           "Set CMAKE_PREFIX_PATH to the Qt installation used to build the host, or configure "
-                           "the main worktree's tree (cmake --preset release there, with Qt6_DIR or "
-                           "CMAKE_PREFIX_PATH); the oracle reads that tree's cache")
-
-
-def compiler_of_tree(cache: Path) -> tuple[list[str], dict[str, str]] | None:
-    """Return the C++ compiler that configured a tree, as a cmake option for
-    another configure, and where it was read: the CMAKE_CXX_COMPILER in its
-    CMakeCache.txt. Return None when the cache does not exist or does not
-    record one."""
-    if not cache.is_file():
-        return None
-    for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
-        name, _, value = line.partition("=")
-        if name.partition(":")[0] == "CMAKE_CXX_COMPILER" and value and not value.endswith("-NOTFOUND"):
-            return [f"-DCMAKE_CXX_COMPILER={value}"], {"from": str(cache), "variable": "CMAKE_CXX_COMPILER",
-                                                        "value": value}
-    return None
-
-
-def compiler_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
-    """Return the C++ compiler for a tree configured by the oracle, as cmake
-    options, and where that was read. Code compiled for a host must come from
-    the compiler that built the host, so the compiler is read from the same
-    places as Qt (qt_location): the environment's CXX when it is set, and
-    cmake reads that variable itself; otherwise the main worktree's own tree.
-    Without either, cmake chooses its default compiler, and the result says
-    so."""
-    named = os.environ.get("CXX")
-    if named:
-        return [], {"from": "the environment", "variable": "CXX", "value": named}
-    main = main_worktree(checkout)
-    found = compiler_of_tree(preset_tree(main) / "CMakeCache.txt") if main is not None else None
-    return found or ([], {"from": "cmake's default", "variable": "CMAKE_CXX_COMPILER", "value": ""})
+    recorded = settings_of_tree(cache) if cache is not None else BuildSettings({})
+    found: dict[str, tuple[list[str], dict[str, str]]] = {}
+    for setting in BUILD_SETTINGS:
+        environment = os.environ.get(setting.environment)
+        if environment:
+            found[setting.name] = ([], {"from": "the environment", "variable": setting.environment,
+                                        "value": environment})
+        elif setting.name in recorded.found:
+            found[setting.name] = recorded.found[setting.name]
+        elif setting.required:
+            variables = " nor ".join(setting.variables)
+            where = (f"{cache}: it " + (f"sets neither {variables}" if len(setting.variables) > 1 else
+                                         f"does not set {variables}")
+                     if cache.is_file() else f"{cache}: it does not exist") if cache is not None else \
+                f"the main worktree of {checkout}, not reported by git"
+            raise BuildOracleError(
+                f"the oracle does not know the {setting.description} for configuring {preset_tree(checkout)}: "
+                f"{setting.environment} is not set, and the main worktree's tree does not give one ({where}). "
+                f"Set {setting.environment} to the {setting.description} used to build the host, or configure "
+                f"the main worktree's tree (cmake --preset {CONFIGURE_PRESET} there, with {variables.replace(' nor ', ' or ')}); "
+                "the oracle reads that tree's cache")
+        else:
+            found[setting.name] = ([], {"from": "cmake's default", "variable": setting.variables[0], "value": ""})
+    return BuildSettings(found)
 
 
 def build_tree_lock(build_dir: Path) -> Path:
@@ -979,30 +1001,26 @@ def build_tree_lock(build_dir: Path) -> Path:
     return build_dir.resolve() / "qtra-build.lock"
 
 
-def configure_tree(build_dir: Path, checkout: Path,
-                   qt_found: tuple[list[str], dict[str, str]] | None = None,
-                   compiler_found: tuple[list[str], dict[str, str]] | None = None) -> dict[str, Any]:
+def configure_tree(build_dir: Path, checkout: Path, settings: BuildSettings | None = None) -> dict[str, Any]:
     """Configure a tree that does not exist yet with the preset that sets the
-    options. The preset writes one tree (preset_tree). Qt is `qt_found` when
-    given (qt_of_tree), else the Qt found by qt_location, and the C++ compiler
-    is `compiler_found` when given (compiler_of_tree), else the compiler found
-    by compiler_location. The result reports both. Configuring does not build
+    options. The preset writes one tree (preset_tree). The settings are
+    `settings` when given (settings_of_tree), else build_settings(checkout),
+    and the result reports each of them. Configuring does not build
     anything, and a tree that was never configured does not contain a host
     binary."""
     if build_dir.resolve() != preset_tree(checkout).resolve():
         raise BuildOracleError(f"{build_dir} does not have a compile database, and the oracle configures only the tree written by the "
                                f"{CONFIGURE_PRESET!r} preset ({preset_tree(checkout)}); configure {build_dir} "
                                "yourself or give that tree")
-    options, qt = qt_found if qt_found is not None else qt_location(checkout)
-    compiler_options, compiler = compiler_found if compiler_found is not None else compiler_location(checkout)
-    done = run_in_background(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout), *options,
-                              *compiler_options], cwd=checkout, capture_output=True, text=True, check=False)
+    settings = settings if settings is not None else build_settings(checkout)
+    done = run_in_background(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout), *settings.options],
+                             cwd=checkout, capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise BuildOracleError(f"configuring {build_dir} with the {CONFIGURE_PRESET!r} preset, Qt from "
-                               f"{qt['variable']} in {qt['from']} ({qt['value']}) and the compiler from "
-                               f"{compiler['variable']} in {compiler['from']} ({compiler['value']}) failed: "
+        used = "; ".join(f"{name} from {where['variable']} in {where['from']} ({where['value']})"
+                         for name, where in settings.report().items())
+        raise BuildOracleError(f"configuring {build_dir} with the {CONFIGURE_PRESET!r} preset ({used}) failed: "
                                f"{(done.stdout + done.stderr).strip()[-2000:]}")
-    return {"preset": CONFIGURE_PRESET, "tree": str(build_dir), "created": True, "qt": qt, "compiler": compiler}
+    return {"preset": CONFIGURE_PRESET, "tree": str(build_dir), "created": True, **settings.report()}
 
 
 def source_revision(directory: Path) -> str | None:
@@ -1075,10 +1093,11 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     configured for another checkout is refused, because its include paths,
     generated files and records describe that checkout. A source outside any
     checkout takes its context's tree. A missing tree at the location written
-    by the `release` preset (preset_tree) is configured with that preset,
-    with the Qt found by qt_location and with the compiler found by
-    compiler_location, and the result reports this under "configured". The reported revision is the commit of the source's
-    checkout, and the module is linked with that checkout's version script.
+    by the `release` preset (preset_tree) is configured with that preset and
+    with the host build's settings (build_settings), and the result reports
+    this under "configured". The reported revision is the commit of the
+    source's checkout, and the module is linked with that checkout's version
+    script.
 
     A module target of several units is built from all of them
     (module_entries). When one of them is the mocs_compilation.cpp written by

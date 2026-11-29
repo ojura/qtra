@@ -22,7 +22,7 @@ class ReproducibleBuildId(unittest.TestCase):
         # compiler also emits DWARF for sources in both the checkout and
         # Qt's generated source directory. Both paths change between builds.
         target = "agent_snippet_orbit_sphere"
-        qt_options, _ = compile_snippet.qt_location(ROOT)
+        options = compile_snippet.build_settings(ROOT).options
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             original, copy = base / "source", base / "relocated-checkout"
@@ -39,7 +39,7 @@ class ReproducibleBuildId(unittest.TestCase):
 
             results = []
             for source, build in ((original, base / "external-output"), (copy, copy / "build" / "release")):
-                subprocess.run(["cmake", "--preset", "release", "-B", str(build), *qt_options,
+                subprocess.run(["cmake", "--preset", "release", "-B", str(build), *options,
                                 "-DPATCH_READY=OFF", "-DCMAKE_CXX_FLAGS=-g"],
                                cwd=source, stdout=subprocess.DEVNULL, check=True)
                 subprocess.run(["cmake", "--build", str(build), "--target", target, "--parallel", "2"],
