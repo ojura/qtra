@@ -40,7 +40,7 @@ public:
     [[nodiscard]] bool rollback(QString& error);
     [[nodiscard]] QJsonObject coverage();
     [[nodiscard]] QJsonObject patchStatus();
-    [[nodiscard]] QJsonObject moduleStatus(quint64 id, bool* draining = nullptr) const;
+    [[nodiscard]] QJsonObject moduleStatus(quint64 id) const;
 
 private:
     // Sets the label to show the function reached through the step function's

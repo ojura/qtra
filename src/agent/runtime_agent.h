@@ -151,7 +151,6 @@ private:
     enum class SnippetEntry { Run, Release };
 
     struct SnippetInvocation {
-        explicit SnippetInvocation(ModuleRegistry::Borrow borrow) : recordBorrow(std::move(borrow)) {}
         quint64 operationId = 0;
         QByteArray requestJson;
         QByteArray resultJson;
@@ -165,7 +164,6 @@ private:
         QByteArray executorUtf8;
         QPointer<QObject> target;
         RuntimeAgentHost host{};
-        ModuleRegistry::Borrow recordBorrow;
     };
 
     // A snippet operation that has started and not finished. runSnippet
@@ -181,13 +179,13 @@ private:
         qint64 startedNs = 0;
     };
 
-    // A module can retain agent_context for the life of the process. The slot
-    // stays in the registry when its record changes. Callbacks borrow before
-    // reading the record, even when the agent itself has already stopped.
+    // A module can retain agent_context for the life of the process. A
+    // module's record stays valid for the life of the registry
+    // (ModuleRegistry::module), so the context keeps a pointer to it, and a
+    // callback reads it even after the agent itself has stopped.
     struct ModuleContext {
         std::shared_ptr<CallbackLifetime> lifetime;
-        const ModuleRegistry::Slot* slot = nullptr;
-        ModuleRegistry* registry = nullptr;
+        const LoadedModule* module = nullptr;
     };
 
     struct StashEntry {
@@ -351,8 +349,7 @@ private:
     [[nodiscard]] QJsonObject hello();
     [[nodiscard]] QJsonArray commandList() const;
 
-    [[nodiscard]] ModuleRegistry::Borrow borrowRecords(QLocalSocket* socket, const QJsonValue& requestId);
-    void runSnippet(ModuleRegistry::Borrow borrow, LoadedModule* module,
+    void runSnippet(LoadedModule* module,
                     quint64 operationId,
                     const QString& executor,
                     QObject* target,
@@ -464,7 +461,7 @@ private:
     void replaceSnippets(Client client, const QJsonValue& requestId, const QJsonObject& parameters);
     [[nodiscard]] ModuleContext* contextForModule(const LoadedModule* module);
     [[nodiscard]] static CallbackLease agentOf(void* agentContext);
-    [[nodiscard]] static std::pair<ModuleRegistry::Borrow, const LoadedModule*> recordOf(void* agentContext);
+    [[nodiscard]] static const LoadedModule* recordOf(void* agentContext);
     [[nodiscard]] QJsonArray stashEntries() const;
     [[nodiscard]] bool stashDrop(const QString& key);
     // Writes the stash file (stash.persist) with the persisted entries, through

@@ -90,14 +90,6 @@ RUNTIME_AGENT_EXPORT bool lifetimeModuleFinished()
     return finished.load(std::memory_order_acquire);
 }
 
-// The test calls this between invocations to hold the next run.
-RUNTIME_AGENT_EXPORT void lifetimeModuleHoldNext()
-{
-    held.store(true, std::memory_order_release);
-    inside.store(false, std::memory_order_release);
-    finished.store(false, std::memory_order_release);
-}
-
 // Uses the saved host after the agent is gone. The ABI allows this, and the
 // call must not reach freed storage.
 RUNTIME_AGENT_EXPORT bool lifetimeModuleCallAfterwards()

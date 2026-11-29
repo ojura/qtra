@@ -15,11 +15,6 @@ inline QJsonObject loadCubeEntryPatch(runtime_agent::ModuleRegistry& registry,
                                       const QString& path, QString& error)
 {
     using LoadedModule = runtime_agent::ModuleRegistry::LoadedModule;
-    const auto borrow = registry.borrow();
-    if (!borrow) {
-        error = QStringLiteral("the module registry is waiting to migrate its records");
-        return {};
-    }
     const auto describe = [](const LoadedModule& record) {
         return QJsonObject{{QStringLiteral("moduleId"), QString::number(record.id)},
                            {QStringLiteral("name"), record.name},

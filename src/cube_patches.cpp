@@ -54,9 +54,7 @@ void CubePatches::refreshLabel()
     const runtime_agent::PatchStatus patch = m_patches.status();
     QString label = QStringLiteral("builtin");
     if (patch.state == runtime_agent::PatchState::GatewayReplacement) {
-        auto& registry = m_registry;
-        const auto borrow = registry.borrow();
-        const LoadedModule* owner = borrow ? registry.module(patch.selectedOwner) : nullptr;
+        const LoadedModule* owner = m_registry.module(patch.selectedOwner);
         label = owner != nullptr
             ? QStringLiteral("entry: %1").arg(owner->name)
             : QStringLiteral("entry: binding %1").arg(patch.selectedBinding);
@@ -83,13 +81,7 @@ bool CubePatches::activateEntryPatch(const quint64 id,
                                      const bool acceptIncompleteCoverage,
                                      QString& error)
 {
-    auto& registry = m_registry;
-    const auto borrow = registry.borrow();
-    if (!borrow) {
-        error = QStringLiteral("the module registry is waiting to migrate its records");
-        return false;
-    }
-    LoadedModule* loaded = registry.module(id);
+    LoadedModule* loaded = m_registry.module(id);
     if (loaded == nullptr || loaded->kind != QLatin1String("cubePatch")
         || loaded->descriptor == nullptr) {
         error = QStringLiteral("module %1 is not a cube patch").arg(id);
@@ -178,25 +170,16 @@ QJsonObject CubePatches::patchStatus()
                           {QStringLiteral("detail"), QString::fromStdString(admitted.detail())},
                       });
     }
-    bool draining = false;
-    const QJsonObject module = moduleStatus(moduleId, &draining);
-    if (draining && moduleId != 0) {
-        result.insert(QStringLiteral("moduleRegistryDraining"), true);
-    }
+    const QJsonObject module = moduleStatus(moduleId);
     if (!module.isEmpty()) {
         result.insert(QStringLiteral("module"), module);
     }
     return result;
 }
 
-QJsonObject CubePatches::moduleStatus(const quint64 id, bool* draining) const
+QJsonObject CubePatches::moduleStatus(const quint64 id) const
 {
-    auto& registry = m_registry;
-    const auto borrow = registry.borrow();
-    if (draining != nullptr) {
-        *draining = !borrow;
-    }
-    const LoadedModule* loaded = borrow ? registry.module(id) : nullptr;
+    const LoadedModule* loaded = m_registry.module(id);
     return loaded != nullptr ? runtime_agent::ModuleRegistry::describe(*loaded) : QJsonObject{};
 }
 
