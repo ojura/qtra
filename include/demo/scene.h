@@ -389,7 +389,7 @@ inline QJsonObject report(double paneWidth)
 {
     return {{QStringLiteral("speed"), speed}, {QStringLiteral("referenceWidth"), referenceWidth},
             {QStringLiteral("topSpeed"), topSpeed(paneWidth)}, {QStringLiteral("rampSeconds"), rampSeconds},
-            {QStringLiteral("scaleRate"), scaleRate}};
+            {QStringLiteral("scaleRate"), scaleRate}, {QStringLiteral("longestStep"), longestStep}};
 }
 
 } // namespace motion

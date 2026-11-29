@@ -1466,10 +1466,15 @@ private:
     // one. A worn prop takes the carrier's head box. A held prop is tried
     // beside the body on the carrying hand's side, then on the other side,
     // then raised above the head on either side, at each scale from the
-    // largest down, and the first free place wins. The side and pose from the
-    // last frame are tried first, so a prop changes hands only when its place
-    // is taken. When every place overlaps something, the place with the least
-    // overlap wins, and its collisions are listed.
+    // largest down, and the first free place wins. At each scale the side and
+    // pose from the last frame are tried first, so a prop keeps its place
+    // while that place is free at the largest scale that is free in any pose.
+    // When another pose has room for a larger scale, the prop moves there,
+    // also to its other hand or above its head, though its own place is still
+    // free. Keeping a shrunk prop in its own place would make it resize for
+    // most of the streamers act, because each passing record takes room
+    // beside it and gives the room back. When every place overlaps something,
+    // the place with the least overlap wins, and its collisions are listed.
     PropPlacement placeProp(const Performer& carrier, const QString& theme, const std::vector<Obstacle>& obstacles,
                             const PropPlacement* last) const
     {

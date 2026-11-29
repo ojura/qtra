@@ -17,6 +17,13 @@ import unittest
 import test_stage as fixture
 from agentctl import ProtocolError
 
+# PROP_REST_SECONDS is how much of the dance's time the prop test waits,
+# in each act, to see every carrier's prop at rest. PROP_STALL_SECONDS is
+# how long the test lets the dance go without drawing a frame before it
+# fails.
+PROP_REST_SECONDS = 20
+PROP_STALL_SECONDS = 30
+
 
 class BeatStream:
     def __init__(self, path):
@@ -1361,12 +1368,26 @@ class PartyDance(unittest.TestCase):
                 # other hand, moves by the booth's motion rule (scene::motion)
                 # and may still overlap its old region on the way, so a prop is
                 # judged only while it is still, and the test waits until it has
-                # seen each carrier's prop still.
+                # seen each carrier's prop still. The wait follows the dance's
+                # own time. The act's scenery, such as the streamers' records,
+                # moves by the dance's clock (clockSeconds), and a prop moves by
+                # each frame's time, at most the motion rule's longestStep. So
+                # the test waits until the clock has advanced PROP_REST_SECONDS
+                # and the frames drawn amount to as many seconds of motion, and
+                # a machine that draws fewer frames waits longer. In the
+                # streamers act a record crosses a fan's prop places every few
+                # seconds, and a prop moved for up to 5 s of the clock at a time
+                # in a recording of 40 s.
                 still = set()
-                for sample in range(40):
-                    if sample >= 3 and still >= expected:
-                        break
+                sample, first, drawn_at = 0, None, time.monotonic()
+                while True:
+                    sample += 1
                     status = self.run_dance()
+                    if first is None or status["frames"] != last["frames"]:
+                        drawn_at = time.monotonic()
+                    self.assertLess(time.monotonic() - drawn_at, PROP_STALL_SECONDS,
+                                    f"{act} {theme}: the dance did not draw a frame for {PROP_STALL_SECONDS} s")
+                    first, last = first or status, status
                     for prop in status["props"]:
                         label = f"{act} {theme}: {prop['carrier']} {prop['carry']} {prop['theme']} {prop['pose']} {prop['side']}"
                         self.assertEqual(prop["carry"], carry[prop["theme"]], label)
@@ -1395,6 +1416,12 @@ class PartyDance(unittest.TestCase):
                         for other in status["props"]:
                             if other["carrier"] != prop["carrier"] and other["carry"] == "held":
                                 self.assertFalse(overlap(box, other["box"]), f"{label}: {box} covers the prop of {other['carrier']}")
+                    if sample >= 3 and still >= expected:
+                        break
+                    shown = status["clockSeconds"] - first["clockSeconds"]
+                    moved = (status["frames"] - first["frames"]) * status["motion"]["longestStep"]
+                    if sample >= 3 and min(shown, moved) >= PROP_REST_SECONDS:
+                        break
                     time.sleep(.15)
                 self.assertEqual(still, expected, f"{act} {theme}: a carrier's prop was not seen at rest")
         self.stage.state["scene"].pop("songVisual")
