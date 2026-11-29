@@ -1,7 +1,7 @@
 // This module redirects a set of a running host's functions to code rebuilt
 // for that host: either a change put into a function inlined by the compiler
 // (tools/inline_patch.py), or a translation unit brought to the tree's version
-// in a host built before that version (tools/deliver_units.py).
+// in a host built from an earlier version of that unit (tools/deliver_units.py).
 //
 // For a change, every function of the set that holds a copy of the target is
 // compiled again from the host's own translation unit, with the change in the
@@ -357,18 +357,7 @@ bool placed(const RuntimeAgentHost* host, QString& error);
 // procedure can read the checks before it asks for the bind: whether the
 // module is at its link-time address and the entry members are at the host
 // addresses in the table (placed), whether each retired object's bytes equal
-// its initial bytes (equalsInitialBytes), whether the host has the checked
-// mixed release that a delivery with words needs (mixedReleaseSupported), and
-// the delivery's precondition.
-bool mixedReleaseSupported(const RuntimeAgentHost* host)
-{
-    return host->struct_size >= offsetof(RuntimeAgentHost, patch_unbind_set_report)
-                               + sizeof(host->patch_unbind_set_report)
-        && host->patch_unbind_set_report != nullptr;
-}
-
-constexpr const char* mixedReleaseRequired =
-    "this delivery binds address words and needs a host with checked mixed release";
+// its initial bytes (equalsInitialBytes), and the delivery's precondition.
 
 bool hasBindings()
 {
@@ -466,7 +455,6 @@ QJsonObject statusOf(const RuntimeAgentHost* host)
     QJsonObject status{
         {QStringLiteral("target"), QStringLiteral(QTRA_INLINE_TARGET)},
         {QStringLiteral("bound"), hasBindings()},
-        {QStringLiteral("mixedReleaseSupported"), mixedReleaseSupported(host)},
         {QStringLiteral("bindingIds"), ids},
         {QStringLiteral("members"), memberStates},
         {QStringLiteral("probes"), probeStates},
@@ -543,10 +531,6 @@ void bindSet(const RuntimeAgentHost* host)
 {
     if (hasBindings()) {
         host->fail(host->invocation_context, "the set is already bound");
-        return;
-    }
-    if (wordCount != 0 && !mixedReleaseSupported(host)) {
-        host->fail(host->invocation_context, mixedReleaseRequired);
         return;
     }
     QString error;
@@ -640,21 +624,6 @@ ReleaseResult unbindSet(const RuntimeAgentHost* host)
 {
     ReleaseResult result;
     if (!hasBindings()) {
-        return result;
-    }
-    if (!mixedReleaseSupported(host)) {
-        if (wordCount != 0) {
-            return {RUNTIME_AGENT_PATCH_UNBIND_REFUSED, QString::fromLatin1(mixedReleaseRequired)};
-        }
-        // A host without patch_unbind_set_report checks a whole set of entries
-        // before it releases any of them, but its patch_unbind_set does not
-        // give that guarantee for a set that contains words.
-        result.code = host->patch_unbind_set(host->agent_context, boundIds, boundCount);
-        if (result.code == RUNTIME_AGENT_PATCH_OK) {
-            boundCount = 0;
-        } else {
-            result.error = QStringLiteral("the host refused the entry-only release; see patch.unbindRefused");
-        }
         return result;
     }
     std::uint64_t ids[memberCount + wordCount + 1]{};

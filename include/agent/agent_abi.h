@@ -356,12 +356,12 @@ struct RuntimeAgentHost {
                                    std::uint32_t* failed_index);
 
     // Releases a set of bindings. The host checks every binding before it
-    // changes any selection. A host that has patch_unbind_set_report also
-    // restores the selections and the page permissions when an ordinary write
-    // to a GOT slot fails. When the set includes slot bindings, the writes to
-    // their slots and the changes to the gateways' selections do not take
-    // effect at one common point. Refusals are published as
-    // patch.unbindRefused events. Returns the same codes as patch_unbind.
+    // changes any selection. It also restores the selections and the page
+    // permissions when an ordinary write to a GOT slot fails. When the set
+    // includes slot bindings, the writes to their slots and the changes to the
+    // gateways' selections do not take effect at one common point. Refusals
+    // are published as patch.unbindRefused events. Returns the same codes as
+    // patch_unbind.
     std::int32_t (*patch_unbind_set)(void* agent_context,
                                      const std::uint64_t* binding_ids,
                                      std::uint32_t count);
@@ -463,8 +463,7 @@ struct RuntimeAgentHost {
     // Releases a set that may mix entry, trap and slot bindings, after the
     // host has checked every binding in it. The report gives the IDs that were
     // actually released, also when recovery failed, and the reason for a
-    // refusal. A host that has this callback (check struct_size first)
-    // restores a mixed set when an ordinary write fails.
+    // refusal. The host restores a mixed set when an ordinary write fails.
     std::int32_t (*patch_unbind_set_report)(void* agent_context,
                                            const std::uint64_t* binding_ids,
                                            std::uint32_t count,

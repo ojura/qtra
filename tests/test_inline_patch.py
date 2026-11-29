@@ -32,9 +32,7 @@ host. RetiredDelivery runs agentctl patch --deliver: it checks that a retired
 object's bytes are compared with their initial image before binding, and that
 an entry is delivered together with a function reached only through an address
 word. MixedDeliveryRelease binds and releases a module whose set contains both
-an entry and an address word. When QTRA_TEST_PRE_REPORT_HOST is set to a host
-built without patch_unbind_set_report, it also checks that the module refuses
-to bind in that host.
+an entry and an address word.
 
 Each host is started with agentctl up, in the environment returned by
 child_environment, and one test runs agentctl patch --inline as a separate
@@ -630,7 +628,6 @@ testWord:
         self.addCleanup(directory.cleanup)
         client, module = self.load_mixed(FIXTURE_HOST, Path(directory.name))
         initial = inline_patch.status(client, module)
-        self.assertTrue(initial["mixedReleaseSupported"], initial)
         self.assertTrue(initial["words"][0]["holdsTheFunction"], initial)
         bound = inline_patch.run_module(client, module, {"action": "bind"})
         self.assertTrue(bound["bound"], bound)
@@ -710,18 +707,6 @@ testWord:
                     self.assertEqual(inline_patch.unbind(client, module)["words"], original["words"])
                 called = client.request("fixture.call", {"x": 2})
                 self.assertEqual((called["twin"], called["otherTwin"]), (11, 8))
-
-    @unittest.skipUnless(os.environ.get("QTRA_TEST_PRE_REPORT_HOST"), "set a privately built host without release reports")
-    def test_older_host_refuses_before_binding(self):
-        directory = tempfile.TemporaryDirectory(prefix="qtra-old-mixed-release-")
-        self.addCleanup(directory.cleanup)
-        client, module = self.load_mixed(Path(os.environ["QTRA_TEST_PRE_REPORT_HOST"]), Path(directory.name))
-        before = client.request("patch.entries")
-        self.assertFalse(inline_patch.status(client, module)["mixedReleaseSupported"])
-        with self.assertRaisesRegex(RuntimeError, "needs a host with checked mixed release"):
-            inline_patch.run_module(client, module, {"action": "bind"})
-        self.assertEqual(client.request("patch.entries"), before)
-        self.assertTrue(inline_patch.status(client, module)["words"][0]["holdsTheFunction"])
 
 
 @unittest.skipUnless(CUBE_HOST.exists() and CALLER.exists() and UNDECLARED.exists(), "this build does not have a cube host")

@@ -625,23 +625,17 @@ functions to the tree's code. It runs under `gui` and answers three requests:
   `equalsInitialBytes` for each retired object. It also gives `ownChanged`, the
   module's own objects whose content differs from their content at load, and
   `ownChangedBlockingRelease`, the ones among them that make a release refuse;
-  `atBindRan`; `mixedReleaseSupported`, whether the running host provides
-  `patch_unbind_set_report`, the checked release of a set that mixes entry, trap
-  and slot bindings; and `identity`, the base, the tree and the blobs of each
-  unit.
+  `atBindRan`; and `identity`, the base, the tree and the blobs of each unit.
 - `{"action": "bind"}` makes the checks, binds the entries through
-  `patch_bind_set`, and then binds the words through `patch_bind_slot`. A
-  delivery with words is refused before binding when the host does not provide
-  `patch_unbind_set_report`. If binding a word fails (`failedWord`), or the hook
+  `patch_bind_set`, and then binds the words through `patch_bind_slot`. If
+  binding a word fails (`failedWord`), or the hook
   that runs once after the bind fails (`atBindFailed`), the module asks the host
   to release, in one call, every binding installed so far. When the host refuses
   that rollback, the answer reports `rollbackCode`, `rollbackError` and the
   bindings still recorded by the module.
 - `{"action": "unbind"}` and the module's release ask the host to release all of
   the module's bindings together, and the module removes from its list only the
-  IDs reported as released by the host. On a host without
-  `patch_unbind_set_report`, a delivery that binds only entries is released
-  with the host's set release for entries (`patch_unbind_set`). A release
+  IDs reported as released by the host (`patch_unbind_set_report`). A release
   refuses while `ownChangedBlockingRelease` is not empty, so the delivery stays
   bound while its code is needed to read the state of those objects.
 
