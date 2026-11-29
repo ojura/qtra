@@ -12,6 +12,7 @@
 #include "demo/text_fit.h"
 
 #include <QAbstractAnimation>
+#include <QPropertyAnimation>
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QEasingCurve>
@@ -2217,7 +2218,37 @@ void main() {
             QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
             for (const QPointer<QObject>& timer : animationTimers_)
                 if (timer) QCoreApplication::sendPostedEvents(timer, QEvent::MetaCall);
+            finishPlacements();
         }
+    }
+    // A main window places its docks and its central widget through
+    // QWidgetAnimator. When the style gives widgets an animation duration,
+    // the animator sets each new geometry with a QPropertyAnimation on the
+    // widget's "geometry", a child of the widget that is deleted when it stops
+    // (with a duration of 0 when the window does not animate its docks). In Qt
+    // 6.12.1 the animator learns that the placement ended from the animation's
+    // destroyed() signal, and QMainWindowLayout::animationFinished then
+    // repaints the window's dock separators. The deletion is a deferred
+    // delete, so the event loop would run it after the frame, and the repaint
+    // would make a pass of its own. The frame step delivers the deferred
+    // deletes of those animations itself, so the placement ends in the frame.
+    // An animation that is still running does not have a deferred delete, and
+    // delivering the deletes of the window's direct child widgets' geometry
+    // animations does not touch any other object. A delete changes the lists
+    // of children and can make the layout start other placements, so the step
+    // collects the animations first.
+    void finishPlacements()
+    {
+        if (!window_) return;
+        std::vector<QPointer<QPropertyAnimation>> placements;
+        for (QObject* child : window_->children()) {
+            if (!child->isWidgetType()) continue;
+            for (QObject* object : child->children())
+                if (auto* animation = qobject_cast<QPropertyAnimation*>(object))
+                    if (animation->propertyName() == QByteArrayLiteral("geometry")) placements.emplace_back(animation);
+        }
+        for (const QPointer<QPropertyAnimation>& animation : placements)
+            if (animation) QCoreApplication::sendPostedEvents(animation, QEvent::DeferredDelete);
     }
     struct FrameStep { QPointer<QObject> owner; std::function<void()> step; QMetaObject::Connection destroyed; };
     std::vector<FrameStep> steps_;
