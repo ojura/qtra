@@ -159,13 +159,10 @@ When both the module and the host have interface records, the host loads the
 module only when the two records agree. The module's record describes the host
 interface at the time the module was compiled, and the host's record describes
 the host's own build. They agree when every header read in both compilations
-has the same declarations in both. When
-the host's record includes the toolchain, the compiler family and version, the
-effective C++ ABI and the options that decide type layout must also be equal. A
-host whose own record does not include the toolchain compares only a digest of
-the layout options, and it does not compare the compiler version or the C++
-ABI. `compile --host` reports in `interfaceAdmission` how it compared the
-records. When both binaries have interface records, neither `acceptHeaders` nor
+has the same declarations in both, and the compiler family and version, the
+effective C++ ABI and the options that decide type layout are equal. A record
+without these compiler fields is refused. `compile --host` reports in
+`interfaceAdmission` how it compared the records. When both binaries have interface records, neither `acceptHeaders` nor
 `acceptUnchecked` overrides a failed comparison of the layout or the toolchain.
 
 A header counts as read in both compilations when both records refer to the

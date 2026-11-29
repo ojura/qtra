@@ -127,8 +127,8 @@ def tearDownModule() -> None:
     fixture.tearDownModule()
 
 
-def record(headers: dict, layout: str = "L") -> dict:
-    return {"headers": headers, "layout": layout, "digest": module_interface.DIGEST_METHOD,
+def record(headers: dict) -> dict:
+    return {"headers": headers, "digest": module_interface.DIGEST_METHOD,
             "toolchain": {"compiler": "GCC", "version": "test", "cxxAbi": "1018", "layoutFlags": []}}
 
 
@@ -223,11 +223,9 @@ class Toolchain(unittest.TestCase):
         first = self.recorded(self.driver)
         other = self.recorded(alias)
         self.assertEqual(first["toolchain"], other["toolchain"])
-        self.assertNotEqual(first["layout"], other["layout"])
         self.assertTrue(module_interface.admits(other, first)["admitted"])
         together = module_interface.record_for([self.unit(self.driver), self.unit(alias)], [("source", self.tree)])
         self.assertEqual(together["toolchain"], first["toolchain"])
-        self.assertEqual(set(together["layout"].split("+")), {first["layout"], other["layout"]})
 
     def test_switching_the_compiler_behind_one_path_is_detected(self) -> None:
         primary = self.recorded(self.driver)
@@ -243,7 +241,6 @@ class Toolchain(unittest.TestCase):
         second = self.recorded(alias, "-fabi-version=2")
         self.assertEqual(first["toolchain"]["cxxAbi"], second["toolchain"]["cxxAbi"])
         self.assertNotEqual(first["toolchain"]["version"], second["toolchain"]["version"])
-        self.assertEqual(first["layout"], second["layout"])
         self.assertFalse(module_interface.admits(second, first)["admitted"])
         with self.assertRaisesRegex(RuntimeError, "one binary disagree on the compiler"):
             module_interface.record_for([self.unit(self.driver), self.unit(alias)], [("source", self.tree)])
@@ -268,23 +265,14 @@ class Toolchain(unittest.TestCase):
         effective = self.recorded(self.driver, "-fpack-struct=2", "-fno-short-enums",
                                   "-D_GLIBCXX_USE_CXX11_ABI=1")
         self.assertEqual(previous["toolchain"], effective["toolchain"])
-        self.assertNotEqual(previous["layout"], effective["layout"])
 
-    def test_legacy_readers_keep_their_original_check(self) -> None:
+    def test_a_record_without_the_toolchain_is_refused_on_either_side(self) -> None:
         full = self.recorded(self.driver)
-        old = {k: v for k, v in full.items() if k != "toolchain"}
-        answer = module_interface.admits(full, old)
-        self.assertTrue(answer["admitted"])
-        self.assertFalse(answer["toolchainCompared"])
-        self.assertIn("native reader does not compare", answer["toolchainNote"])
-        different = self.recorded(self.driver, "-fshort-enums")
-        answer = module_interface.admits(different, old, full["headers"])
-        self.assertFalse(answer["admitted"])
-        self.assertIn("legacy layout digests differ", answer["reason"])
-
-        answer = module_interface.admits(old, full, full["headers"])
-        self.assertFalse(answer["admitted"])
-        self.assertIn("module interface record lacks the compiler version", answer["reason"])
+        bare = {k: v for k, v in full.items() if k != "toolchain"}
+        for module, host, role in ((bare, full, "module"), (full, bare, "host")):
+            answer = module_interface.admits(module, host, full["headers"])
+            self.assertFalse(answer["admitted"])
+            self.assertIn(f"{role} interface record lacks the compiler version", answer["reason"])
 
 
 class SameCode(unittest.TestCase):
@@ -319,18 +307,14 @@ class SameCode(unittest.TestCase):
                 self.assertTrue(compared["same"], compared)
                 self.assertEqual(compared["differs"], [field], compared)
 
-    def test_a_field_an_older_record_lacks_does_not_decide_and_a_differing_one_does(self) -> None:
-        # A module recorded before the toolchain field existed is compared with
-        # a build of the same code recorded after it.
+    def test_a_record_field_in_one_file_only_or_with_another_value_decides(self) -> None:
         self.assertIn("toolchain", self.record)
-        older = self.folder / "older.so"
-        shutil.copy2(self.built, older)
-        module_interface.embed(older, {k: v for k, v in self.record.items() if k != "toolchain"})
-        compared = module_interface.same_code(older, self.built)
-        self.assertTrue(compared["same"], compared)
-        self.assertEqual(compared["differs"], ["record:toolchain only in the built file"])
-        # When both records hold the field and its values differ, the field
-        # decides.
+        bare = self.folder / "bare-toolchain.so"
+        shutil.copy2(self.built, bare)
+        module_interface.embed(bare, {k: v for k, v in self.record.items() if k != "toolchain"})
+        compared = module_interface.same_code(bare, self.built)
+        self.assertFalse(compared["same"], compared)
+        self.assertEqual(compared["deciding"], ["record:toolchain"])
         changed = self.copy_with(toolchain={**self.record["toolchain"], "version": "0.0.0"})
         compared = module_interface.same_code(self.built, changed)
         self.assertFalse(compared["same"], compared)
@@ -340,13 +324,6 @@ class SameCode(unittest.TestCase):
         compared = module_interface.same_code(self.built, self.copy_with(retainedRuntime="a" * 64))
         self.assertFalse(compared["same"], compared)
         self.assertEqual(compared["deciding"], ["record:retainedRuntime"])
-
-    def test_the_fields_written_for_every_module_are_in_a_fresh_record(self) -> None:
-        # same_code lets an older record lack the fields in
-        # WRITTEN_FOR_EVERY_MODULE, and the record step must write each of
-        # those fields for every module.
-        for field in module_interface.WRITTEN_FOR_EVERY_MODULE:
-            self.assertIn(field, self.record)
 
     def test_a_record_only_one_file_has_decides(self) -> None:
         bare = self.folder / "bare.so"
@@ -771,7 +748,7 @@ class ModuleCheck(unittest.TestCase):
         oracle(BUILD / "compile_commands.json", "agent_snippet_party_stage.dir/stage/stage.cpp.o",
                ROOT / "booth" / "stage" / "stage.cpp", output, "--host", str(self.host.socket))
         original, rebuilt = module_interface.read(cmake), module_interface.read(output)
-        for field in ("layout", "toolchain", "shares", "retainedRuntime"):
+        for field in ("toolchain", "shares", "retainedRuntime"):
             self.assertTrue(original[field], field)
             self.assertEqual(original[field], rebuilt[field], field)
 
@@ -814,41 +791,6 @@ class ModuleCheck(unittest.TestCase):
         self.assertEqual(self.host.ok("snippet.load", path=str(output))["admittedBy"], "interface")
         self.assertTrue(marker.exists())
 
-    @unittest.skipUnless(os.environ.get("QTRA_LEGACY_TEST_HOST"), "provide a legacy host executable")
-    def test_the_legacy_host_loads_a_module_built_against_its_target_file(self) -> None:
-        old = Path(os.environ["QTRA_LEGACY_TEST_HOST"]).resolve()
-        old_record = module_interface.read(old)
-        self.assertNotIn("toolchain", old_record)
-        legacy_dir = self.folder / "legacy"
-        legacy_dir.mkdir()
-        legacy = Host(legacy_dir, old)
-        self.addCleanup(legacy.close)
-        marker = self.folder / "legacy-host.constructed"
-        source = self.folder / "legacy-host.cpp"
-        source.write_text(PROBE.replace('#include "cube_widget.h"\n', ""))
-        output = self.folder / "legacy-host.so"
-        result = oracle(BUILD / "compile_commands.json", CONTEXT, source, output,
-                        f'--extra=-DMARKER="{marker}"', "--host", str(old))
-        verdict = json.loads(result.stdout)["interfaceAdmission"]
-        self.assertTrue(verdict["admitted"])
-        self.assertFalse(verdict["toolchainCompared"])
-        self.assertIn("native reader does not compare", verdict["toolchainNote"])
-        produced = module_interface.read(output)
-        self.assertTrue(module_interface.has_toolchain(produced))
-        self.assertEqual(produced["layout"], old_record["layout"])
-        self.assertEqual(legacy.ok("snippet.load", path=str(output))["admittedBy"], "interface")
-        self.assertTrue(marker.exists())
-
-        changed, unexpected = self.build("legacy-layout-change", None, "--extra=-fshort-enums",
-                                         uses_host_type=False)
-        changed_record = module_interface.read(changed)
-        self.assertNotEqual(changed_record["layout"], old_record["layout"])
-        self.assertIn("-fshort-enums", changed_record["toolchain"]["layoutFlags"])
-        self.assertFalse(module_interface.admits(changed_record, old_record)["admitted"])
-        with self.assertRaisesRegex(ProtocolError, "type layout"):
-            legacy.ok("snippet.load", path=str(changed))
-        self.assertFalse(unexpected.exists())
-
     def test_the_host_refuses_a_different_effective_abi_before_mapping(self) -> None:
         host = module_interface.read(Path(f"/proc/{self.host.process.pid}/exe"))
         if host["toolchain"]["compiler"] != "GCC":
@@ -867,8 +809,8 @@ class ModuleCheck(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertFalse(self.mapped(changed))
 
-    def test_the_host_refuses_a_legacy_record_even_with_an_equal_layout_field(self) -> None:
-        module, marker = self.build("legacy")
+    def test_the_host_refuses_a_record_without_the_toolchain(self) -> None:
+        module, marker = self.build("no-toolchain")
         recorded = module_interface.read(module)
         del recorded["toolchain"]
         module_interface.embed(module, recorded)

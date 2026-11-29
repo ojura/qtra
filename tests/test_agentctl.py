@@ -885,8 +885,8 @@ class PreReplacementProtocolTests(unittest.TestCase):
         import module_interface
         import shutil
         from unittest.mock import patch
-        record = {"headers": {}, "layout": "test-layout", "digest": module_interface.DIGEST_METHOD,
-                  "shares": []}
+        record = {"headers": {}, "toolchain": {"compiler": "GCC", "version": "test", "cxxAbi": "1018", "layoutFlags": []},
+                  "digest": module_interface.DIGEST_METHOD, "shares": []}
         host = self.Host(directory, record)
         initial = dict(host.installed)
         def elf(path, fields):
@@ -1026,7 +1026,7 @@ class SharedClosureTests(unittest.TestCase):
         return path
 
     def record(self, unit: str, shares: list[dict], headers: tuple[str, ...] = ()) -> dict:
-        return {"headers": {name: {"digest": "d"} for name in headers}, "layout": "L",
+        return {"headers": {name: {"digest": "d"} for name in headers}, "toolchain": {"compiler": "GCC", "version": "test", "cxxAbi": "1018", "layoutFlags": []},
                 "digest": self.module_interface.DIGEST_METHOD, "sources": [f"source:{unit}"],
                 "buildDir": str(self.build), "shares": shares}
 
@@ -1218,7 +1218,8 @@ class UpAdmissionTests(unittest.TestCase):
     of its process: a copy of sleep with the record embedded, running for the
     length of a test."""
 
-    HOST = {"headers": {"source:src/w.h": {"digest": "a", "as": ["include:w.h"]}}, "layout": "L"}
+    HOST = {"headers": {"source:src/w.h": {"digest": "a", "as": ["include:w.h"]}},
+            "toolchain": {"compiler": "GCC", "version": "test", "cxxAbi": "1018", "layoutFlags": []}}
 
     class Host:
         def __init__(self, record: dict) -> None:

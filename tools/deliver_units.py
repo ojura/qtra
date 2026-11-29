@@ -973,7 +973,8 @@ def delivery_assembly(entry: CompileEntry, source: pathlib.Path, output: pathlib
         with preprocessed.open("rb") as text, output.open("rb") as asm:
             return hashlib.sha256(hashlib.file_digest(text, "sha256").digest()
                                   + hashlib.file_digest(asm, "sha256").digest()
-                                  + module_interface.layout_digest(entry.arguments).encode()).hexdigest()
+                                  + json.dumps(module_interface.layout_flags(entry.arguments, entry.directory,
+                                                                             source)).encode()).hexdigest()
     finally:
         preprocessed.unlink(missing_ok=True)
 

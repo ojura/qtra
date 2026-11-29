@@ -1268,8 +1268,7 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
                         # overlay, still differs from the host's header.
                         staging.unlink()
                         raise BuildOracleError(f"built {source} against the host's interface, and the host would "
-                                               f"refuse it: {verdict['reason']}"
-                                               + (f"; {verdict['toolchainNote']}" if "toolchainNote" in verdict else ""))
+                                               f"refuse it: {verdict['reason']}")
         finally:
             for unit_object in objects:
                 unit_object.unlink(missing_ok=True)

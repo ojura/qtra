@@ -1217,7 +1217,8 @@ set_property(TARGET model PROPERTY POSITION_INDEPENDENT_CODE ON)
             "buildDir": str(self.build), "sourceDir": str(self.repo), "revision": {"commit": revision},
             "sourceBlobs": blobs, "sources": list(blobs), "headers": {"source:model.h": {
                 "digest": deliver_units.module_interface.declarations_digest(self.header.read_text())}},
-            "layout": deliver_units.module_interface.layout_digest(self.entry.arguments)})
+            "toolchain": {"layoutFlags": deliver_units.module_interface.layout_flags(
+                self.entry.arguments, self.entry.directory, self.entry.file)}})
 
     def assemble_selected(self):
         deliver_units.run_command([self.entry.arguments[0], "-c", str(self.selected), "-o", str(self.obj)], self.work)

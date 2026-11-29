@@ -315,7 +315,8 @@ def _verify(history: History, path: Path, image_file: Path, identity: dict, live
     for row in rows:
         unit = row["unit"]
         entry = replay_entry(unit)
-        if module_interface.layout_digest(entry.arguments) != record.get("layout"):
+        if (module_interface.layout_flags(entry.arguments, entry.directory, entry.file)
+                != (record.get("toolchain") or {}).get("layoutFlags")):
             history.differences.append(f"{unit}: layout options differ from the interface record")
         whole, selected = retained_assembly(path, unit, (r["unit"] for r in rows))
         obj = selected.with_suffix(".o")

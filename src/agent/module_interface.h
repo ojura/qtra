@@ -32,9 +32,9 @@ struct InterfaceRecord {
     bool present = false;
     // Place of each header -> {digest, blob?, as?, compared?}.
     QJsonObject headers;
-    QString layout;
+    // The compiler family and version, the effective C++ ABI version and the
+    // options that decide type layout.
     QJsonObject toolchain;
-    bool toolchainSpecified = false;
     // The method used to make the header digests. Records made with different
     // methods do not agree.
     QString digestMethod;

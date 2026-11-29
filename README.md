@@ -1657,12 +1657,9 @@ header in the source tree, its git blob id, so the text can be fetched again
 from the repository. The record also holds the compiler family and version,
 the effective C++ ABI version, and the options that affect type layout. The
 recorder queries each translation unit's compiler with that unit's own
-options. A host whose record includes this compiler information compares it,
-so a compiler alias (the same compiler under another name) does not affect
-admission on that host. A host built before this information was recorded
-keeps its layout digest and header checks, and its reader does not compare the
-producer's compiler version or C++ ABI. `compile --host` reports the
-comparison it used. The record also holds the translation units and the build
+options. The host compares this compiler information, so a compiler alias (the
+same compiler under another name) does not affect admission. `compile --host`
+reports the comparison it used. The record also holds the translation units and the build
 directory, so that a refusal can give advice. The record is in the
 `.qtra_interface` section; that section is not allocated, so the loader does
 not map it. Before loading a module, the host reads the module's record from
@@ -1673,8 +1670,7 @@ its file and compares it with its own record, read from `/proc/self/exe`:
 | every header read by both has the same declarations, and the compiler, C++ ABI and layout options agree | it loads, `admittedBy: interface` |
 | a header read by both differs | it is refused before `dlopen`, so its code does not run; the error lists the headers and the two ways to load the module that are described below |
 | the same, with every differing header listed in `snippet.load`'s `acceptHeaders` | it loads, `admittedBy: accepted`, and `acceptedHeaders` lists them |
-| the digest method differs, or the host records the toolchain and the module's toolchain record is missing or different | it is refused, whatever `acceptHeaders` contains |
-| a host built before toolchain recording finds a different legacy layout digest | it is refused, whatever `acceptHeaders` contains |
+| the digest method differs, or the module's toolchain record is missing or different | it is refused, whatever `acceptHeaders` contains |
 | absent | it is refused, unless `snippet.load` sets `acceptUnchecked`; then it loads, `admittedBy: unchecked` |
 
 The two records count as having read the same header when they refer to the

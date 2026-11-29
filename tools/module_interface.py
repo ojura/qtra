@@ -9,7 +9,7 @@ the only code that writes the record:
 
     {"headers": {path: {"digest": d, "blob": b, "as": [spelled, ...],
                         "compared": false}},
-     "layout": digest, "toolchain": {...}, "digest": method, "sources": [path, ...], "sourceDir": dir, "buildDir": dir,
+     "toolchain": {...}, "digest": method, "sources": [path, ...], "sourceDir": dir, "buildDir": dir,
      "context": path, "oracleOptions": {"extra": [...], "optimization": o, "respectAccessControl": b},
      "sourceBlobs": {path: b}, "revision": {"commit": c, "differsFromCommit": [path, ...]},
      "shares": [{"object": name, "header": path, "identity": i}, ...]}
@@ -33,10 +33,6 @@ the only code that writes the record:
              include/agent/agent_abi.h, whose structures are versioned by
              their struct_size fields, and the host and the module check those
              fields.
-  layout   the digest of the driver's basename and of the layout options in
-           their historical form (LEGACY_LAYOUT_FLAG_PREFIXES). Readers built
-           before the toolchain field compare it, and the identities of shared
-           objects use it.
   toolchain  the compiler family and version that produced the binary, the
              effective C++ ABI version, and the options that decide type
              layout.
@@ -75,8 +71,7 @@ the only code that writes the record:
            absent when the module does not declare a keep.
 
 Two records agree when every header read by both has the same digest, and
-their toolchains agree; for a host record without a toolchain field, the
-legacy layout digests must agree instead. sourceBlobs, revision, buildDir,
+their toolchains agree. sourceBlobs, revision, buildDir,
 context and oracleOptions describe the origin of a binary and how it was
 built, and are not compared (PROVENANCE). Both records read a header when
 they refer to the same file by either key: the same path, or a spelling in
@@ -144,13 +139,6 @@ DIGEST_METHOD = "declarations without comments, whitespace collapsed"
 # structures.
 NOT_COMPARED = frozenset({"source:include/agent/agent_abi.h"})
 
-
-# These prefixes stay unchanged for native readers built before the toolchain
-# field, and for the identities of existing shared classes.
-LEGACY_LAYOUT_FLAG_PREFIXES = (
-    "-std=", "-m", "-fabi-version", "-fpack-struct", "-fshort-enums", "-fshort-wchar",
-    "-D_GLIBCXX", "-U_GLIBCXX", "-D_FILE_OFFSET_BITS", "-D_TIME_BITS", "-frtti", "-fno-rtti",
-)
 
 LAYOUT_FLAG_PREFIXES = (
     "-std=", "-stdlib=", "-m", "--target=", "-target=", "-fabi-compat-version",
@@ -273,19 +261,10 @@ def effective_layout_flags(flags: Sequence[str]) -> list[str]:
     return list(families.values())
 
 
-def toolchain_record(arguments: Sequence[str], directory: Path, source: Path) -> dict[str, Any]:
-    """Ask this unit's compiler for its version and the ABI selected by its
-    options.
-
-    Run the unit's driver or launcher from its own directory with the same
-    compiler options. Use an empty unit and leave out forced headers and
-    overrides of the compiler macros read by this probe.
-    Keep layout-affecting options in order: the last of conflicting options
-    wins. The compiler's ABI macro already accounts for -fabi-version, including
-    its default and repeated values.
-    """
-    command = preprocessor_command(arguments, directory, source)
-    probe, flags = command[:1], []
+def _probe_and_layout_flags(command: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Return the compiler probe command and the layout options, in order,
+    from one compilation's preprocessor command."""
+    probe, flags = list(command[:1]), []
     i = 1
     while i < len(command):
         token = command[i]
@@ -307,6 +286,28 @@ def toolchain_record(arguments: Sequence[str], directory: Path, source: Path) ->
             probe.append(token)
         if token.startswith(LAYOUT_FLAG_PREFIXES):
             flags.append(token)
+    return probe, flags
+
+
+def layout_flags(arguments: Sequence[str], directory: Path, source: Path) -> list[str]:
+    """Return the effective options of one compilation that decide type
+    layout, as toolchain_record records them in layoutFlags, without running
+    the compiler."""
+    return effective_layout_flags(_probe_and_layout_flags(preprocessor_command(arguments, directory, source))[1])
+
+
+def toolchain_record(arguments: Sequence[str], directory: Path, source: Path) -> dict[str, Any]:
+    """Ask this unit's compiler for its version and the ABI selected by its
+    options.
+
+    Run the unit's driver or launcher from its own directory with the same
+    compiler options. Use an empty unit and leave out forced headers and
+    overrides of the compiler macros read by this probe.
+    Keep layout-affecting options in order: the last of conflicting options
+    wins. The compiler's ABI macro already accounts for -fabi-version, including
+    its default and repeated values.
+    """
+    probe, flags = _probe_and_layout_flags(preprocessor_command(arguments, directory, source))
     done = subprocess.run([*probe, "-E", "-dM", "-x", "c++", "-"], cwd=directory, input=b"", capture_output=True)
     if done.returncode != 0:
         raise RuntimeError(f"probing the compiler of {source} failed: " + done.stderr.decode(errors="replace").strip()[-1500:])
@@ -317,11 +318,6 @@ def toolchain_record(arguments: Sequence[str], directory: Path, source: Path) ->
     if not family or not version or not abi.isdecimal():
         raise RuntimeError(f"the compiler of {source} did not report its family, version and C++ ABI version")
     return {"compiler": family, "version": version, "cxxAbi": abi, "layoutFlags": effective_layout_flags(flags)}
-
-
-def layout_digest(arguments: Sequence[str]) -> str:
-    flags = sorted({t for t in arguments[1:] if t.startswith(LEGACY_LAYOUT_FLAG_PREFIXES)})
-    return hashlib.sha256(json.dumps([Path(arguments[0]).name, flags]).encode()).hexdigest()[:16]
 
 
 def preprocessor_command(arguments: Sequence[str], directory: Path, source: Path) -> list[str]:
@@ -498,8 +494,8 @@ def join_records(data: bytes) -> list[dict]:
 def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path], record: Mapping[str, Any],
                     keys: Mapping[Path, str], seen: Mapping[Path, str] | None = None) -> str:
     """Return the identity of a shared object's code, as seen by one module's
-    compilation: the layout digest of the options that decide type layout,
-    and, for the defining header and every project header it includes, the
+    compilation: the record's toolchain (the compiler, its C++ ABI and the
+    options that decide type layout), and, for the defining header and every project header it includes, the
     key and the digest of the header's preprocessed text in this compilation
     (preprocessed_digests, passed as `seen` when the caller has it). The
     headers are sorted by their keys in the interface record just made by the
@@ -521,7 +517,7 @@ def shared_identity(header: Path, compilation: tuple[Sequence[str], Path, Path],
     read = headers_read([*own, "-x", "c++"], directory, header)
     if seen is None:
         seen = preprocessed_digests(*compilation)
-    parts = [record["layout"]]
+    parts = [json.dumps(record["toolchain"], sort_keys=True)]
     variant = next((token.partition("=")[2] for token in arguments if token.startswith(f"-D{IDENTITY_VARIANT}=")), "")
     if variant:
         parts.append(f"variant:{variant}")
@@ -795,12 +791,10 @@ def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], pl
     files: dict[str, Path] = {}
     keys: dict[Path, str] = {}
     toolchains: dict[str, tuple[dict, Path]] = {}
-    legacy_layouts = set()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         found = list(pool.map(lambda c: (headers_read(*c), toolchain_record(*c)), compilations))
     for (arguments, _directory, source), (paths, toolchain) in zip(compilations, found):
         toolchains[json.dumps(toolchain, sort_keys=True)] = (toolchain, source)
-        legacy_layouts.add(layout_digest(arguments))
         searched = search_directories(arguments)
         for path in paths:
             name = place_name(path, places)
@@ -819,11 +813,6 @@ def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], pl
         raise RuntimeError("the compilations of one binary disagree on the compiler, C++ ABI or layout options: "
                            + "; ".join(f"{source}: {record}" for record, source in toolchains.values()))
     toolchain, _ = next(iter(toolchains.values()))
-    # A binary built through several compiler aliases may have one real
-    # toolchain and still several legacy layout digests, one for each driver
-    # name. The record keeps all of them joined, so a host with a legacy reader
-    # refuses the module instead of trusting one of them.
-    legacy_layout = "+".join(sorted(legacy_layouts))
     repository = next((tree for label, tree in reversed(places) if label == "source"), None)
     project = sorted(name for name in headers if name.startswith("source:"))
     units = {place_name(source, places): Path(source).resolve() for _a, _d, source in compilations}
@@ -842,7 +831,7 @@ def record_and_keys(compilations: Sequence[tuple[Sequence[str], Path, Path]], pl
         if name in NOT_COMPARED:
             entry["compared"] = False
     record: dict[str, Any] = {
-        "headers": headers, "layout": legacy_layout, "toolchain": toolchain, "digest": DIGEST_METHOD,
+        "headers": headers, "toolchain": toolchain, "digest": DIGEST_METHOD,
         "sources": sorted(units),
     }
     if build_dir is not None:
@@ -890,12 +879,6 @@ def embed(binary: Path, record: dict) -> None:
 # compare these fields, so two builds of the same code by the oracle with
 # different options, or by the oracle and by CMake, count as the same code.
 PROVENANCE = ("revision", "sourceBlobs", "sourceDir", "buildDir", "context", "oracleOptions")
-# The fields outside PROVENANCE written by the record step for every module
-# (record_and_keys, write_record). A record without one of them was written by
-# a version of the step older than the field, such as a module recorded before
-# the toolchain field existed; same_code compares such a field only when both
-# records have it.
-WRITTEN_FOR_EVERY_MODULE = ("headers", "layout", "toolchain", "digest", "sources", "shares")
 # The note that identifies a build by a hash of the whole linked file, debug
 # information included, so a unit compiled again after a header edit that only
 # moved line numbers gets a different build ID with the same code.
@@ -909,19 +892,15 @@ def same_code(installed: Path, built: Path) -> dict:
     name, type, flags, address and bytes, except the build ID note; when their
     symbol tables (.symtab and its strings, with the names of the functions
     reached by the patch service) are equal; and when their
-    interface records are equal outside PROVENANCE. A field written by the
-    record step for every module (WRITTEN_FOR_EVERY_MODULE) and missing from
-    one record does not decide, because the step that wrote that record
-    predates the field. A build of unchanged code from a later commit, or of a
+    interface records are equal outside PROVENANCE. A build of unchanged code from a later commit, or of a
     unit compiled again after a header edit that did not change any code,
     differs only in the record's provenance, the build ID and the debug
     information.
 
     The result has "same", "identical" (the files are equal byte for byte),
     "differs" (each difference between the files, listed once: a PROVENANCE
-    field by its name, "record:<field> only in the installed file" or "...
-    built file" for a field missing from one record, "record:<field>" for its
-    other fields, "build ID", "mapped section <name>", "symbol table", and
+    field by its name, "record:<field>" for any other field that differs or is
+    in only one record, "build ID", "mapped section <name>", "symbol table", and
     "unmapped sections" for the debug information and the like), and
     "deciding" (the entries of "differs" that make the code differ)."""
     a, b = elf_file.read(installed), elf_file.read(built)
@@ -957,13 +936,8 @@ def same_code(installed: Path, built: Path) -> dict:
     tables = lambda data: [(s.name, contents(data, s)) for s in elf_file.sections(data) if s.name in (".symtab", ".strtab")]
     if tables(a) != tables(b):
         differs.append("symbol table")
-    # When a field written by the record step for every module
-    # (WRITTEN_FOR_EVERY_MODULE) is in only one record, the step that made the
-    # other record is older than the field. Admission judges whether such a
-    # record is enough for a host, so the field does not decide here. Any other
-    # field in only one record is written by the step only where it applies (a
-    # retained runtime, a declaration), and it decides; so does a field in both
-    # records that differs, and a record present in only one file.
+    # Every record field outside PROVENANCE decides when it differs or is in
+    # only one record, and so does a record present in only one file.
     ra, rb = read(installed), read(built)
     if (ra is None) != (rb is None):
         differs.append(f"interface record only in the {'installed' if ra is not None else 'built'} file")
@@ -972,18 +946,13 @@ def same_code(installed: Path, built: Path) -> dict:
     for field in sorted(set(ra) | set(rb)):
         if ra.get(field) == rb.get(field):
             continue
-        if field in PROVENANCE:
-            differs.append(field)
-        elif (field in ra) != (field in rb) and field in WRITTEN_FOR_EVERY_MODULE:
-            differs.append(f"record:{field} only in the {'installed' if field in ra else 'built'} file")
-        else:
-            differs.append(f"record:{field}")
+        differs.append(field if field in PROVENANCE else f"record:{field}")
     unmapped = lambda data: [(s.name, contents(data, s)) for s in elf_file.sections(data)
                              if not s.flags & elf_file.SHF_ALLOC and s.name not in (".symtab", ".strtab", SECTION, ".shstrtab")]
     if unmapped(a) != unmapped(b):
         differs.append("unmapped sections")
-    deciding = [d for d in differs if d.startswith(("mapped section", "interface record only")) or d == "symbol table"
-                or (d.startswith("record:") and " only in the " not in d)]
+    deciding = [d for d in differs if d.startswith(("mapped section", "interface record only", "record:"))
+                or d == "symbol table"]
     return {"same": not deciding, "identical": False, "differs": differs, "deciding": deciding}
 
 
@@ -1023,10 +992,7 @@ def admits(module: dict | None, host: dict | None, accept: Iterable[str] = ()) -
     the load.
 
     Return {"admitted": bool or None, "by": "interface" | "accepted" | None,
-    "compared": n, "differing": [...], "accepted": [...], "reason": text};
-    toolchainCompared reports whether the producer's compiler, version and
-    ABI were checked, and toolchainNote reports the checks missing from a
-    legacy reader.
+    "compared": n, "differing": [...], "accepted": [...], "reason": text}.
     admitted is None when the records do not settle it: a host without a record
     decides by its own check, and a module without one is refused unless the
     load accepts it unchecked."""
@@ -1039,27 +1005,18 @@ def admits(module: dict | None, host: dict | None, accept: Iterable[str] = ()) -
         verdict["reason"] = "the module does not have an interface record"
         return verdict
     verdict["admitted"] = False
-    verdict["toolchainCompared"] = False
-    if "toolchain" not in host:
-        verdict["toolchainNote"] = ("the host's native reader does not compare the producer compiler family, "
-                                    "version or effective C++ ABI")
     if module.get("digest") != host.get("digest"):
         verdict["reason"] = (f"the two records were made by different versions of tools/module_interface.py "
                              f"(\"{module.get('digest')}\" and \"{host.get('digest')}\"), so their digests "
                              "do not compare")
         return verdict
-    if "toolchain" in host:
-        for role, record in (("module", module), ("host", host)):
-            if not has_toolchain(record):
-                verdict["reason"] = f"the {role} interface record lacks the compiler version, C++ ABI version or layout options"
-                return verdict
-        verdict["toolchainCompared"] = True
-        if module["toolchain"] != host["toolchain"]:
-            verdict["reason"] = (f"the compiler, C++ ABI or options that decide type layout differ (module "
-                                 f"{module['toolchain']}, host {host['toolchain']})")
+    for role, record in (("module", module), ("host", host)):
+        if not has_toolchain(record):
+            verdict["reason"] = f"the {role} interface record lacks the compiler version, C++ ABI version or layout options"
             return verdict
-    elif module.get("layout") != host.get("layout"):
-        verdict["reason"] = "the legacy layout digests differ"
+    if module["toolchain"] != host["toolchain"]:
+        verdict["reason"] = (f"the compiler, C++ ABI or options that decide type layout differ (module "
+                             f"{module['toolchain']}, host {host['toolchain']})")
         return verdict
     accepted = set(accept)
     own = host.get("headers", {})
