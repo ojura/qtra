@@ -43,7 +43,7 @@ import re
 import struct
 import subprocess
 import sys
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 
 # When this file runs as a script, it registers itself as the module
 # deliver_units, so a module that imports deliver_units gets this module and
@@ -89,7 +89,13 @@ from inline_patch import (  # noqa: E402
 )
 from inline_set import HostImage, HostSymbol, compute_set, entry_refusals, host_evidence  # noqa: E402
 
-ANALYSIS_OPTIONS = ["-ffunction-sections", "-fdata-sections", "-g0"]
+# The base is proved by compiling each unit again with ANALYSIS_OPTIONS and
+# comparing every function with the host's copy. HOST_PLACEMENT_OPTIONS decide
+# where each function starts and so the padding inside it, so the host's own
+# build must compile every unit with them too. CMakeLists.txt adds them under
+# PATCH_READY, and base_refusal refuses a build tree whose command lacks them.
+HOST_PLACEMENT_OPTIONS = ["-ffunction-sections"]
+ANALYSIS_OPTIONS = [*HOST_PLACEMENT_OPTIONS, "-fdata-sections", "-g0"]
 # Options without optimization, for deciding what changed in source (step 3).
 # -O0 leaves -fmerge-constants off, and the option puts each literal into a
 # section of strings or of constants of one size, as an optimized build does.
@@ -103,6 +109,51 @@ SOURCE_OPTIONS = ["-O0", "-fmerge-constants", "-ffunction-sections", "-fdata-sec
 # Keep type definitions and their references in one uncompressed .debug_info section.
 LAYOUT_OPTIONS = ["-ffunction-sections", "-fdata-sections", "-g", "-gno-split-dwarf",
                   "-fno-debug-types-section", "-gz=none", "-femit-class-debug-always"]
+
+
+def option_in_effect(arguments: Sequence[str], option: str) -> bool:
+    """Return whether a -f option is in effect in a compile command: the last
+    of the option and its -fno- form wins."""
+    negation = "-fno-" + option[len("-f"):]
+    state = False
+    for argument in arguments:
+        if argument == option:
+            state = True
+        elif argument == negation:
+            state = False
+    return state
+
+
+def base_refusal(record: dict[str, Any], entry: CompileEntry, unit: str) -> PatchRefused | None:
+    """Return why the build tree's command for `unit` does not reproduce the
+    host's code, or None.
+
+    The base is proved by compiling the unit again and comparing each
+    function with the host's copy. Code from another compiler, another
+    compiler version or another C++ ABI differs from the host's, and so does
+    code placed without HOST_PLACEMENT_OPTIONS. The refusal names the cause
+    instead of the first function that happens to differ."""
+    host = record.get("toolchain") or {}
+    fields = ("compiler", "version", "cxxAbi")
+    if not all(host.get(field) for field in fields):
+        return refuse("host", "the host's interface record does not identify the compiler that built it",
+                      "deliver into a host whose build recorded its toolchain")
+    tree = module_interface.toolchain_record(entry.arguments, entry.directory, entry.file)
+    if any(tree[field] != host[field] for field in fields):
+        def described(toolchain: dict[str, Any]) -> str:
+            return f"{toolchain['compiler']} {toolchain['version']} (C++ ABI {toolchain['cxxAbi']})"
+        return refuse("base", f"the build tree compiles {unit} with {described(tree)}, and the host was built "
+                      f"with {described(host)}",
+                      "configure the build tree with the host's compiler: set CXX, or configure the main worktree's "
+                      "tree with that compiler, whose settings every tree configured by the tools takes "
+                      "(compile_snippet.build_settings)")
+    missing = [option for option in HOST_PLACEMENT_OPTIONS if not option_in_effect(entry.arguments, option)]
+    if missing:
+        return refuse("base", f"the build tree compiles {unit} without {' '.join(missing)}, so the padding inside "
+                      "a host function depends on its position, and the base would not match the host function "
+                      "by function",
+                      "build the host with PATCH_READY, which adds these options (CMakeLists.txt)")
+    return None
 
 
 def unit_file(folder: pathlib.Path, unit: str, suffix: str) -> pathlib.Path:
@@ -868,6 +919,9 @@ def _plan_units(client: Any, image: HostImage, graph: dict[str, Any], hello: dic
     compiled: dict[str, dict[str, Any]] = {}
     for unit in units:
         entry, output = unit_entry(entries, graph, repository, unit)
+        refused = base_refusal(record, entry, unit)
+        if refused is not None:
+            raise refused
         blob, source = base_unit(repository, record, base, unit)
         place = workdir / "base" / base[:12] / unit
         place.parent.mkdir(parents=True, exist_ok=True)

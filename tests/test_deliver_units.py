@@ -55,6 +55,67 @@ def compile_object(directory: Path, name: str, text: str, *options: str) -> Path
     return output
 
 
+class BaseRefusal(unittest.TestCase):
+    """The planner refuses a build tree that would not reproduce the host's
+    code, and says why: another compiler, or a command without the options
+    that place each function (HOST_PLACEMENT_OPTIONS)."""
+
+    def entry(self, *options: str) -> "deliver_units.CompileEntry":
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="qtra-base-refusal-")))
+        source = directory / "unit.cpp"
+        source.write_text("int unit() { return 1; }\n")
+        return deliver_units.CompileEntry(directory, source, "unit.o",
+                                          ("c++", "-O2", *options, "-c", str(source), "-o", "unit.o"))
+
+    def record_of(self, entry: "deliver_units.CompileEntry") -> dict:
+        import module_interface
+        return {"toolchain": module_interface.toolchain_record(entry.arguments, entry.directory, entry.file)}
+
+    def test_the_hosts_compiler_and_placement_options_are_accepted(self) -> None:
+        entry = self.entry(*deliver_units.HOST_PLACEMENT_OPTIONS)
+        self.assertIsNone(deliver_units.base_refusal(self.record_of(entry), entry, "src/unit.cpp"))
+
+    def test_another_compiler_version_is_refused_with_both_compilers(self) -> None:
+        entry = self.entry(*deliver_units.HOST_PLACEMENT_OPTIONS)
+        record = self.record_of(entry)
+        tree_version = record["toolchain"]["version"]
+        record["toolchain"] = {**record["toolchain"], "version": "0.0.0 (another build)"}
+        refused = deliver_units.base_refusal(record, entry, "src/unit.cpp")
+        self.assertIsNotNone(refused)
+        reason = refused.reasons[0]
+        self.assertEqual(reason["name"], "base")
+        self.assertIn(tree_version, reason["reason"])
+        self.assertIn("0.0.0 (another build)", reason["reason"])
+        self.assertIn("CXX", reason["remedy"])
+
+    def test_a_record_without_a_toolchain_is_refused(self) -> None:
+        entry = self.entry(*deliver_units.HOST_PLACEMENT_OPTIONS)
+        refused = deliver_units.base_refusal({}, entry, "src/unit.cpp")
+        self.assertEqual(refused.reasons[0]["name"], "host")
+
+    def test_a_command_without_the_placement_options_is_refused(self) -> None:
+        for options in ((), (*deliver_units.HOST_PLACEMENT_OPTIONS, "-fno-function-sections")):
+            with self.subTest(options=options):
+                entry = self.entry(*options)
+                refused = deliver_units.base_refusal(self.record_of(entry), entry, "src/unit.cpp")
+                self.assertIsNotNone(refused)
+                self.assertIn("-ffunction-sections", refused.reasons[0]["reason"])
+                self.assertIn("PATCH_READY", refused.reasons[0]["remedy"])
+
+    def test_the_patch_ready_build_compiles_every_unit_with_the_placement_options(self) -> None:
+        # CMakeLists.txt states the options for the host build, and the
+        # planner states them for the base; this ties the two together.
+        from compile_snippet import load_database, preset_tree
+        database = Path(os.environ.get("RUNTIME_AGENT_TEST_BUILD_DIR", preset_tree(ROOT))) / "compile_commands.json"
+        if not database.is_file():
+            self.skipTest(f"{database} does not exist; configure the release preset")
+        entries = [e for e in load_database(database) if e.file.suffix == ".cpp"]
+        self.assertTrue(entries)
+        lacking = [str(e.file) for e in entries
+                   if not all(deliver_units.option_in_effect(e.arguments, o) for o in deliver_units.HOST_PLACEMENT_OPTIONS)]
+        self.assertEqual(lacking, [], "units compiled without HOST_PLACEMENT_OPTIONS under PATCH_READY")
+
+
 class TwoBuilds(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory(prefix="qtra-deliver-")
@@ -706,7 +767,10 @@ class DeliveryPlan(unittest.TestCase):
             source = self.repo / unit
             output = f"objects/{unit}.o"
             (self.build / output).parent.mkdir(parents=True, exist_ok=True)
-            args = ["c++", "-O2", "-fPIE", *compile_options, "-c", str(source), "-o", output]
+            # A project host is built under PATCH_READY, which adds the options
+            # that place each function (deliver_units.HOST_PLACEMENT_OPTIONS).
+            args = ["c++", "-O2", "-fPIE", *deliver_units.HOST_PLACEMENT_OPTIONS, *compile_options, "-c", str(source),
+                    "-o", output]
             subprocess.run(args, cwd=self.build, check=True)
             compilations.append((args, self.build, source))
             objects.append({"output": output, "source": str(source)})

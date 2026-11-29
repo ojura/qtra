@@ -50,7 +50,10 @@ if(PATCH_READY)
         # bytes, more than the function's own 16, so the padding before such a
         # label depends on the function's position. With a section for each
         # function, the linker places the function at its section's alignment,
-        # and the host and the reproduction have the same padding.
+        # and the host and the reproduction have the same padding. The planner
+        # lists these options as HOST_PLACEMENT_OPTIONS (tools/deliver_units.py)
+        # and refuses a tree whose commands lack them, and a test checks this
+        # build's compile commands against that list.
         add_compile_options(-g -gsplit-dwarf -fdump-ipa-clones -ffunction-sections)
     else()
         message(FATAL_ERROR "PATCH_READY currently requires GCC")
