@@ -941,6 +941,37 @@ def qt_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
                            "CMAKE_PREFIX_PATH); the oracle reads that tree's cache")
 
 
+def compiler_of_tree(cache: Path) -> tuple[list[str], dict[str, str]] | None:
+    """Return the C++ compiler that configured a tree, as a cmake option for
+    another configure, and where it was read: the CMAKE_CXX_COMPILER in its
+    CMakeCache.txt. Return None when the cache does not exist or does not
+    record one."""
+    if not cache.is_file():
+        return None
+    for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+        name, _, value = line.partition("=")
+        if name.partition(":")[0] == "CMAKE_CXX_COMPILER" and value and not value.endswith("-NOTFOUND"):
+            return [f"-DCMAKE_CXX_COMPILER={value}"], {"from": str(cache), "variable": "CMAKE_CXX_COMPILER",
+                                                        "value": value}
+    return None
+
+
+def compiler_location(checkout: Path) -> tuple[list[str], dict[str, str]]:
+    """Return the C++ compiler for a tree configured by the oracle, as cmake
+    options, and where that was read. Code compiled for a host must come from
+    the compiler that built the host, so the compiler is read from the same
+    places as Qt (qt_location): the environment's CXX when it is set, and
+    cmake reads that variable itself; otherwise the main worktree's own tree.
+    Without either, cmake chooses its default compiler, and the result says
+    so."""
+    named = os.environ.get("CXX")
+    if named:
+        return [], {"from": "the environment", "variable": "CXX", "value": named}
+    main = main_worktree(checkout)
+    found = compiler_of_tree(preset_tree(main) / "CMakeCache.txt") if main is not None else None
+    return found or ([], {"from": "cmake's default", "variable": "CMAKE_CXX_COMPILER", "value": ""})
+
+
 def build_tree_lock(build_dir: Path) -> Path:
     """Return the lock file in `build_dir`. Every cmake and ninja step of the
     oracle in that tree holds the file's exclusive lock
@@ -949,24 +980,29 @@ def build_tree_lock(build_dir: Path) -> Path:
 
 
 def configure_tree(build_dir: Path, checkout: Path,
-                   qt_found: tuple[list[str], dict[str, str]] | None = None) -> dict[str, Any]:
+                   qt_found: tuple[list[str], dict[str, str]] | None = None,
+                   compiler_found: tuple[list[str], dict[str, str]] | None = None) -> dict[str, Any]:
     """Configure a tree that does not exist yet with the preset that sets the
     options. The preset writes one tree (preset_tree). Qt is `qt_found` when
-    given (qt_of_tree), else the Qt found by qt_location, and the result
-    reports which. Configuring does not build anything, and a tree that was
-    never configured does not contain a host binary."""
+    given (qt_of_tree), else the Qt found by qt_location, and the C++ compiler
+    is `compiler_found` when given (compiler_of_tree), else the compiler found
+    by compiler_location. The result reports both. Configuring does not build
+    anything, and a tree that was never configured does not contain a host
+    binary."""
     if build_dir.resolve() != preset_tree(checkout).resolve():
         raise BuildOracleError(f"{build_dir} does not have a compile database, and the oracle configures only the tree written by the "
                                f"{CONFIGURE_PRESET!r} preset ({preset_tree(checkout)}); configure {build_dir} "
                                "yourself or give that tree")
     options, qt = qt_found if qt_found is not None else qt_location(checkout)
-    done = run_in_background(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout), *options], cwd=checkout,
-                             capture_output=True, text=True, check=False)
+    compiler_options, compiler = compiler_found if compiler_found is not None else compiler_location(checkout)
+    done = run_in_background(["cmake", "--preset", CONFIGURE_PRESET, "-S", str(checkout), *options,
+                              *compiler_options], cwd=checkout, capture_output=True, text=True, check=False)
     if done.returncode != 0:
-        raise BuildOracleError(f"configuring {build_dir} with the {CONFIGURE_PRESET!r} preset and Qt from "
-                               f"{qt['variable']} in {qt['from']} ({qt['value']}) failed: "
+        raise BuildOracleError(f"configuring {build_dir} with the {CONFIGURE_PRESET!r} preset, Qt from "
+                               f"{qt['variable']} in {qt['from']} ({qt['value']}) and the compiler from "
+                               f"{compiler['variable']} in {compiler['from']} ({compiler['value']}) failed: "
                                f"{(done.stdout + done.stderr).strip()[-2000:]}")
-    return {"preset": CONFIGURE_PRESET, "tree": str(build_dir), "created": True, "qt": qt}
+    return {"preset": CONFIGURE_PRESET, "tree": str(build_dir), "created": True, "qt": qt, "compiler": compiler}
 
 
 def source_revision(directory: Path) -> str | None:
@@ -1039,9 +1075,9 @@ def compile_module(source: Path, compile_db: Path, *, context: str | None = None
     configured for another checkout is refused, because its include paths,
     generated files and records describe that checkout. A source outside any
     checkout takes its context's tree. A missing tree at the location written
-    by the `release` preset (preset_tree) is configured with that preset and
-    with the Qt found by qt_location, and the result reports this under
-    "configured". The reported revision is the commit of the source's
+    by the `release` preset (preset_tree) is configured with that preset,
+    with the Qt found by qt_location and with the compiler found by
+    compiler_location, and the result reports this under "configured". The reported revision is the commit of the source's
     checkout, and the module is linked with that checkout's version script.
 
     A module target of several units is built from all of them

@@ -21,8 +21,9 @@ from typing import Any, Iterable
 
 import elf_file
 import module_interface
-from compile_snippet import (CompileEntry, configure_tree, derive_shared_object_command,
-                             derive_unit_command, load_database, preset_tree, qt_location, qt_of_tree)
+from compile_snippet import (CompileEntry, compiler_location, compiler_of_tree, configure_tree,
+                             derive_shared_object_command, derive_unit_command, load_database, preset_tree,
+                             qt_location, qt_of_tree)
 from inline_patch import REBUILD_OPTIONS, run_command
 
 
@@ -281,7 +282,9 @@ def _verify(history: History, path: Path, image_file: Path, identity: dict, live
         history.missing.append(f"build context for {old_build} (recorded directory does not match the release preset)")
         return
     old_source = Path(record["sourceDir"]) if record.get("sourceDir") else old_build.parents[len(suffix) - 1]
-    configure_tree(build, source, qt_of_tree(current_build / "CMakeCache.txt") or qt_location(repository))
+    current_cache = current_build / "CMakeCache.txt"
+    configure_tree(build, source, qt_of_tree(current_cache) or qt_location(repository),
+                   compiler_of_tree(current_cache) or compiler_location(repository))
     entries = load_database(build / "compile_commands.json")
     for header, reported in sorted(record["headers"].items()):
         present = _file_for(header, source, build, old_source, old_build)

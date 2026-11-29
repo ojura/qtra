@@ -930,6 +930,64 @@ class QtLocation(unittest.TestCase):
         self.assertFalse(tree.exists())
 
 
+class CompilerLocation(unittest.TestCase):
+    """compiler_location reports the C++ compiler for a tree configured by the
+    oracle, from the same places as Qt, and configure_tree passes it to cmake."""
+
+    def setUp(self) -> None:
+        import os
+        import subprocess
+        scratch = tempfile.TemporaryDirectory(prefix="qtra-compiler-location-")
+        self.addCleanup(scratch.cleanup)
+        self.main = git_repository(Path(scratch.name) / "main")
+        self.worktree = Path(scratch.name) / "worktree"
+        subprocess.run(["git", "-C", str(self.main), "worktree", "add", "--detach", "--quiet", str(self.worktree)],
+                       check=True)
+        self.worktree = self.worktree.resolve()
+        saved = os.environ.pop("CXX", None)
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, "CXX", saved)
+
+    def cache(self, *lines: str) -> Path:
+        cache = preset_tree(self.main) / "CMakeCache.txt"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text("".join(line + "\n" for line in ("CMAKE_BUILD_TYPE:STRING=Release", *lines)))
+        return cache
+
+    def test_the_main_worktrees_cache_gives_the_compiler_and_the_environment_comes_first(self) -> None:
+        import os
+        import compile_snippet
+        self.assertEqual(compile_snippet.compiler_location(self.worktree),
+                         ([], {"from": "cmake's default", "variable": "CMAKE_CXX_COMPILER", "value": ""}))
+        cache = self.cache("CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++-14")
+        self.assertEqual(compile_snippet.compiler_location(self.worktree),
+                         (["-DCMAKE_CXX_COMPILER=/usr/bin/g++-14"],
+                          {"from": str(cache), "variable": "CMAKE_CXX_COMPILER", "value": "/usr/bin/g++-14"}))
+        os.environ["CXX"] = "/from/the/environment"
+        self.addCleanup(os.environ.pop, "CXX", None)
+        self.assertEqual(compile_snippet.compiler_location(self.worktree),
+                         ([], {"from": "the environment", "variable": "CXX", "value": "/from/the/environment"}))
+
+    def test_configure_tree_passes_the_compiler_of_the_given_tree(self) -> None:
+        import subprocess
+        from unittest import mock
+        import compile_snippet
+        other = self.cache("CMAKE_CXX_COMPILER:FILEPATH=/opt/gcc/bin/g++", "Qt6_DIR:PATH=/qt/lib/cmake/Qt6")
+        calls = []
+
+        def configured(command, **_kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(compile_snippet, "run_in_background", configured):
+            result = compile_snippet.configure_tree(preset_tree(self.worktree), self.worktree,
+                                                    compile_snippet.qt_of_tree(other),
+                                                    compile_snippet.compiler_of_tree(other))
+        self.assertIn("-DCMAKE_CXX_COMPILER=/opt/gcc/bin/g++", calls[0])
+        self.assertIn("-DQt6_DIR=/qt/lib/cmake/Qt6", calls[0])
+        self.assertEqual(result["compiler"]["value"], "/opt/gcc/bin/g++")
+
+
 class SourceCheckout(unittest.TestCase):
     """A source is built with the tree of its own checkout. The test uses a git
     worktree whose copy of a header differs from this checkout's copy.
