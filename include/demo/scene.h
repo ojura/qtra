@@ -8,6 +8,7 @@
 // the module that created the registry remains valid across independent
 // reloads.
 #include "cube_widget.h"
+#include "gpu_timeline.h"
 #include "demo/registries.h"
 #include "demo/text_fit.h"
 

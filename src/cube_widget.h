@@ -1,7 +1,6 @@
 #pragma once
 
 #include "demo/cube_step_abi.h"
-#include "gpu_timeline.h"
 
 #include <QElapsedTimer>
 #include <QMatrix4x4>
@@ -18,8 +17,10 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
+class GpuTimeline;
 class QOpenGLDebugLogger;
 
 // These constants describe the layout of the vertex buffer filled by
@@ -75,7 +76,8 @@ public:
     // The GPU time of each phase of the cube's frames. paintGL() marks the
     // render queue, the cube and the frameRendered receivers; a receiver that
     // draws, such as the scene compositor, marks its own phases in between.
-    [[nodiscard]] GpuTimeline& gpuTimeline() { return m_gpuTimeline; }
+    // A caller includes gpu_timeline.h to use it.
+    [[nodiscard]] GpuTimeline& gpuTimeline() { return *m_gpuTimeline; }
     [[nodiscard]] QString glVersion() const { return m_glVersion; }
 
     void setAngleDegrees(float angle);
@@ -155,5 +157,9 @@ private:
 
     QMutex m_renderQueueMutex;
     std::vector<std::function<void()>> m_renderQueue;
-    GpuTimeline m_gpuTimeline;
+    // Every module includes this header, so the timeline is held through a
+    // pointer: its definition, with its JSON status and its reading of
+    // /proc/self/fdinfo, stays in gpu_timeline.h and reaches only the code that
+    // uses the timeline.
+    std::unique_ptr<GpuTimeline> m_gpuTimeline;
 };

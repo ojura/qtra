@@ -1080,8 +1080,12 @@ class LaterTree(unittest.TestCase):
         self.assertEqual((listed["admittedBy"], listed["acceptedHeaders"]),
                          ("accepted", ["source:src/cube_widget.h"]))
 
+        # -funsigned-char is one of the layout options compared at admission,
+        # and Qt's headers compile under it. -fshort-enums would serve the same
+        # rule, but Qt's JSON and CBOR headers assert their enums' sizes, so it
+        # fails as soon as a project header includes them.
         layout = self.folder / "layout.so"
-        oracle(self.database, CONTEXT, source, layout, f'--extra=-DMARKER="{marker}"', "--extra=-fshort-enums")
+        oracle(self.database, CONTEXT, source, layout, f'--extra=-DMARKER="{marker}"', "--extra=-funsigned-char")
         everything = sorted(module_interface.read(layout)["headers"])
         with self.assertRaises(ProtocolError) as refused:
             self.load(layout, acceptHeaders=everything)
