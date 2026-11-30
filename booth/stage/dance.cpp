@@ -502,7 +502,14 @@ public:
                     {QStringLiteral("showsSetting"), lensButton_ && lensButton_->isChecked() == view_.lensZoom()},
                     {QStringLiteral("bounds"), lensButton_ ? rectJson(lensButton_->geometry()) : QJsonArray()},
                     {QStringLiteral("wanted"), rectJson(lensPlace_.wanted)},
-                    {QStringLiteral("keptClearOf"), lensPlace_.covered}}},
+                    {QStringLiteral("keptClearOf"), lensPlace_.covered},
+                    {QStringLiteral("placedAgainst"), [this] {
+                        QJsonArray panels;
+                        for (const auto& panel : lensPanels_)
+                            panels.append(QJsonObject{{QStringLiteral("name"), panel.name}, {QStringLiteral("kind"), panel.kind},
+                                                      {QStringLiteral("shown"), panel.shown}, {QStringLiteral("box"), rectJson(panel.box)}});
+                        return panels;
+                    }()}}},
                 {QStringLiteral("keepClear"), regionReport_}, {QStringLiteral("motion"), scene::motion::report(width())},
                 {QStringLiteral("matrix"), view_.status()}};
     }
@@ -647,15 +654,18 @@ private:
     // control places it (party::placeControl): the button moves inside the
     // board out of every panel or control shown there by the stage, such as
     // the karaoke card, and stays hidden while placeControl does not find a
-    // clear place on the board.
+    // clear place on the board. The button is placed after each frame, against
+    // the panels published at that moment, and the status reports those panels
+    // as lensButton.placedAgainst. A panel published after the placement can
+    // meet the button until the next frame places it again.
     void placeLensButton()
     {
         if (!lensButton_) return;
-        lensPlace_ = {};
+        lensPlace_ = {}; lensPanels_.clear();
         if (isVisible() && currentAct() == QStringLiteral("matrix")) {
             const auto room = party::DesView::lensButtonRoom(width(), height());
-            lensPlace_ = party::placeControl(room.wanted, formations_ ? formations_->panels() : std::vector<party::KeepClear>{},
-                                                   room.gap, room.limit);
+            if (formations_) lensPanels_ = formations_->panels();
+            lensPlace_ = party::placeControl(room.wanted, lensPanels_, room.gap, room.limit);
         }
         const bool shown = !lensPlace_.box.isEmpty();
         if (shown) {
@@ -1939,6 +1949,7 @@ private:
     QString onStage_ = QStringLiteral("disco");
     QPointer<QPushButton> lensButton_;
     party::ControlPlace lensPlace_;   // the lens button's place (party::ControlPlace), with the name of the covered panel
+    std::vector<party::KeepClear> lensPanels_;   // the stage's panels at the button's last placement
     quint64 actToken_ = 0;
     bool resumeStoppedAct_ = false;
     QHash<qint64, party::CommandReply> volleyReplies_;

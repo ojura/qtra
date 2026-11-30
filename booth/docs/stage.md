@@ -1326,7 +1326,10 @@ controls. Where one of the stage's panels, such as the karaoke card, meets the
 button's place, the button moves the shortest way inside the board, upward
 where it can, until its margin is clear of the panel. While every place on
 the board meets a panel, the button is hidden. `lensButton.keptClearOf` gives
-the name of the panel that moved or hid the button.
+the name of the panel that moved or hid the button. The button is placed after
+each frame, and `lensButton.placedAgainst` lists the panels published at that
+moment. A panel published after the placement can meet the button until the
+next frame places it again.
 
 Everything shown by the stage over the set is published as one of its
 panels. The stage draws each card through one function that also records the

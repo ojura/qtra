@@ -286,12 +286,21 @@ class PartyDance(unittest.TestCase):
         self.stage.state_file.write_text("{broken")
         self.stage.eventually(lambda: self.run_dance()["act"] == "tram", "form rotation depended on state-file updates")
         self.assertTrue(self.run_dance()["stateError"])
-        scheduled = self.run_dance(formSeconds=2)
+        # The rotation moves on while the test reads, releases and reloads the
+        # dance. Tram is put on stage again with an interval of
+        # fixture.STALL_SECONDS, so the reload finishes before the rotation
+        # moves on, also on a slow host, and the reloaded dance must keep the
+        # act and the remaining interval.
+        scheduled = self.run_dance(startAct="tram", formSeconds=fixture.STALL_SECONDS)
+        self.assertEqual(scheduled["act"], "tram")
         self.run_dance(restore=True)
         reloaded = self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path)
         self.assertEqual(reloaded["act"], "tram")
         self.assertEqual(reloaded["nextActAt"], scheduled["nextActAt"], "reload restarted the remaining form interval")
-        self.assertEqual(reloaded["formIntervalMs"], 2000)
+        self.assertEqual(reloaded["formIntervalMs"], fixture.STALL_SECONDS * 1000)
+        # With a two-second interval, the rotation reaches the board and wraps
+        # within the test.
+        self.run_dance(formSeconds=2)
         self.stage.write_state()
         self.stage.eventually(lambda: self.run_dance()["act"] == "matrix", "the controller's board did not follow the tram")
         self.stage.eventually(lambda: self.run_dance()["act"] == "disco", "the seven-form cycle did not wrap")
@@ -925,9 +934,14 @@ class PartyDance(unittest.TestCase):
         # control must not cover one of the stage's panels or controls
         # (party::placeControl). The stage publishes all its cards and all its
         # widgets over the set as panels. With the karaoke card shown in the
-        # matrix act, the card is published, and in every sample the visible
-        # button is clear of every published panel. Where a panel meets the
-        # button's place, the button reports that panel in keptClearOf.
+        # matrix act, the card is published. The button is placed after each
+        # frame against the panels published at that moment (placedAgainst):
+        # in every sample, the visible button is clear of each of them, and
+        # where one of them meets the button's place, the button reports it in
+        # keptClearOf. A panel published after that placement can meet the
+        # button until the next frame places it again, so such a meeting must
+        # end once the dance has drawn more frames. The frames, not a span of
+        # time, decide this, so a slow host passes.
         self.run_dance(stateFile=str(self.stage.state_file), agentSocket=self.beats.path, act="matrix")
         self.stage.eventually(lambda: self.run_dance()["lensButton"]["visible"], "the lens button did not show in the matrix act")
 
@@ -938,20 +952,32 @@ class PartyDance(unittest.TestCase):
         self.stage.eventually(lambda: "bounds" in self.stage.run_stage()["karaoke"], "the karaoke card was not drawn")
         self.stage.eventually(lambda: any(r["name"] == "stage.lyrics" for r in self.run_dance()["keepClear"]),
                               "the karaoke card was not published as one of the stage's panels")
-        names, start = set(), time.monotonic()
+        names, met_later, start = set(), {}, time.monotonic()
         while time.monotonic() - start < 5:
             dance = self.run_dance()
             button = dance["lensButton"]
-            panels = [r for r in dance["keepClear"] if r["kind"] == "panel"]
-            names.update(r["name"] for r in panels)
-            met = [r["name"] for r in panels if overlaps(button["wanted"], r["box"])]
+            placed = button["placedAgainst"]
+            names.update(r["name"] for r in dance["keepClear"] if r["kind"] == "panel")
+            met = [r["name"] for r in placed if overlaps(button["wanted"], r["box"])]
             if met:
                 self.assertIn(button["keptClearOf"], met, "the button did not say which panel it kept clear of")
             else:
                 self.assertEqual(button["keptClearOf"], "")
             if button["visible"]:
-                for panel in panels:
+                for panel in placed:
                     self.assertFalse(overlaps(button["bounds"], panel["box"]), f"the lens button covers {panel['name']}")
+                for panel in dance["keepClear"]:
+                    if panel["kind"] == "panel" and overlaps(button["bounds"], panel["box"]):
+                        met_later.setdefault(panel["name"], dance["frames"])
+
+        def cleared(name, frame):
+            dance = self.run_dance()
+            boxes = [r["box"] for r in dance["keepClear"] if r["name"] == name]
+            button = dance["lensButton"]
+            return dance["frames"] > frame + 1 and not (button["visible"] and any(overlaps(button["bounds"], box) for box in boxes))
+
+        for name, frame in met_later.items():
+            self.stage.eventually(lambda: cleared(name, frame), f"the lens button stayed over {name} after later frames placed it")
         # The stage's widgets over the set are published as its panels too.
         self.assertIn("partyPlaybackButton", names)
         self.stage.run_stage(lyricsMode=False)
