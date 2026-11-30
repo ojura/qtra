@@ -59,16 +59,32 @@ If another module has bound the cube's step function since, that module's
 binding stays selected.
 
 Every run answers with `style`, `circularGeometry`, `cubeScale`, `vertices`,
-`captureHops`, `historyRows`, `historyCapacity`, `sensitivity`,
-`dynamicRangeDb`, `events` and the capture device. The waterfall draws the
-history of measured spectra: at most 96 of them, one sampled about every
-60 ms. The module samples the history under every style, so a waterfall
-selected later starts with the spectra of the sound that was already playing.
+`captureHops`, `historyRows`, `historyCapacity`, `waterfallRows`,
+`sensitivity`, `dynamicRangeDb`, `events` and the capture device. The
+waterfall draws the history of measured spectra: at most 96 of them, one
+sampled about every 60 ms. The module samples the history under every style,
+so a waterfall selected later starts with the spectra of the sound that was
+already playing.
+
+The waterfall's background and its cells, one per column of each history row,
+are drawn by a single quad (`snippets/audio_waterfall.h`). Its fragment
+shader reads the cells from a texture with one row per age, which holds what
+each cell adds to a pixel: its colour times its faded alpha, and that alpha
+squared. The texture is rewritten when a new row is sampled, about every
+60 ms, from cell values cached per history row. The shader evaluates the
+background and the cells at each of the framebuffer's sample positions, or
+once at the pixel's centre where all samples fall in the same cell or gap, so
+the quad's pixels match the multisampled rectangles the module drew before,
+within the rounding described in `tests/test_audio_waterfall.py`. The onset lines, the grid and the live
+spectrum above the stream stay triangles in `vertices`. `waterfallRows` is
+the number of history rows drawn by the shader: `historyRows` while the
+waterfall is drawn and its texture holds the history, and 0 otherwise.
 
 ## Verification
 
 ```sh
 python3 -m unittest discover -s tests -p test_audio_acts.py -v
+python3 -m unittest discover -s tests -p test_audio_waterfall.py -v
 ```
 
 The test starts a private display and its own qtra host. It reads the live
@@ -82,3 +98,10 @@ request with an unknown style is refused, that a release removes the
 visualizer and unchecks its menu entry, and that the host does not log a
 `QOpenGLShader::` message during the run. Set `AUDIO_ACT_CAPTURE_DIR` to a
 directory to keep the test's two scene captures there for inspection.
+
+`test_audio_waterfall.py` loads a probe module into its own host on a private
+display. The probe draws a synthetic history both with the waterfall's shader,
+through the module's drawing function, and as the rectangles the module drew
+before, in multisampled framebuffers like the cube's, and the test checks that
+the two images agree and that a waterfall drawn with the wrong drift is
+reported.

@@ -109,7 +109,7 @@ class AudioActs(unittest.TestCase):
         self.assertEqual(water['historyCapacity'],96)
         self.assertFalse(water['circularGeometry'])
         self.assertEqual(water['cubeScale'],0)
-        self.assertGreater(water['vertices'],20000)
+        self.assertEqual(water['waterfallRows'],96)
         water_image=self.capture('audio-waterfall-test')
         difference=ImageStat.Stat(ImageChops.difference(city_image,water_image)).mean
         self.assertGreater(max(difference),5,'the two acts should have different compositions')

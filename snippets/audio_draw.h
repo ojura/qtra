@@ -5,6 +5,16 @@ class QOpenGLShaderProgram;
 class QOpenGLVertexArrayObject;
 namespace scene { struct DepthSlice; }
 
+// The waterfall's quad and the values its shader reads for this frame
+// (audio_waterfall.h).
+struct AudioWaterfall {
+    QOpenGLShaderProgram& program;
+    QOpenGLVertexArrayObject& array;
+    unsigned texture;
+    int count;
+    float drift;
+};
+
 struct AudioDrawFrame {
     QOpenGLFunctions* gl;
     const scene::DepthSlice* slice;
@@ -15,5 +25,7 @@ struct AudioDrawFrame {
     QOpenGLShaderProgram& pointProgram;
     QOpenGLVertexArrayObject& pointArray;
     int pointCount;
+    // Set when the waterfall is drawn.
+    const AudioWaterfall* waterfall;
 };
 void drawAudioFrame(void* frame);

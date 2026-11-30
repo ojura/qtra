@@ -23,6 +23,7 @@
 #include "audio_draw.h"
 #include "audio_analysis.h"
 #include "audio_acts.h"
+#include "audio_waterfall.h"
 #include "cube_widget.h"
 #include "demo/scene.h"
 #include "agent/module_handover.h"
@@ -267,6 +268,19 @@ struct VizState {
     QOpenGLShaderProgram pointProgram;
     QOpenGLBuffer pointBuffer{QOpenGLBuffer::VertexBuffer};
     QOpenGLVertexArrayObject pointArray;
+
+    // The waterfall's quad and its history texture (audio_waterfall.h).
+    // waterHead is the history's head when the texture was last brought up
+    // to date, and -2 while the texture does not hold the history, as before
+    // the waterfall's first frame and while another style is drawn.
+    QOpenGLShaderProgram waterProgram;
+    QOpenGLBuffer waterBuffer{QOpenGLBuffer::VertexBuffer};
+    QOpenGLVertexArrayObject waterArray;
+    GLuint waterTexture = 0;
+    audio_waterfall::Cells waterCells;
+    int waterHead = -2;
+    bool preparedWaterfall = false;
+    float preparedDrift = 0.0F;
 
     std::vector<Vertex> triangles;
     std::vector<PointVertex> points;
@@ -1056,13 +1070,45 @@ void prepareFrame(CubeWidget* cube)
     if (visualStyle == VisualStyle::City) {
         audio_acts::city(state.triangles, frame, state.clock, state.flash, aspect, viewportHeight);
     } else if (visualStyle == VisualStyle::Waterfall) {
-        audio_acts::waterfall(state.triangles, frame, state.history, aspect, viewportHeight);
+        audio_acts::waterfallLines(state.triangles, frame, state.history, aspect, viewportHeight);
     } else {
         buildRoomLight(state.triangles, 0.22F + 0.45F * state.roomLight, aspect);
         buildSpectrumRing(state.triangles, frame, state.flash, aspect);
         buildShockwaves(state.triangles, state);
         buildShells(state.triangles, state, pixelScale);
         buildParticles(state.points, state.triangles, state, frame, state.flash, pixelScale);
+    }
+
+    state.preparedWaterfall = visualStyle == VisualStyle::Waterfall;
+    if (state.preparedWaterfall) {
+        // The scene keeps the texture binding of unit 0 and the unpack state
+        // around this callback.
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, state.waterTexture);
+        gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        // A frame samples at most one row, so the cached cells lack only
+        // the newest row, unless they were not kept for the history at all.
+        // The texture holds the cells by age, so it is rewritten whenever a
+        // row arrives.
+        constexpr int capacity = audio_acts::History::capacity;
+        if (state.waterHead != state.history.head) {
+            const bool newestOnly = state.waterHead != -2
+                && (state.history.head - state.waterHead + capacity) % capacity == 1;
+            if (newestOnly) {
+                state.waterCells.compute(state.history, state.history.head);
+            } else {
+                for (int slot = 0; slot < capacity; ++slot) state.waterCells.compute(state.history, slot);
+            }
+            audio_waterfall::upload(*gl, state.waterCells, state.history);
+            state.waterHead = state.history.head;
+        }
+        const auto corners = audio_waterfall::quad(aspect);
+        state.waterBuffer.bind();
+        state.waterBuffer.allocate(corners.data(), static_cast<int>(sizeof(corners)));
+        state.waterBuffer.release();
+        state.preparedDrift = audio_acts::waterDrift(frame, state.history);
+    } else {
+        state.waterHead = -2;
     }
 
     // Upload the buffers once; drawing a clipped interval again only binds
@@ -1093,9 +1139,12 @@ void drawPreparedFrame(const scene::DepthSlice* slice)
     VizState& state = *viz;
     QOpenGLFunctions* gl = context->functions();
 
+    const AudioWaterfall waterfall{state.waterProgram, state.waterArray, state.waterTexture,
+                                   state.history.count, state.preparedDrift};
     AudioDrawFrame frame{gl, slice, state.preparedProjection, state.glowProgram, state.glowArray,
                          static_cast<int>(state.triangles.size()), state.pointProgram, state.pointArray,
-                         static_cast<int>(state.points.size())};
+                         static_cast<int>(state.points.size()),
+                         state.preparedWaterfall && slice == nullptr ? &waterfall : nullptr};
     drawing.draw(&frame);
     if (slice != nullptr) {
         ++state.sliceDraws;
@@ -1107,6 +1156,16 @@ void drawPreparedFrame(const scene::DepthSlice* slice)
 // ---------------------------------------------------------------------------
 // Install and remove
 // ---------------------------------------------------------------------------
+
+void destroyWaterfall(VizState& state)
+{
+    state.waterArray.destroy();
+    state.waterBuffer.destroy();
+    if (state.waterTexture != 0 && state.owner != nullptr && QOpenGLContext::currentContext() == state.owner) {
+        state.owner->functions()->glDeleteTextures(1, &state.waterTexture);
+    }
+    state.waterTexture = 0;
+}
 
 bool buildPrograms(VizState& state, QString& error)
 {
@@ -1124,6 +1183,15 @@ bool buildPrograms(VizState& state, QString& error)
         error = state.pointProgram.log();
         return false;
     }
+    if (!state.waterProgram.addShaderFromSourceCode(QOpenGLShader::Vertex, audio_waterfall::vertexShader())
+        || !state.waterProgram.addShaderFromSourceCode(QOpenGLShader::Fragment, audio_waterfall::fragmentShader())
+        || !state.waterProgram.link()) {
+        error = state.waterProgram.log();
+        return false;
+    }
+    state.waterProgram.bind();
+    audio_waterfall::setLayout(state.waterProgram);
+    state.waterProgram.release();
     return true;
 }
 
@@ -1200,6 +1268,30 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
     state->pointArray.release();
     state->pointBuffer.release();
 
+    state->waterArray.create();
+    state->waterArray.bind();
+    state->waterBuffer.create();
+    state->waterBuffer.bind();
+    state->waterBuffer.setUsagePattern(QOpenGLBuffer::DynamicDraw);
+    state->waterProgram.bind();
+    state->waterProgram.enableAttributeArray(0);
+    state->waterProgram.setAttributeBuffer(0, GL_FLOAT, 0, 3, sizeof(audio_waterfall::QuadVertex));
+    state->waterProgram.enableAttributeArray(1);
+    state->waterProgram.setAttributeBuffer(1, GL_FLOAT, 3 * sizeof(float), 2, sizeof(audio_waterfall::QuadVertex));
+    state->waterProgram.release();
+    state->waterArray.release();
+    state->waterBuffer.release();
+    {
+        QOpenGLFunctions* gl = state->owner->functions();
+        GLint activeTexture = 0, boundTexture = 0;
+        gl->glGetIntegerv(GL_ACTIVE_TEXTURE, &activeTexture);
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
+        state->waterTexture = audio_waterfall::createTexture(*gl);
+        gl->glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(boundTexture));
+        gl->glActiveTexture(static_cast<GLenum>(activeTexture));
+    }
+
     seedParticles(*state);
 
 
@@ -1236,6 +1328,7 @@ bool install(CubeWidget* cube, const audio_analysis::Analyzer::Options& options,
         state->glowBuffer.destroy();
         state->pointArray.destroy();
         state->pointBuffer.destroy();
+        destroyWaterfall(*state);
         delete state;
         viz = nullptr;
         analyzer->requestStop();
@@ -1308,6 +1401,7 @@ void remove(CubeWidget* cube)
         viz->glowBuffer.destroy();
         viz->pointArray.destroy();
         viz->pointBuffer.destroy();
+        destroyWaterfall(*viz);
         delete viz;
         viz = nullptr;
     }
@@ -1570,6 +1664,10 @@ void run(const RuntimeAgentHost* host)
         result.insert(QStringLiteral("historyRows"),viz ? viz->history.count : 0);
         result.insert(QStringLiteral("historyCapacity"),audio_acts::History::capacity);
         result.insert(QStringLiteral("vertices"),viz ? static_cast<qint64>(viz->triangles.size()) : 0);
+        // The history rows drawn by the waterfall's shader: every sampled row
+        // while the waterfall is drawn and its texture holds the history.
+        result.insert(QStringLiteral("waterfallRows"),
+                      viz && viz->preparedWaterfall && viz->waterHead == viz->history.head ? viz->history.count : 0);
         result.insert(QStringLiteral("circularGeometry"),visualStyle == VisualStyle::Ring);
         result.insert(QStringLiteral("cubeScale"),cube->m_scale);
         result.insert(QStringLiteral("sensitivity"),currentOptions.sensitivity);

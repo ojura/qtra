@@ -561,6 +561,20 @@ if(PULSE_SIMPLE_FOUND)
     set_target_properties(agent_snippet_audio_pulse PROPERTIES
         PREFIX "" OUTPUT_NAME "agent_snippet_audio_pulse")
     agent_module(agent_snippet_audio_pulse)
+    if(BUILD_TESTING)
+        # Compares the waterfall drawn by its shader with the same history
+        # drawn as rectangles (tests/test_audio_waterfall.py). It draws
+        # through the module's own drawing unit.
+        add_library(test_waterfall_probe MODULE tests/waterfall_probe_module.cpp snippets/audio_draw.cpp)
+        target_include_directories(test_waterfall_probe PRIVATE include src snippets ${PULSE_SIMPLE_INCLUDE_DIRS})
+        target_link_libraries(test_waterfall_probe PRIVATE
+            Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets)
+        # The probe reads the cube's projection and uses the scene's GL state
+        # guard (include/demo/scene.h).
+        target_compile_options(test_waterfall_probe PRIVATE -fno-access-control)
+        set_target_properties(test_waterfall_probe PROPERTIES PREFIX "" OUTPUT_NAME "test_waterfall_probe")
+        agent_module(test_waterfall_probe)
+    endif()
 else()
     message(STATUS "libpulse-simple not found; skipping agent_snippet_audio_pulse")
 endif()

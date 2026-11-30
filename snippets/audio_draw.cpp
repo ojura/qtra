@@ -1,4 +1,5 @@
 #include "audio_draw.h"
+#include "audio_waterfall.h"
 #include "agent/drawing_generation.h"
 #include "demo/scene.h"
 #include <QOpenGLFunctions>
@@ -36,6 +37,28 @@ void drawAudioFrame(void* data)
             scene::DepthSlice::disable(program);
         }
     };
+    if (frame.waterfall != nullptr) {
+        // The quad's shader adds each sample's colour already multiplied by
+        // its alpha, and its alpha squared, as GL_SRC_ALPHA and GL_ONE add
+        // them for the triangles.
+        const AudioWaterfall& water = *frame.waterfall;
+        std::array<QVector2D, audio_waterfall::maxSamples> positions;
+        const int samples = audio_waterfall::samplePositions(positions);
+        gl->glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
+        water.program.bind();
+        water.program.setUniformValue("projection", frame.preparedProjection);
+        water.program.setUniformValue("count", water.count);
+        water.program.setUniformValue("drift", water.drift);
+        water.program.setUniformValueArray("samplePositions", positions.data(), samples);
+        water.program.setUniformValue("sampleCount", samples);
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, water.texture);
+        water.array.bind();
+        gl->glDrawArrays(GL_TRIANGLES, 0, 6);
+        water.array.release();
+        water.program.release();
+        gl->glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    }
     if (frame.triangleCount != 0) {
         frame.glowProgram.bind();
         frame.glowProgram.setUniformValue("projection", frame.preparedProjection);

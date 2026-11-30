@@ -45,6 +45,15 @@ struct History {
     }
 };
 
+// The view-space position of a point given in the acts' normalized screen
+// coordinates: a plane at a fixed depth that fills the view's height.
+inline QVector3D canvasToView(const QVector2D& p, const float aspect)
+{
+    constexpr float depth = 5.4F;
+    constexpr float halfHeight = depth * .41421356237F;
+    return {p.x()*aspect*halfHeight,p.y()*halfHeight,-depth};
+}
+
 // The acts draw in normalized screen coordinates. Canvas converts each point
 // to view space and emits it in the Vertex layout used by the rest of the
 // visualizer's OpenGL drawing (audio_pulse.cpp).
@@ -89,10 +98,8 @@ public:
 private:
     void vertex(const QVector2D& p, const QVector3D& c, const float alpha)
     {
-        constexpr float depth = 5.4F;
-        constexpr float halfHeight = depth * .41421356237F;
-        out.push_back({p.x()*aspect*halfHeight,p.y()*halfHeight,-depth,
-                       c.x(),c.y(),c.z(),alpha});
+        const QVector3D view = canvasToView(p, aspect);
+        out.push_back({view.x(),view.y(),view.z(),c.x(),c.y(),c.z(),alpha});
     }
     std::vector<Vertex>& out;
     float aspect, pixel;
@@ -199,45 +206,78 @@ inline QVector3D waterColour(const float level, const float frequency)
     return violet*(1-warm)+peak*warm;
 }
 
-inline void waterfall(std::vector<Vertex>& out, const audio_analysis::Frame& frame,
-                      const History& history, const float aspect, const float height)
+// The waterfall's layout in the canvas's normalized coordinates. The lines
+// built by waterfallLines and the shader in audio_waterfall.h, which draws the
+// background and the cells, both read it here.
+struct WaterfallLayout {
+    static constexpr float top = .37F, bottom = -.88F;
+    static constexpr int columns = 48;
+    // The cells span [cellLeft, cellLeft + cellSpan]; each covers this
+    // fraction of its column's width and of its row's height.
+    static constexpr float cellLeft = -.94F, cellSpan = 1.88F, cellFill = .92F;
+    // The background fades from backgroundAlpha[0] at the bottom to
+    // backgroundAlpha[1] at the top.
+    static constexpr float backgroundLeft = -.97F, backgroundRight = .97F;
+    static constexpr float backgroundColour[3] = {.12F, .055F, .28F};
+    static constexpr float backgroundAlpha[2] = {.10F, .20F};
+    static constexpr float rowHeight = (top-bottom)/History::capacity;
+};
+
+// The colour of a cell and its alpha before the fade with age, in the order
+// red, green, blue, alpha.
+inline std::array<float,4> waterCell(const History::Row& row, const int col)
 {
-    Canvas c(out,aspect,height);
-    constexpr float top=.37F, bottom=-.88F;
-    constexpr int columns=48;
-    const float rowHeight=(top-bottom)/History::capacity;
-    const float drift=history.sampledAt>=0
+    const float p=col/static_cast<float>(WaterfallLayout::columns-1);
+    const float level=std::pow(band(row.bands,p),1.65F);
+    const QVector3D colour=waterColour(level,p);
+    return {colour.x(),colour.y(),colour.z(),.025F+.75F*level};
+}
+
+// The factor that dims a row as it ages.
+inline float waterFade(const int age)
+{
+    return std::pow(1.0F-age/static_cast<float>(History::capacity),.65F);
+}
+
+// How far the rows have moved down since the newest one was sampled, as a
+// fraction of a row's height.
+inline float waterDrift(const audio_analysis::Frame& frame, const History& history)
+{
+    return history.sampledAt>=0
         ? std::clamp(static_cast<float>((frame.captureSeconds-history.sampledAt)/History::interval),0.0F,1.0F) : 0;
-    c.fadeRect(-.97F,bottom,.97F,top,QVector3D(.12F,.055F,.28F),.10F,.20F);
+}
+
+// The waterfall's lines: each beat's onset, the grid, the edges and the live
+// spectrum above the stream. The background and the cells are drawn by the
+// shader in audio_waterfall.h from a texture of the history.
+inline void waterfallLines(std::vector<Vertex>& out, const audio_analysis::Frame& frame,
+                           const History& history, const float aspect, const float height)
+{
+    using L = WaterfallLayout;
+    Canvas c(out,aspect,height);
+    const float drift=waterDrift(frame,history);
     for (int age=history.count-1;age>=0;--age) {
         const History::Row& row=history.ago(age);
-        const float y=top-(age+drift)*rowHeight;
-        const float fade=std::pow(1.0F-age/static_cast<float>(History::capacity),.65F);
-        for (int col=0;col<columns;++col) {
-            const float p=col/static_cast<float>(columns-1);
-            const float level=std::pow(band(row.bands,p),1.65F);
-            const float x=-.94F+col*(1.88F/columns);
-            c.rect(x,y-rowHeight*.92F,x+(1.88F/columns)*.92F,y,
-                   waterColour(level,p),(.025F+.75F*level)*fade);
+        if (row.onset>.05F) {
+            const float y=L::top-(age+drift)*L::rowHeight;
+            c.line({-.95F,y},{.95F,y},QVector3D(1,.49F,.18F),.20F*row.onset*waterFade(age),1.3F);
         }
-        if (row.onset>.05F)
-            c.line({-.95F,y},{.95F,y},QVector3D(1,.49F,.18F),.20F*row.onset*fade,1.3F);
     }
     for (int i=0;i<9;++i) {
-        const float x=-.94F+i*(1.88F/8);
-        c.line({x,bottom},{x,top},QVector3D(.55F,.3F,.95F),.10F,.8F);
+        const float x=L::cellLeft+i*(L::cellSpan/8);
+        c.line({x,L::bottom},{x,L::top},QVector3D(.55F,.3F,.95F),.10F,.8F);
     }
-    c.line({-.95F,top},{.95F,top},QVector3D(1,.36F,.08F),.58F,1.8F);
+    c.line({-.95F,L::top},{.95F,L::top},QVector3D(1,.36F,.08F),.58F,1.8F);
     for (int bandIndex=0;bandIndex<audio_analysis::bandCount-1;++bandIndex) {
         const float p=bandIndex/static_cast<float>(audio_analysis::bandCount-1);
         const float next=(bandIndex+1)/static_cast<float>(audio_analysis::bandCount-1);
         const float a=std::pow(frame.bands[bandIndex],1.65F);
         const float b=std::pow(frame.bands[bandIndex+1],1.65F);
-        const float x=-.94F+1.88F*p, nx=-.94F+1.88F*next;
-        c.line({x,top+.04F+a*.28F},{nx,top+.04F+b*.28F},waterColour(.9F,p),.82F,2.6F);
-        c.fadeRect(x,top+.012F,nx,top+.04F+a*.28F,waterColour(a,p),.02F,.14F*a);
+        const float x=L::cellLeft+L::cellSpan*p, nx=L::cellLeft+L::cellSpan*next;
+        c.line({x,L::top+.04F+a*.28F},{nx,L::top+.04F+b*.28F},waterColour(.9F,p),.82F,2.6F);
+        c.fadeRect(x,L::top+.012F,nx,L::top+.04F+a*.28F,waterColour(a,p),.02F,.14F*a);
     }
-    c.line({-.95F,bottom},{.95F,bottom},QVector3D(.6F,.25F,1),.18F,1.2F);
+    c.line({-.95F,L::bottom},{.95F,L::bottom},QVector3D(.6F,.25F,1),.18F,1.2F);
 }
 
 } // namespace audio_acts
