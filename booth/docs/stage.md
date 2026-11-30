@@ -961,7 +961,19 @@ the point size, and the rasterization and pixel-unpack state. The stage's
 status includes `sceneDepth`, with the counts of owners and frames, each
 actor's bounds and depth, the atlas pages, the rasterized pixels and the scale,
 the per-frame `timingMs` for recording, page painting and compositing, the
-counts of transparent draws, and errors. The audio module reports
+counts of transparent draws, and errors. Its `gpu` field reports where the
+GPU's time goes, measured with timestamp queries in one frame of every four
+(`src/gpu_timeline.h`). `gpu.cube.phasesMs` holds the recent average of each
+phase of the cube's frame: the render queue, the cube, the other
+frameRendered receivers, the scene's record, its raster (with the clear of the
+multisampled page, the drawing of the actors and the resolve into the atlas),
+each geometry owner's background and opaque passes, and the composite.
+`gpu.cube.markedFrameMs` is their sum, and `gpu.cube.processBusyMsPerFrame` is
+the process's GPU busy time per frame from the driver, which also covers the
+work outside the marked frame, such as Qt composing the window. `gpu.front`
+reports the front layer, which draws in its own context. An interval is the
+time that passed on the GPU between two marks, so it includes any time the
+GPU waited for the CPU; on a loaded machine the phases grow by that waiting. The audio module reports
 `framesPrepared`, `backgroundDraws` and `sliceDraws`. Each entry point refuses
 a call from the wrong QObject thread before it touches its owner, and a release
 that needs GL also requires the cube's own context to be current.

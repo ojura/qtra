@@ -991,14 +991,23 @@ public:
     quint64 frames() const { return frames_; }
     quint64 paints() const { return paints_; }
     int quads() const { return int(quads_.size()); }
+    QJsonObject gpuStatus() const { return timeline_.status(); }
     bool sharesAtlas() const { return sharesAtlas_; }
 protected:
     void initializeGL() override
     {
         disconnect(contextGone_);
         contextGone_ = connect(context(), &QOpenGLContext::aboutToBeDestroyed, this, [this] { releaseGl(); }, Qt::DirectConnection);
+        if (auto* gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(context()); gl && gl->initializeOpenGLFunctions())
+            timeline_.initialize(gl, false);
     }
     void paintGL() override
+    {
+        timeline_.beginFrame();
+        paintQuads();
+        timeline_.endFrame(QStringLiteral("front layer"));
+    }
+    void paintQuads()
     {
         auto* gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(context());
         if (!gl || !gl->initializeOpenGLFunctions()) return;
@@ -1081,6 +1090,7 @@ void main() {
     void releaseGl()
     {
         disconnect(contextGone_);
+        timeline_.release();
         if (!program_ && !vao_ && !vbo_) return;
         makeCurrent();
         if (auto* gl = context() ? QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_3_3_Core>(context()) : nullptr;
@@ -1099,6 +1109,7 @@ void main() {
     std::unique_ptr<QOpenGLShaderProgram> program_;
     QMetaObject::Connection contextGone_;
     quint64 frames_ = 0, paints_ = 0;
+    GpuTimeline timeline_;
     bool sharesAtlas_ = false;
 };
 
@@ -1587,6 +1598,8 @@ public:
                     {QStringLiteral("paints"), qint64(front_ ? front_->paints() : 0)},
                     {QStringLiteral("quads"), front_ ? front_->quads() : 0},
                     {QStringLiteral("sharesAtlas"), front_ && front_->sharesAtlas()}}},
+                {QStringLiteral("gpu"), QJsonObject{{QStringLiteral("cube"), cube_ ? QJsonValue(cube_->gpuTimeline().status()) : QJsonValue()},
+                    {QStringLiteral("front"), front_ ? QJsonValue(front_->gpuStatus()) : QJsonValue()}}},
                 {QStringLiteral("timingMs"), QJsonObject{{QStringLiteral("record"), recordMs_},
                     {QStringLiteral("raster"), rasterMs_}, {QStringLiteral("composite"), compositeMs_}}},
                 {QStringLiteral("error"), error_}, {QStringLiteral("actors"), actors}, {QStringLiteral("text"), text_}};
@@ -1939,6 +1952,7 @@ void main() {
             gl_->glDepthMask(GL_TRUE); gl_->glStencilMask(0xff);
             gl_->glClearColor(0, 0, 0, 0); gl_->glClearDepth(1); gl_->glClearStencil(0);
             gl_->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+            cube_->gpuTimeline().mark(QStringLiteral("scene raster: clear page"));
             int rows = 0;
             {
                 QPainter painter(device_.get());
@@ -1960,8 +1974,10 @@ void main() {
             // The page is painted flipped, so its rows are already in top-down order.
             gl_->glBindFramebuffer(GL_READ_FRAMEBUFFER, page_->handle()); gl_->glBindFramebuffer(GL_DRAW_FRAMEBUFFER, atlasFramebuffer_);
             gl_->glDisable(GL_SCISSOR_TEST);
+            cube_->gpuTimeline().mark(QStringLiteral("scene raster: draw actors"));
             gl_->glBlitFramebuffer(0, 0, page.width(), rows, 0, index * page.height(), page.width(), index * page.height() + rows,
                                    GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            cube_->gpuTimeline().mark(QStringLiteral("scene raster: resolve into the atlas"));
         }
         pagesUsed_ = used; rasterPixels_ = pixels; rasterScale_ = scale / ratio; ++rasterFrames_;
         return true;
@@ -1974,6 +1990,11 @@ void main() {
         if (!functions || !functions->initializeOpenGLFunctions()) return;
         GlState saved(functions);
         if (!initialize()) return;
+        // The GPU time of the scene's phases, on the cube's timeline: the
+        // interval up to here belongs to the frameRendered receivers that ran
+        // before the scene.
+        GpuTimeline& timeline = cube_->gpuTimeline();
+        timeline.mark(QStringLiteral("frameRendered receivers"));
         const QSize size = cube_->size();
         if (size.isEmpty()) return;
         const auto isolated = [this](const Owner& owner, const std::function<void()>& callback) {
@@ -2009,14 +2030,25 @@ void main() {
             }), tags_.end());
             size_ = size; forceRecord_ = false;
             average(recordMs_, lap());
+            timeline.mark(QStringLiteral("scene prepare and record"));
             if ((!sprites_.empty() || !frontSprites_.empty()) && !rasterize(size)) { sprites_.clear(); frontSprites_.clear(); }
             average(rasterMs_, lap());
             presentFront();
+            timeline.mark(QStringLiteral("scene raster"));
         }
         phase.restart();
-        for (const auto& owner : owners_) if (owner.object) isolated(owner, owner.geometry.background);
+        // Each owner's background and opaque passes are marked under its own
+        // name, so the timeline shows which geometry the GPU spends its time on.
+        for (const auto& owner : owners_) if (owner.object && owner.geometry.background) {
+            isolated(owner, owner.geometry.background);
+            timeline.mark(QStringLiteral("geometry background: ") + objectLabel(owner.object));
+        }
         gl_->glEnable(GL_DEPTH_TEST); gl_->glDepthFunc(GL_LEQUAL); gl_->glDepthMask(GL_TRUE);
-        for (const auto& owner : owners_) if (owner.object) isolated(owner, owner.geometry.opaque);
+        for (const auto& owner : owners_) if (owner.object && owner.geometry.opaque) {
+            isolated(owner, owner.geometry.opaque);
+            timeline.mark(QStringLiteral("geometry opaque: ") + objectLabel(owner.object));
+        }
+        timeline.mark(QStringLiteral("scene background and opaque geometry"));
 
         GLint viewport[4]; GLdouble range[2];
         gl_->glGetIntegerv(GL_VIEWPORT, viewport); gl_->glGetDoublev(GL_DEPTH_RANGE, range);
@@ -2130,6 +2162,7 @@ void main() {
         }
         interval(far, cameraNear);
         average(compositeMs_, lap());
+        timeline.mark(QStringLiteral("scene composite"));
         ++frames_;
     }
     // A fade group's level, whether it appeared in the last frame, and the

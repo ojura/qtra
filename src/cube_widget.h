@@ -1,6 +1,7 @@
 #pragma once
 
 #include "demo/cube_step_abi.h"
+#include "gpu_timeline.h"
 
 #include <QElapsedTimer>
 #include <QMatrix4x4>
@@ -71,6 +72,10 @@ public:
     [[nodiscard]] QString activePatch() const { return m_activePatch; }
     [[nodiscard]] QString glVendor() const { return m_glVendor; }
     [[nodiscard]] QString glRenderer() const { return m_glRenderer; }
+    // The GPU time of each phase of the cube's frames. paintGL() marks the
+    // render queue, the cube and the frameRendered receivers; a receiver that
+    // draws, such as the scene compositor, marks its own phases in between.
+    [[nodiscard]] GpuTimeline& gpuTimeline() { return m_gpuTimeline; }
     [[nodiscard]] QString glVersion() const { return m_glVersion; }
 
     void setAngleDegrees(float angle);
@@ -150,4 +155,5 @@ private:
 
     QMutex m_renderQueueMutex;
     std::vector<std::function<void()>> m_renderQueue;
+    GpuTimeline m_gpuTimeline;
 };

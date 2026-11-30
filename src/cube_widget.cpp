@@ -333,6 +333,7 @@ void CubeWidget::initializeGL()
 
     initializeShaders();
     initializeGeometry();
+    m_gpuTimeline.initialize(this);
     emit glInitialized();
 }
 
@@ -345,6 +346,7 @@ void CubeWidget::resizeGL(const int width, const int height)
 
 void CubeWidget::paintGL()
 {
+    m_gpuTimeline.beginFrame();
     std::vector<std::function<void()>> callbacks;
     {
         QMutexLocker lock(&m_renderQueueMutex);
@@ -353,6 +355,7 @@ void CubeWidget::paintGL()
     for (auto& callback : callbacks) {
         callback();
     }
+    m_gpuTimeline.mark(QStringLiteral("render queue"));
 
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glPolygonMode(GL_FRONT_AND_BACK, m_wireframe ? GL_LINE : GL_FILL);
@@ -377,8 +380,10 @@ void CubeWidget::paintGL()
     m_program.release();
 
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    m_gpuTimeline.mark(QStringLiteral("cube"));
     emit frameIndexChanged(m_frameIndex);
     emit frameRendered(m_frameIndex, m_angleDegrees);
+    m_gpuTimeline.endFrame(QStringLiteral("frameRendered receivers"));
 }
 
 void CubeWidget::advanceAnimation()
