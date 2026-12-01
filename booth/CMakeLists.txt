@@ -77,6 +77,18 @@ set_target_properties(agent_snippet_party_dance PROPERTIES
     PREFIX "" OUTPUT_NAME "agent_snippet_party_dance")
 agent_module(agent_snippet_party_dance)
 
+# The songs ahead as planets orbiting the playing song (stage/song_orbits.cpp).
+# It adds its entry to the Cube menu as the cube's scene modules do
+# (snippets/scene_toggle.h).
+add_library(agent_snippet_song_orbits MODULE stage/song_orbits.cpp)
+target_include_directories(agent_snippet_song_orbits PRIVATE ${BOOTH_STAGE_INCLUDES} ${PROJECT_SOURCE_DIR}/snippets)
+target_link_libraries(agent_snippet_song_orbits PRIVATE
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network Qt6::OpenGL Qt6::OpenGLWidgets)
+target_compile_options(agent_snippet_song_orbits PRIVATE -fno-access-control)
+set_target_properties(agent_snippet_song_orbits PROPERTIES
+    PREFIX "" OUTPUT_NAME "agent_snippet_song_orbits")
+agent_module(agent_snippet_song_orbits)
+
 # test_party_dance_layout_shift is a test build of the dance that joins the
 # party's shared objects at a second identity (QTRA_SHARED_IDENTITY_VARIANT,
 # include/agent/shared_object.h), so that tests/test_dance.py can run two

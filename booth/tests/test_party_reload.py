@@ -30,7 +30,7 @@ from stage_host import MANIFEST  # noqa: E402
 FILES = [module["path"] for module in json.loads(MANIFEST.read_text())["modules"]]
 DECLARED = {"agent_snippet_audio_pulse.so": "render", "agent_snippet_orbit_sphere.so": "render",
             "agent_snippet_mobius_ring.so": "render", "agent_snippet_party_stage.so": "gui",
-            "agent_snippet_party_dance.so": "gui", "agent_snippet_des.so": "gui"}
+            "agent_snippet_party_dance.so": "gui", "agent_snippet_song_orbits.so": "render", "agent_snippet_des.so": "gui"}
 
 
 @unittest.skipUnless(fixture.can_draw(), "a private display is required")
@@ -103,7 +103,8 @@ class PartyReload(unittest.TestCase):
         self.assertEqual({path: modules[path]["action"] for path in FILES},
                          {"agent_snippet_audio_pulse.so": "loaded", "agent_snippet_orbit_sphere.so": "replaced",
                           "agent_snippet_mobius_ring.so": "replaced", "agent_snippet_party_stage.so": "loaded",
-                          "agent_snippet_party_dance.so": "loaded", "agent_snippet_des.so": "loaded"})
+                          "agent_snippet_party_dance.so": "loaded", "agent_snippet_song_orbits.so": "loaded",
+                          "agent_snippet_des.so": "loaded"})
         executors = self.executors()
         for path in FILES:
             with self.subTest(path=path):

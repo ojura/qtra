@@ -82,10 +82,75 @@ def capture_lenses(case, dance, grab, folder, window):
     print(f"Captured {len(frames)} flows with the waterfall active: {folder}/lenses.png")
 
 
-def capture(folder, acts):
+def orbit_covers(base):
+    """Serve a cover for each song of the orbits' preview: a gradient with a
+    ring, in a colour of its own, so the planets differ from each other."""
+    from io import BytesIO
+    from PIL import ImageDraw
+    covers = {}
+    for index in range(10):
+        image = Image.new("RGB", (300, 300))
+        draw = ImageDraw.Draw(image)
+        for y in range(300):
+            draw.line([(0, y), (300, y)], fill=((index * 53 + y // 2) % 256, (index * 97 + 120 - y // 3) % 256, (index * 31 + y) % 256))
+        draw.ellipse([60, 60, 240, 240], outline=(255, 255, 255), width=12)
+        data = BytesIO()
+        image.save(data, "PNG")
+        covers[f"/cover/orbit-{index}.png"] = data.getvalue()
+    return covers, [f"{base}/cover/orbit-{index}.png" for index in range(10)]
+
+
+def orbit_state(case, covers):
+    """Put a playing song, seven songs in the queue, a guest's request on its
+    way and an uncertain request of the DJ in the fixture's state."""
+    now = int(time.time() * 1000)
+    case.stage.state["nowPlaying"].update(uid="orbit-now", uri="spotify:track:orbit-now", artUrl=covers[0], durationMs=240000,
+                                          progressMs=150000, observedAt=now, clockValid=True, playing=True)
+    titles = ["Life Ain't A Game", "Stop the Rock", "Get Low", "Keep Hope Alive", "Jump Around", "Under My Wheels", "Who Am I"]
+    queue = [{"uid": f"orbit-{i}", "uri": f"spotify:track:orbit-{i}", "title": title, "artist": "LARICS house band",
+              "durationMs": 180000 + 40000 * (i % 4), "artUrl": covers[i + 1], "status": "queued"} for i, title in enumerate(titles)]
+    queue.append({"id": "orbit-request", "uri": "spotify:track:orbit-request", "title": "Neki Dječaci", "artist": "Prljavo Kazalište",
+                  "durationMs": 276000, "artUrl": covers[8], "status": "pending", "requestedBy": "Gost",
+                  "dedication": "za Juraja od Lobela"})
+    queue.append({"id": "orbit-uncertain", "uri": "spotify:track:orbit-uncertain", "title": "Gangsters", "artist": "The Specials",
+                  "durationMs": 170000, "artUrl": covers[9], "status": "uncertain", "requestedBy": "DJ"})
+    case.stage.state["queue"] = queue
+    case.stage.state["spotify"] = {"connected": True, "observedAt": now}
+    case.stage.write_state()
+    case.stage.keep_spotify_observed()
+
+
+def capture_orbits(case, stage, orbits, grab, folder):
+    """Capture the song orbits over the booth, with and without the lyrics
+    card, and after the guest's request has entered the queue."""
+    case.run_module(orbits, "render")
+    case.stage.eventually(lambda: case.run_module(orbits, "render", status=True)["covers"]["held"] >= 10
+                          and case.run_module(orbits, "render", status=True)["shown"] == 1, "the orbits did not come up", seconds=60)
+    grab().save(folder / "orbits.png")
+    case.run_module(stage, "gui", lyricsMode=True)
+    case.stage.eventually(lambda: case.run_module(stage, "gui", status=True)["karaoke"]["cardShown"], "the lyrics card did not open")
+    time.sleep(1)
+    grab().save(folder / "orbits-lyrics.png")
+    case.run_module(stage, "gui", lyricsMode=False)
+    request = next(entry for entry in case.stage.state["queue"] if entry.get("id") == "orbit-request")
+    request.update(status="queued", uid="orbit-request-uid")
+    case.stage.state["queue"].insert(2, case.stage.state["queue"].pop(case.stage.state["queue"].index(request)))
+    case.stage.write_state()
+    case.stage.eventually(lambda: any(p["key"] == "orbit-request-uid" and p["moveProgress"] == 1
+                                      for p in case.run_module(orbits, "render", status=True)["planets"]),
+                          "the request did not enter its orbit")
+    grab().save(folder / "orbits-queued.png")
+    print(f"Captured the song orbits: {folder}")
+
+
+def capture(folder, acts, orbits=False):
     case = PartyReload()
     try:
         case.setUp()
+        if orbits:
+            covers, urls = orbit_covers(f"http://127.0.0.1:{case.stage.server.server_port}")
+            case.stage.server.covers.update(covers)
+            orbit_state(case, urls)
         modules = case.up_for_preview()
         stage = modules["agent_snippet_party_stage.so"]["id"]
         dance = modules["agent_snippet_party_dance.so"]["id"]
@@ -99,7 +164,9 @@ def capture(folder, acts):
             # QWidget.grab() repaints the widget, so read the frame presented by the private X server.
             return ImageGrab.grab(xdisplay=env["DISPLAY"])
 
-        if acts:
+        if orbits:
+            capture_orbits(case, stage, modules["agent_snippet_song_orbits.so"]["id"], grab, folder)
+        elif acts:
             capture_acts(case, stage, dance, grab, folder)
         else:
             capture_lenses(case, dance, grab, folder, window)
@@ -111,6 +178,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="a new folder for the images")
     parser.add_argument("--acts", action="store_true", help="capture each act and two song themes instead of the lenses")
+    parser.add_argument("--orbits", action="store_true", help="capture the song orbits with a queue and a guest's request")
     args = parser.parse_args()
     args.folder.mkdir(parents=True, exist_ok=False)
-    capture(args.folder, args.acts)
+    capture(args.folder, args.acts, args.orbits)
