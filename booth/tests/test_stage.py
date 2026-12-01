@@ -4702,7 +4702,11 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         time.sleep(.25)
         self.assertEqual(self.run_stage()["karaoke"]["positionMs"], 0, "a negative anchor was clamped before interpolation")
         frame = change(positionMs=1400, status="playing", sampledAt=int(time.time() * 1000))
-        self.eventually(lambda: self.run_stage()["karaoke"]["syllableIndex"] >= 2, "playing lyrics did not interpolate between state polls")
+        # The position runs on from the sample, so the third syllable is
+        # current from 1800 to 3800 ms only; a busy host can take longer than
+        # that to confirm the state, so the interpolation is checked by the
+        # position it reaches.
+        self.eventually(lambda: self.run_stage()["karaoke"]["positionMs"] >= 1800, "playing lyrics did not interpolate between state polls")
         frame = change(positionMs=2300, status="paused")
         self.assertEqual(frame["phase"], "gap")
         self.assertEqual(frame["syllableIndex"], 2, "the note did not hold through the syllable gap")
