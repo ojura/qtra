@@ -119,8 +119,10 @@ struct Shape {
     static constexpr double cometPeriod = 38, cometEccentricity = .55, cometReach = 1.1, cometHead = .065;
     static constexpr int tailPoints = 26;
     // The sun's corona and the ring that marks a new song reach `corona` sun
-    // radii from the centre; the ring takes flashSeconds to spread.
-    static constexpr double corona = 1.85, flashSeconds = 1.6;
+    // radii from the centre; the ring takes flashSeconds to spread. A
+    // planet's glow reaches planetGlow of its radius, a comet's head's
+    // cometGlow.
+    static constexpr double corona = 1.6, flashSeconds = 1.6, planetGlow = 1.3, cometGlow = 2.6;
     // The tags: the planets nearest in time carry their titles.
     static constexpr int labeledPlanets = 3;
 };
@@ -167,7 +169,12 @@ void main()
 )glsl";
 
 // One body on a quad facing the camera: `local` is in the disk's radii, y up.
-// The output is premultiplied; light added over the scene has alpha 0.
+// The output is premultiplied; light added over the scene has alpha 0. The
+// glow fades to nothing at the quad's inscribed circle, and a pixel outside
+// it is discarded before any other work. A cover is sampled at the mipmap
+// level that matches the disk's size on the screen (coverLod), so sampling
+// inside the disk's branch does not need the pixel's derivatives, and the
+// second cover is sampled only while the sun crossfades to it.
 constexpr auto bodyFragmentShader = R"glsl(
 #version 330 core
 in vec2 local;
@@ -187,12 +194,15 @@ uniform float time;
 uniform float progress;
 uniform float lit;
 uniform float flash;
+uniform float extent;
+uniform float coverLod;
 out vec4 color;
 
 vec3 cover(vec2 uv)
 {
-    vec3 a = mix(placeholder, texture(coverA, uv).rgb, shownA);
-    vec3 b = mix(placeholder, texture(coverB, uv).rgb, shownB);
+    vec3 a = mix(placeholder, textureLod(coverA, uv, coverLod).rgb, shownA);
+    if (mixB <= 0.0) return a;
+    vec3 b = mix(placeholder, textureLod(coverB, uv, coverLod).rgb, shownB);
     return mix(a, b, mixB);
 }
 
@@ -204,6 +214,8 @@ float ring(float r, float at, float halfWidth)
 void main()
 {
     float r = length(local);
+    if (r >= extent) discard;
+    float edgeOfGlow = 1.0 - smoothstep(0.8 * extent, extent, r);
     float inside = clamp((1.0 - r) * pixels + 0.5, 0.0, 1.0);
     float outside = max(r - 1.0, 0.0);
     vec3 disk = vec3(0.0);
@@ -219,11 +231,11 @@ void main()
             if (kind == 2) disk = disk * 0.8 + vec3(0.22, 0.26, 0.3);
         }
     }
-    float around = 1.0 - inside;
+    float around = (1.0 - inside) * edgeOfGlow;
     if (kind == 1) {
         float a = atan(local.y, local.x);
         float rays = 0.7 + 0.3 * sin(9.0 * a + time * 0.35) * sin(5.0 * a - time * 0.22 + 1.3);
-        added += accent * exp(-outside * 3.6) * rays * (0.25 + 0.4 * lit) * around;
+        added += accent * exp(-outside * 3.2) * rays * (0.25 + 0.4 * lit) * around;
         // The song's progress: a faint track around the disk, filled clockwise
         // from the top, with a spark at its head.
         float share = fract(atan(local.x, local.y) / 6.2831853 + 1.0);
@@ -959,7 +971,10 @@ private:
         bodyProgram_.setUniformValue("accent", rgb(warmAccent(palette_)));
         bodyProgram_.setUniformValue("placeholder", quad.placeholder);
         bodyProgram_.setUniformValue("opacity", float(quad.opacity));
-        bodyProgram_.setUniformValue("pixels", float(std::max(1.0, pixelsFor(quad.at, quad.radius))));
+        const double pixels = std::max(1.0, pixelsFor(quad.at, quad.radius));
+        bodyProgram_.setUniformValue("pixels", float(pixels));
+        // A cover of coverSide texels spans the disk's diameter.
+        bodyProgram_.setUniformValue("coverLod", float(std::max(0.0, std::log2(coverSide / (2 * pixels)))));
         bodyProgram_.setUniformValue("time", float(time_));
         bodyProgram_.setUniformValue("progress", float(sun_.lengthMs > 0 ? std::clamp(position() / sun_.lengthMs, 0.0, 1.0) : 0.0));
         bodyProgram_.setUniformValue("lit", float(.35 + .65 * sun_.lit.value()));
@@ -984,7 +999,7 @@ private:
     Quad bodyQuad(const Body& body) const
     {
         const QVector3D glow = tintOf(body.cover, body.comet ? coolAccent() : ringInk());
-        return {body.comet ? 2 : 0, body.at, body.size, body.comet ? 3.2 : 1.6, body.opacity * shown_.value(),
+        return {body.comet ? 2 : 0, body.at, body.size, body.comet ? Shape::cometGlow : Shape::planetGlow, body.opacity * shown_.value(),
                 body.cover, body.cover, 0, QVector3D(.24F, .28F, .36F), glow};
     }
 
