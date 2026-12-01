@@ -24,7 +24,7 @@ matches the interface the host was built from:
 ```sh
 cmake --build build/release --target \
   agent_snippet_audio_pulse agent_snippet_party_stage agent_snippet_party_dance \
-  agent_snippet_orbit_sphere agent_snippet_mobius_ring --parallel 3
+  agent_snippet_orbit_sphere agent_snippet_mobius_ring agent_snippet_song_orbits --parallel 3
 ```
 
 The audio module replaces the cube's step function only when the coverage
@@ -100,10 +100,12 @@ Use the [runtime protocol](../../docs/protocol.md) or `tools/agentctl.py` to loa
 | `agent_snippet_orbit_sphere.so` | `render` | `{"restore":true}` |
 | `agent_snippet_mobius_ring.so` | `render` | `{"restore":true}` |
 | `agent_snippet_party_stage.so` | `gui` | `{"stateFile":"/home/juraj/.local/state/larics-dj/state.json"}` |
+| `agent_snippet_song_orbits.so` | `render` | `{"stateFile":"/home/juraj/.local/state/larics-dj/state.json"}` |
 
 Run with `restore`, each of the two scene modules adds its checkable menu
 action and leaves its visual off; the party state's `scene.effect` then
-selects which visuals are on. A loaded module stays resident, and new code
+selects which visuals are on. The song orbits are switched on by a run
+request or their menu action (see [Song orbits](#song-orbits)). A loaded module stays resident, and new code
 comes as a new generation loaded from a fresh copy of its file (see
 [Replacing modules in a running host](#replacing-modules-in-a-running-host)).
 Releasing the party module removes its widgets and shortcuts, restores the
@@ -840,7 +842,7 @@ cube.
 
 `include/demo/scene.h` defines the scene, a QObject with the object name
 `sceneDepth` and a child of the existing CubeWidget. The stage, dance, orbit,
-Möbius and audio modules are loaded separately, and the modules built with the
+Möbius, song orbit and audio modules are loaded separately, and the modules built with the
 same identity of the scene's code find that same object and each register
 their own owners (see [Registry identities](#registry-identities) for modules
 of different identities). The registry is an object in the host's object tree,
@@ -1529,7 +1531,7 @@ how to retry (`retry`). A set that contains neither the stage nor the audio
 module, such as the dance alone, takes the release-first path without the
 option.
 
-The manifest (`booth/stage/modules.json`) lists six modules. Five of them hand
+The manifest (`booth/stage/modules.json`) lists seven modules. Six of them hand
 over their own state through the host's stash
 ([protocol](../../docs/protocol.md#module-handover)), so a new generation of
 each comes up as its predecessor was, without a request:
@@ -1541,8 +1543,9 @@ each comes up as its predecessor was, without a request:
 | audio | capture device, sensitivity, dynamic range, style and the state file's key for the style, beat events, state file, whether the visualizer was on |
 | orbit | whether the sphere was on |
 | Möbius | whether the ring was on, and its radius, width, tilt, spin, alpha and edge inset |
+| song orbits | whether the system was on, the state file, and the phase of each planet and comet on its orbit |
 
-The sixth module, the endpoint of the discrete-event controller
+The seventh module, the endpoint of the discrete-event controller
 (`agent_snippet_des.so`, built from `src/agent/modules/des_endpoint.cpp`),
 hands over an empty entry: its clients' registrations belong to objects under
 the controller's port object (`qtraDes`), stay there through a reload, and
@@ -1600,8 +1603,9 @@ define that changes the code seen by the compiler in those headers.
 module that joins a changed registry into the same reload, and rebuild each
 such module that was not given on the command line from its own sources
 against the host (`shared_closure` in `tools/agentctl.py`). A change to the
-scene reloads the audio, orbit, Möbius, stage and dance modules together; a
-change to the commands or the marks reloads the stage and the dance. Both
+scene reloads the audio, orbit, Möbius, stage, dance and song orbit modules
+together; a change to the commands reloads the stage and the dance, and a
+change to the marks reloads the stage, the dance and the song orbits. Both
 sets include the stage, so they go in with `--release-first` (see
 [Replacing modules in a running host](#replacing-modules-in-a-running-host)).
 `include/demo/registries.h` states the rules shared by the three
@@ -1688,6 +1692,64 @@ created again by the next acquire, and that the marks registry stays while the
 stage is its owner through its panels, with the next dance publishing into it.
 A probe module built in the test reports the cube's registries in child order
 with their identities.
+
+## Song orbits
+
+`booth/stage/song_orbits.cpp` (`agent_snippet_song_orbits.so`, executor
+`render`) shows the queue as a solar system. The playing song is a sun at the
+centre of the stage: its cover on a glowing disk, with an arc around the disk
+that fills clockwise over the song's length. Each song in the queue is a
+planet with its own cover, lit from the sun, so a planet behind the sun shows
+its lit face and a planet passing in front of it shows its dark side with a
+lit rim. A planet's distance from the sun is the time until its song starts,
+on a square-root scale, and dashed rings with their minutes mark that time.
+The outermost ring is the first of 20, 30, 45, 60 or 90 minutes by which every
+song in the queue has started. Each planet goes round at the speed given to
+its distance by Kepler's third law (the period grows as the distance to the
+power 1.5), and a trail shows where it was in the last seconds. While a song
+plays, the planets drift inward and speed up; when the next song starts, its
+planet falls into the sun, its cover becomes the sun's, and a ring spreads
+from the sun.
+
+A request in the state's `queue` whose status is `pending`, `sending` or
+`uncertain` is a comet on a long ellipse around the system, with two tails
+that point away from the sun. A guest's comet (one whose `requestedBy` is not
+`DJ`) carries a tag with its title and its dedication. When the service
+confirms the request in the queue, the comet moves into its orbit
+(`scene::Fade::pass`) and goes on as a planet. The three planets nearest in
+time carry tags with their titles; each tag is placed against a thin ring
+drawn around its planet (`scene::placeTag`) and keeps clear of the stage's
+panels and of the act's text, which the module reads from the marks registry
+(`booth/stage/formation.h`).
+
+The module reads the state file four times a second: `nowPlaying` with its
+playback clock (the stage's rule, `TrackClock` in `stage.cpp`), `queue` with
+each entry's `status`, `durationMs` and `artUrl`, and `scene.palette`. It reads
+the covers through `booth/stage/covers.h`, with the stage's limits. It does
+not use the audio analysis. The scene draws the system in its opaque phase,
+after every geometry owner's background, with depth testing against the host
+cube and without writing depth, so every actor, the other scene geometry and
+the stage's panels are drawn over it. The tags and the rings' labels are
+scene actors in fade groups.
+
+The system is not one of the effects in `scene.effect`. Loading the module
+adds a checkable **Song orbits** entry to the Cube menu (`actionSongOrbits`,
+Ctrl+Shift+Q). A run request switches the system on, `{"restore": true}` or
+`{"remove": true}` switches it off, `{"toggle": true}` switches it over, and
+`{"stateFile": path}` sets the state file; the system comes and goes at
+`scene::Fade`'s pace. The manifest starts the module with the system off,
+and a reload or a recovery from the stash keeps it as it was. A run with
+`{"status": true}` only reports: `installed`, `shown`, `stateError`, `sun`,
+`planets` (each with `startsInMs`, `radius`, `periodSeconds`, `angle`,
+`arrived` and its place on the screen), `comets`, `rings`, `actors`,
+`covers`, `prepareMs` and `drawMs`.
+
+`python3 -m unittest discover -s booth/tests -p test_song_orbits.py -v` checks
+the radii, the periods, the comets and their tags, the capture of a request,
+the fall into the sun, the fade and the menu entry, and a reload, on a private
+host. `python3 booth/tests/capture_booth.py --orbits FOLDER` captures the
+booth with the orbits, with the lyrics card open, and after a guest's request
+has entered the queue.
 
 ## Magic box commands
 

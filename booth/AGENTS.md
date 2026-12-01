@@ -129,8 +129,9 @@ act:
   `FrameCarets` object's owner calls `FrameCarets::step()` in its own frame
   step, so the caret's blink is repainted inside the cube's frame and not on
   Qt's own timer.
-- **Network replies:** the stage and the desk read a reply only through
-  `replyBody` or `readBounded`. `replyBody` returns empty data for a closed
+- **Network replies:** the stage, the desk and the song orbits read a reply
+  only through `replyBody` or `readBounded` (the orbits through the cover
+  reader in `booth/stage/covers.h`). `replyBody` returns empty data for a closed
   (aborted) reply, and `readBounded` reads through `replyBody`. They let a
   reply go only through `dropReply`, and `dropReply` disconnects the reply's
   handlers before it aborts the reply (`booth/tests/test_reply_reads.py`).
