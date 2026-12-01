@@ -1723,9 +1723,10 @@ panels and of the act's text, which the module reads from the marks registry
 (`booth/stage/formation.h`).
 
 The module reads the state file four times a second: `nowPlaying` with its
-playback clock (the stage's rule, `TrackClock` in `stage.cpp`), `queue` with
+playback clock (the stage's rule, `booth/stage/track_clock.h`), `queue` with
 each entry's `status`, `durationMs` and `artUrl`, and `scene.palette`. It reads
-the covers through `booth/stage/covers.h`, with the stage's limits. It does
+the covers through `booth/stage/covers.h`, with the stage's limits, which
+the stage reads there too. It does
 not use the audio analysis. The scene draws the system in its opaque phase,
 after every geometry owner's background, with depth testing against the host
 cube and without writing depth, so every actor, the other scene geometry and

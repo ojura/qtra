@@ -4,7 +4,7 @@
 // reply is read, how a cover is decoded, and a reader that keeps the decoded
 // covers of the addresses its owner asks for.
 //
-// The limits are the stage's (booth/stage/stage.cpp, struct Cover): a cover is
+// The stage and the song orbits read covers within these limits: a cover is
 // read from an http or https address of at most longestUrl characters without
 // user information, its reply is read up to largestBytes, its image is a JPEG,
 // PNG or WebP of at most largestSide pixels a side, and a failed read is tried

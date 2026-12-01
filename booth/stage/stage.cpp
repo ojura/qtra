@@ -8,10 +8,12 @@
 #include "cube_widget.h"
 #include "agent/discrete_events.h"
 #include "commands.h"
+#include "covers.h"
 #include "des_commands.h"
 #include "formation.h"
 #include "scene_defaults.h"
 #include "themes.h"
+#include "track_clock.h"
 #include "widget_looks.h"
 #include "demo/scene.h"
 #include "demo/text_fit.h"
@@ -331,49 +333,26 @@ double requestCardWidth(double width, double u)
     const double beside = width - SongCard::width(width, u) - 3 * StageLayout::margin * u;
     return std::min(R::widest * u, std::max(R::narrowest * u, beside));
 }
-// A song's cover: its address is at most longestUrl characters, its file at
-// most largestBytes, and its image at most largestSide pixels on a side. A
-// download is abandoned after downloadMs, and a failed one is tried again
-// after retryMs. The stage's song card decodes a cover at cardSide pixels, and
+// A song's cover is read within the limits of booth/stage/covers.h
+// (CoverLimits). The stage's song card decodes a cover at cardSide pixels, and
 // the cache keeps the covers of the songs ahead together with the playing
 // song's and the previous song's (besidesAhead); the desk's search results
 // decode covers at resultSide.
-struct Cover {
-    static constexpr int longestUrl = 2048, largestSide = 4096, downloadMs = 8000, retryMs = 30000, cardSide = 320, resultSide = 144;
+struct Cover : booth::CoverLimits {
+    static constexpr int cardSide = 320, resultSide = 144;
     // The number of covers kept besides the songs ahead: the playing song's
     // and the previous song's.
     static constexpr int besidesAhead = 2;
-    static constexpr qsizetype largestBytes = 2 * 1024 * 1024;
-    static QString tooLarge() { return QStringLiteral("Cover exceeds %1 MiB").arg(largestBytes / (1024 * 1024)); }
 };
-// replyBody reads what `reply` has, at most `limit` bytes when a limit is
-// given. readBounded appends what `reply` has to `bytes`, reading at most one
-// byte past `limit`, and returns true once `bytes` holds more than `limit`
-// bytes. dropReply cuts the owner's handlers from a reply and aborts it. Every
-// read of a network reply and every release of a reply goes through these
-// three. A reply aborted by its transfer timeout, by an overflow or by its
-// owner is closed, and Qt reports a read of a closed reply as a fault on the
-// host's output ("QIODevice::read: device not open"). Here such a reply reads
-// as empty, and its handler acts on its error. An owner that lets a reply go
-// cuts its handlers first (dropReply), so the handlers do not run for a
-// dropped reply. booth/tests/test_reply_reads.py checks that this file reads
-// and drops replies only through these functions.
-QByteArray replyBody(QNetworkReply* reply, qsizetype limit = -1)
-{
-    if (!reply || !reply->isOpen()) return {};
-    return limit < 0 ? reply->readAll() : reply->read(std::max<qsizetype>(0, limit));
-}
-bool readBounded(QNetworkReply* reply, QByteArray& bytes, qsizetype limit)
-{
-    bytes += replyBody(reply, limit + 1 - bytes.size());
-    return bytes.size() > limit;
-}
-void dropReply(QNetworkReply* reply, QObject* owner)
-{
-    if (!reply) return;
-    QObject::disconnect(reply, nullptr, owner, nullptr);
-    reply->abort(); reply->deleteLater();
-}
+// Every read of a network reply and every release of a reply goes through
+// replyBody, readBounded and dropReply (booth/stage/covers.h), and
+// booth/tests/test_reply_reads.py checks that this file reads and drops
+// replies only through them.
+using booth::replyBody;
+using booth::readBounded;
+using booth::dropReply;
+using booth::coverUrl;
+using booth::decodeCover;
 // A widget's content and the stacking of widgets change only through these
 // helpers (booth/stage/widget_looks.h).
 using booth::Look;
@@ -382,28 +361,6 @@ using booth::raiseInOrder;
 using booth::FrameCarets;
 using booth::opacityShare;
 using booth::showOpacity;
-QString coverUrl(const QJsonObject& track)
-{
-    QString wanted = text(track, "artUrl");
-    if (wanted.isEmpty()) wanted = text(track, "image");
-    if (wanted.isEmpty()) wanted = text(track.value(QStringLiteral("image")).toObject(), "url");
-    const QUrl url(wanted, QUrl::StrictMode);
-    return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty() && wanted.size() <= Cover::longestUrl
-        && (url.scheme() == QStringLiteral("http") || url.scheme() == QStringLiteral("https")) ? wanted : QString();
-}
-QImage decodeCover(QByteArray& bytes, int side, QString& error)
-{
-    if (bytes.size() > Cover::largestBytes) { error = Cover::tooLarge(); return {}; }
-    QBuffer buffer(&bytes); buffer.open(QIODevice::ReadOnly); QImageReader reader(&buffer);
-    const QSize size = reader.size(); const QByteArray format = reader.format().toLower();
-    if (!size.isValid() || size.width() > Cover::largestSide || size.height() > Cover::largestSide
-        || (format != "jpeg" && format != "png" && format != "webp")) {
-        error = QStringLiteral("Unsupported cover size or format"); return {};
-    }
-    reader.setScaledSize(size.scaled(side, side, Qt::KeepAspectRatio)); reader.setAutoTransform(true);
-    QImage image = reader.read(); if (image.isNull()) error = reader.errorString();
-    return image;
-}
 // The DJ window's cursors, drawn on an image `side` pixels square: a dark
 // outline under a light stroke or fill. Each shape's path is its outline in
 // that image. A cursor's hot spot is the image's centre, except for the hand
@@ -5247,7 +5204,7 @@ protected:
     QRectF progressBar() const
     {
         const auto now = state_.value(QStringLiteral("nowPlaying")).toObject();
-        if (playingBounds_.isEmpty() || number(now, "durationMs", 0) <= 0 || !trackClockKnown_) return {};
+        if (playingBounds_.isEmpty() || number(now, "durationMs", 0) <= 0 || !trackClock_.known()) return {};
         return progressLine(playingBounds_, playingUnit_);
     }
     // Returns the place of a song card's progress line, for a card at `card`
@@ -5745,7 +5702,7 @@ protected:
         p.setPen(StageInk::artist());
         drawFitted(p, QStringLiteral("playing.artist"), artist, uiFont(cu, UiMetrics::secondary),
                    playing.adjusted(inset, C::artistTop * cu, -right, -C::artistBottom * cu), Qt::AlignLeft | Qt::AlignTop);
-        if (number(now, "durationMs", 0) > 0 && trackClockKnown_) {
+        if (number(now, "durationMs", 0) > 0 && trackClock_.known()) {
             // The filled part is time-driven (paintAnimated).
             p.setPen(Qt::NoPen); p.setBrush(alpha(orange, C::barAlpha));
             p.drawRoundedRect(progressLine(playing, cu), C::barRadius, C::barRadius);
@@ -5833,50 +5790,11 @@ private:
         default: return nullptr;
         }
     }
-    // How long an observation of Spotify holds: a playing track's clock runs
-    // on from it this long, and an older observation is stale. An observation
-    // stamped up to clockSkewMs in the future still counts, to allow for the
-    // service's clock. A position at least restartBackMs earlier than before,
-    // and within restartBackMs of the song's start plus the time since the
-    // request, is a restart; Ctrl+B restarts a song played longer than
-    // previousRestartsMs and goes back otherwise.
-    struct TrackClock { static constexpr double holdsMs = 10000, clockSkewMs = 1000, restartBackMs = 1000, previousRestartsMs = 3000; };
-    // Returns whether the track clock is known, trusted and, while playing,
-    // observed recently enough to run on.
-    bool trackClockValid() const
-    {
-        return trackClockKnown_ && trackClockTrusted_ && (!trackClockPlaying_ || QDateTime::currentMSecsSinceEpoch() <= trackClockStamp_ + TrackClock::holdsMs);
-    }
-    double trackProgress() const
-    {
-        if (!trackClockKnown_) return 0;
-        const double elapsed = trackClockPlaying_ ? std::clamp(double(QDateTime::currentMSecsSinceEpoch()) - trackClockStamp_, 0.0, TrackClock::holdsMs) : 0;
-        return std::clamp(trackClockPosition_ + elapsed, 0.0, std::max(0.0, trackClockDuration_));
-    }
-    void updateTrackClock(const QJsonObject& track)
-    {
-        const QString key = text(track, "uid", text(track, "uri", text(track, "id", text(track, "title"))));
-        double held = trackProgress();
-        if (key != trackClockKey_) { trackClockKnown_ = false; held = 0; trackClockKey_ = key; }
-        const auto position = track.value(QStringLiteral("progressMs"));
-        const auto spotify = state_.value(QStringLiteral("spotify")).toObject();
-        const auto playback = state_.value(QStringLiteral("playbackState")).toObject();
-        const auto stampValue = track.contains(QStringLiteral("observedAt")) ? track.value(QStringLiteral("observedAt")) : spotify.value(QStringLiteral("observedAt"));
-        const double stamp = stampValue.toDouble();
-        const bool running = track.value(QStringLiteral("playing")).toBool() && !track.value(QStringLiteral("paused")).toBool()
-            && !track.value(QStringLiteral("buffering")).toBool() && !playback.value(QStringLiteral("paused")).toBool()
-            && !playback.value(QStringLiteral("buffering")).toBool();
-        const bool valid = !key.isEmpty() && position.isDouble() && std::isfinite(position.toDouble()) && position.toDouble() >= 0
-            && (!track.contains(QStringLiteral("clockValid")) || track.value(QStringLiteral("clockValid")).toBool())
-            && (!playback.contains(QStringLiteral("clockValid")) || playback.value(QStringLiteral("clockValid")).toBool())
-            && (!spotify.contains(QStringLiteral("connected")) || spotify.value(QStringLiteral("connected")).toBool())
-            && (!running || (stampValue.isDouble() && std::isfinite(stamp) && stamp > 0 && stamp <= QDateTime::currentMSecsSinceEpoch()));
-        trackClockTrusted_ = valid;
-        if (valid) {
-            trackClockKnown_ = true; trackClockPosition_ = position.toDouble(); trackClockStamp_ = stamp;
-            trackClockDuration_ = std::max(0.0, number(track, "durationMs", 0)); trackClockPlaying_ = running;
-        } else { trackClockPosition_ = held; trackClockPlaying_ = false; }
-    }
+    // The playing song's clock (booth/stage/track_clock.h).
+    using TrackClock = booth::TrackClock;
+    bool trackClockValid() const { return trackClock_.valid(); }
+    double trackProgress() const { return trackClock_.progress(); }
+    void updateTrackClock(const QJsonObject& track) { trackClock_.update(track, state_); }
     // A transport command: its binding, the job that sends it, the job's
     // label, the direction given in the service's request (empty for pause and
     // resume) and whether the request pauses. /pauza is one input with two
@@ -8896,7 +8814,7 @@ private:
         add(previous.command.name(), {QStringLiteral("back"), QStringLiteral("prev"), QStringLiteral("previous")}, QString(),
             QStringLiteral("Prethodna pjesma ili početak ove (Ctrl+B)"), playback, {}, playbackCommand(previous, WaitWords::goingBack),
             [this] {
-                if (!trackClockKnown_) return QString();
+                if (!trackClock_.known()) return QString();
                 return trackProgress() > TrackClock::previousRestartsMs ? QStringLiteral("→ početak pjesme") : QStringLiteral("→ prethodna");
             }, playbackBlocked(previous.command));
     }
@@ -9212,9 +9130,7 @@ private:
     QJsonArray queueBefore_;
     double queueChanged_ = longAgo;
     bool queueKnown_ = false;
-    QString trackClockKey_;
-    double trackClockPosition_ = 0, trackClockStamp_ = 0, trackClockDuration_ = 0;
-    bool trackClockKnown_ = false, trackClockPlaying_ = false, trackClockTrusted_ = false;
+    booth::TrackClock trackClock_;
     DjCursorScope* cursorScope_ = nullptr;
     StageToolTip* toolTip_ = nullptr;   // the window's one tooltip, for every widget in it
     QString originalTitle_, stateFile_, adminTokenFile_, fileError_, qrPath_, bookPath_, lastTrack_, lastRequest_, effectError_;

@@ -1,8 +1,8 @@
 """Every read of a network reply in the stage and its desk goes through
 replyBody, directly or through readBounded, and every reply released by its
-owner goes through dropReply (booth/stage/stage.cpp); the cover reader shared
-by the other booth modules (booth/stage/covers.h) and the song orbits that use
-it (booth/stage/song_orbits.cpp) follow the same rule. An aborted reply is
+owner goes through dropReply (booth/stage/covers.h), and so does every read in
+the cover reader there and in the song orbits (booth/stage/song_orbits.cpp).
+An aborted reply is
 closed, and reading it is a fault reported by Qt on the host's output
 ("QIODevice::read: device not open"). A handler that runs for a reply released
 by its owner reads such a closed reply, so dropReply cuts the reply's handlers
@@ -14,7 +14,7 @@ from pathlib import Path
 
 STAGE = Path(__file__).resolve().parents[1] / "stage"
 # Each file, and the file that defines the replyBody and dropReply it uses.
-SOURCES = {"stage.cpp": "stage.cpp", "covers.h": "covers.h", "song_orbits.cpp": "covers.h"}
+SOURCES = {"stage.cpp": "covers.h", "covers.h": "covers.h", "song_orbits.cpp": "covers.h"}
 
 
 def function_body(source, signature):

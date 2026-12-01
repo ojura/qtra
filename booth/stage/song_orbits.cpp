@@ -19,7 +19,7 @@
 // moves into its orbit and becomes a planet.
 //
 // Everything is read from the party's state file (booth/docs/stage.md, "State
-// file"): the playing song, its length and its playback clock, the queue with
+// file"): the playing song, its length and its playback clock (track_clock.h), the queue with
 // each entry's status, and the scene's palette. Covers are read from each
 // track's artUrl (covers.h). The module does not use the audio analysis.
 //
@@ -44,6 +44,7 @@
 #include "demo/text_fit.h"
 #include "formation.h"
 #include "scene_toggle.h"
+#include "track_clock.h"
 
 #include <QColor>
 #include <QDateTime>
@@ -131,9 +132,6 @@ struct Shape {
 // most stateBytes of it.
 constexpr qint64 stateReadMs = 250;
 constexpr qint64 stateBytes = 1024 * 1024;
-// The playback clock runs on from an observation for at most this long, the
-// time an observation stays valid (TrackClock in booth/stage/stage.cpp).
-constexpr double clockHoldsMs = 10000;
 // Covers are decoded at this size and drawn with mipmaps.
 constexpr int coverSide = 256;
 // The longest step of a frame's motion, so a pause in drawing does not make
@@ -467,7 +465,7 @@ public:
                 {QStringLiteral("sun"), QJsonObject{{QStringLiteral("key"), sun_.key}, {QStringLiteral("title"), sun_.title},
                     {QStringLiteral("cover"), sun_.cover}, {QStringLiteral("coverShown"), coverLevel(sun_.cover)},
                     {QStringLiteral("positionMs"), position()}, {QStringLiteral("lengthMs"), sun_.lengthMs},
-                    {QStringLiteral("playing"), sun_.playing}, {QStringLiteral("clockValid"), sun_.clockValid},
+                    {QStringLiteral("playing"), sun_.clock.playing()}, {QStringLiteral("clockValid"), sun_.clock.valid()},
                     {QStringLiteral("flash"), sun_.flash},
                     {QStringLiteral("screen"), QJsonArray{sun_.screen.x(), sun_.screen.y(), sun_.pixelRadius}}}},
                 {QStringLiteral("planets"), planets}, {QStringLiteral("comets"), comets}, {QStringLiteral("rings"), rings},
@@ -484,8 +482,9 @@ public:
 private:
     struct Sun {
         QString key, uri, title, cover, previousCover;
-        double lengthMs = 0, positionMs = 0, observedAt = 0;
-        bool playing = false, clockValid = false, known = false;
+        double lengthMs = 0;
+        bool known = false;
+        booth::TrackClock clock;
         Fade::Level change{true};   // the new cover over the previous one
         Fade::Level lit;            // the corona's strength: up while the song plays
         double flash = 1;           // the new song's ring, 1 once it has spread
@@ -497,6 +496,8 @@ private:
     // --- the party state -------------------------------------------------
 
     static QString text(const QJsonObject& o, const char* key) { return o.value(QLatin1String(key)).toString(); }
+    // A queue entry's identity: its occurrence's uid, else the request's id,
+    // its uri or its title.
     static QString trackKey(const QJsonObject& track)
     {
         for (const char* field : {"uid", "id", "uri", "title"})
@@ -523,44 +524,23 @@ private:
     }
 
     // The playing song and its clock, by the stage's rule for the clock
-    // (TrackClock in booth/stage/stage.cpp): the position runs on from the
-    // observation while the song plays and the observation is valid.
+    // (track_clock.h).
     void readSun(const QJsonObject& state)
     {
         const QJsonObject now = state.value(QStringLiteral("nowPlaying")).toObject();
-        const QJsonObject playback = state.value(QStringLiteral("playbackState")).toObject();
-        const QJsonObject spotify = state.value(QStringLiteral("spotify")).toObject();
-        const QString key = trackKey(now);
-        const double held = position();
+        const QString key = booth::TrackClock::keyOf(now);
         if (key != sun_.key) {
             if (!sun_.key.isEmpty() || !firstRead_) {
                 sun_.previousCover = sun_.cover; sun_.change = Fade::Level(false); sun_.flash = 0;
             }
-            sun_.key = key; sun_.positionMs = 0; sun_.clockValid = false;
+            sun_.key = key;
         }
         sun_.known = !key.isEmpty();
         sun_.title = text(now, "title"); sun_.uri = text(now, "uri"); sun_.cover = booth::coverUrl(now);
         sun_.lengthMs = std::max(0.0, now.value(QStringLiteral("durationMs")).toDouble());
-        const bool running = now.value(QStringLiteral("playing")).toBool() && !now.value(QStringLiteral("paused")).toBool()
-            && !now.value(QStringLiteral("buffering")).toBool() && !playback.value(QStringLiteral("paused")).toBool()
-            && !playback.value(QStringLiteral("buffering")).toBool();
-        const QJsonValue position = now.value(QStringLiteral("progressMs"));
-        const QJsonValue stamp = now.contains(QStringLiteral("observedAt")) ? now.value(QStringLiteral("observedAt")) : spotify.value(QStringLiteral("observedAt"));
-        const bool valid = sun_.known && position.isDouble() && std::isfinite(position.toDouble()) && position.toDouble() >= 0
-            && now.value(QStringLiteral("clockValid")).toBool(true) && playback.value(QStringLiteral("clockValid")).toBool(true)
-            && spotify.value(QStringLiteral("connected")).toBool(true)
-            && (!running || (stamp.isDouble() && stamp.toDouble() > 0 && stamp.toDouble() <= QDateTime::currentMSecsSinceEpoch()));
-        if (valid) {
-            sun_.positionMs = position.toDouble(); sun_.observedAt = stamp.toDouble(); sun_.playing = running; sun_.clockValid = true;
-        } else {
-            sun_.positionMs = held; sun_.playing = false; sun_.clockValid = false;
-        }
+        sun_.clock.update(now, state);
     }
-    double position() const
-    {
-        const double elapsed = sun_.playing ? std::clamp(double(QDateTime::currentMSecsSinceEpoch()) - sun_.observedAt, 0.0, clockHoldsMs) : 0;
-        return std::clamp(sun_.positionMs + elapsed, 0.0, std::max(sun_.positionMs, sun_.lengthMs));
-    }
+    double position() const { return sun_.clock.progress(); }
 
     // The queue's entries with status "queued" are planets in their order;
     // a request on its way (pending, sending, uncertain) is a comet.
@@ -740,7 +720,7 @@ private:
     void advanceSun(double dt)
     {
         sun_.change.advance(true, dt);
-        sun_.lit.advance(sun_.playing, dt);
+        sun_.lit.advance(sun_.clock.playing(), dt);
         sun_.flash = std::min(1.0, sun_.flash + dt / Shape::flashSeconds);
         if (sun_.change.shown()) sun_.previousCover.clear();
         sun_.at = centre_;
