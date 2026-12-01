@@ -121,7 +121,65 @@ async function fixture(options = {}) {
     skipToNext: async () => calls.push({action: 'next'}),
     pause: async () => { calls.push({action: 'wrapperPause'}); state.isPaused = true; },
     resume: async () => { calls.push({action: 'wrapperResume'}); state.isPaused = false; }};
-  const connect = {getActiveDevice: () => options.observedDevice || devices.find(device => device.is_active)};
+  let connectReads = 0;
+  const connect = {getActiveDevice: () => options.observedDevice || devices.find(device => device.is_active),
+    // The desktop client's Connect state, built by Spotify's rule: connecting
+    // while a transfer is listed, connected while a remote device is active,
+    // and not_connected otherwise.
+    getConnectState: () => {
+      if (options.onConnectRead) options.onConnectRead({options, internal, queue, syncQueue, read: ++connectReads});
+      const active = connect.getActiveDevice() || null;
+      const connecting = options.connectingDevice || null;
+      const state = {activeDevice: active, connectingDevice: connecting, devices,
+        connectionStatus: options.connectionStatus || (connecting ? 'connecting'
+          : active && !(active.isLocal ?? active.local) ? 'connected' : 'not_connected')};
+      return state;
+    }};
+  // options.desktopCore: the desktop client's player core. Its queue keeps
+  // {queueRevision, track, nextTracks, prevTracks}, each track inside
+  // contextTrack, and _contextPlayer answers AddToQueue and SetQueue with
+  // {error, reasons}. The core's entries are built from the same internal
+  // queue as the web fixture's, and a SetQueue maps them back.
+  const core = {revision: 7n, entries: new Map(), nextQueued: 0};
+  const coreEntry = item => {
+    if (!item) return item;
+    const entry = {contextTrack: {uid: item.uid, uri: item.uri,
+      metadata: {...(item.metadata || {}), ...(item.hidden_in_queue ? {hidden: 'true'} : {})}},
+      provider: item.provider || 'context', removed: [], blocked: []};
+    core.entries.set(entry, item);
+    return entry;
+  };
+  if (options.desktopCore) {
+    api._queue.getInternalQueue = () => {
+      if (options.onInternalRead) options.onInternalRead({internal, queue, state, raw, core, read: ++internalReads});
+      return {queueRevision: core.revision, track: coreEntry(internal.current_track),
+        nextTracks: internal.next_items.map(coreEntry), prevTracks: internal.previous_items.map(coreEntry)};
+    };
+    api._contextPlayer = {
+      addToQueue: async message => {
+        calls.push({action: 'coreAddToQueue', uri: message.track?.uri, uid: message.track?.uid,
+          logged: typeof message.loggingParams?.commandInitiatedTime?.value});
+        if (options.onCoreAdd) return options.onCoreAdd({message, internal, queue, state, syncQueue, core, options});
+        const added = {uid: 'q' + core.nextQueued++, uri: message.track.uri, provider: 'queue', type: 'track', metadata: {}};
+        const last = internal.next_items.map(item => item.provider).lastIndexOf('queue');
+        internal.next_items.splice(last + 1, 0, added);
+        syncQueue();
+        return {error: 0, reasons: ''};
+      },
+      setQueue: async message => {
+        calls.push({action: 'coreSetQueue', revision: String(message.queueRevision),
+          next: plain(message.nextTracks.map(entry => entry.contextTrack.uid)),
+          previous: plain(message.prevTracks.map(entry => entry.contextTrack.uid)),
+          logged: typeof message.loggingParams?.commandInitiatedTime?.value});
+        if (options.onCoreSetQueue) return options.onCoreSetQueue({message, internal, queue, state, syncQueue, core});
+        assert.equal(message.queueRevision, core.revision);
+        internal.next_items = message.nextTracks.map(entry => core.entries.get(entry));
+        internal.previous_items = message.prevTracks.map(entry => core.entries.get(entry));
+        core.revision += 1n;
+        syncQueue();
+        return {error: 0, reasons: ''};
+      }};
+  }
   const map = new Map([[Symbol('PlayerAPI'), api], [Symbol('ConnectDevicesAPI'), connect]]);
   const registry = {_map: map, resolve: symbol => map.get(symbol)};
   // options.desktop: the desktop app, whose address stays /index.html while its
@@ -175,7 +233,7 @@ async function fixture(options = {}) {
     }};
   const ready = await vm.runInNewContext(bridgeSource, context);
   assert.equal(ready.ready, true);
-  return {bridge: window.__laricsDJ, calls, raw, state, devices, harmony, api, manager, queue, internal, syncQueue,
+  return {bridge: window.__laricsDJ, calls, raw, state, devices, harmony, api, manager, queue, internal, syncQueue, core, connect, options,
     lastQueuePayload: () => lastQueuePayload,
     advance: milliseconds => { clock += milliseconds; }, catalogue, showSearch, location, router, timerCalls, skipCalls,
     enqueueRunnerCalls, wrapperAddCalls: () => wrapperAddCalls, localActivations: () => localActivations};
@@ -915,35 +973,45 @@ await web.bridge.control('next');
 assert.deepEqual(web.calls, [{action: 'next'}]);
 ''')
 
-    def test_desktop_set_paused_targets_the_active_local_player_and_confirms_state(self):
+    def test_desktop_set_paused_targets_the_active_local_or_remote_device_and_confirms_state(self):
         self.run_js(r'''
 const local = {id: 'local_device', name: 'Desk', type: 'computer', isLocal: true, isActive: true};
-// The desktop client's actual page host also ends in spotify.com.
-const f = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, observedDevice: local});
-for (const paused of [true, false]) {
-  const result = await f.bridge.setPaused(paused, 'occurrence-a', 'local_device');
-  assert.equal(result.ok, true, JSON.stringify(result));
-  assert.equal(result.changed, true);
-  assert.equal(result.paused, paused);
-  assert.equal(result.device.id, 'local_device');
-  assert.equal(result.status.playbackState.source, 'player-api');
-  assert.equal(result.status.nowPlaying.uid, 'occurrence-a');
-  assert.equal(result.status.nowPlaying.paused, paused);
-  assert.equal(result.status.nowPlaying.clockValid, true);
-}
-assert.deepEqual(f.calls, [{action: 'wrapperPause'}, {action: 'wrapperResume'}]);
-for (const paused of [true, false]) {
-  const idle = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, observedDevice: local, state: {isPaused: paused}});
-  const result = await idle.bridge.setPaused(paused, 'occurrence-a', 'local_device');
-  assert.equal(result.ok, true); assert.equal(result.changed, false); assert.equal(idle.calls.length, 0);
+const phone = {id: 'phone', name: 'Phone', type: 'smartphone', isLocal: false, isActive: true};
+// The desktop client's core sends PlayerAPI's commands to the active Connect
+// device, so the same path serves this computer and a remote device.
+for (const device of [local, phone]) {
+  // The desktop client's actual page host also ends in spotify.com.
+  const f = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, observedDevice: device});
+  for (const paused of [true, false]) {
+    const result = await f.bridge.setPaused(paused, 'occurrence-a', device.id);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.changed, true);
+    assert.equal(result.paused, paused);
+    assert.equal(result.device.id, device.id);
+    assert.equal(result.device.isLocal, device.isLocal);
+    assert.equal(result.status.playbackState.source, 'player-api');
+    assert.equal(result.status.nowPlaying.uid, 'occurrence-a');
+    assert.equal(result.status.nowPlaying.paused, paused);
+    assert.equal(result.status.nowPlaying.clockValid, true);
+  }
+  assert.deepEqual(f.calls, [{action: 'wrapperPause'}, {action: 'wrapperResume'}]);
+  for (const paused of [true, false]) {
+    const idle = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, observedDevice: device, state: {isPaused: paused}});
+    const result = await idle.bridge.setPaused(paused, 'occurrence-a', device.id);
+    assert.equal(result.ok, true); assert.equal(result.changed, false); assert.equal(idle.calls.length, 0);
+  }
 }
 ''')
 
-    def test_desktop_set_paused_refuses_remote_mismatched_or_restricted_targets_without_dispatch(self):
+    def test_desktop_set_paused_refuses_transfers_unreachable_mismatched_or_restricted_targets_without_dispatch(self):
         self.run_js(r'''
 const local = {id: 'local_device', name: 'Desk', type: 'computer', isLocal: true, isActive: true};
+const phone = {id: 'phone', name: 'Phone', type: 'smartphone', isLocal: false, isActive: true};
 for (const [options, expectedUid, expectedDevice, pattern] of [
-  [{observedDevice: {id: 'phone', name: 'Phone', type: 'smartphone', isLocal: false, isActive: true}}, 'occurrence-a', 'phone', /not the active playback device/],
+  [{observedDevice: phone, connectingDevice: {id: 'speaker', name: 'Speaker', isLocal: false}}, 'occurrence-a', 'phone', /moving playback to another device/],
+  [{observedDevice: phone, connectionStatus: 'not_connected'}, 'occurrence-a', 'phone', /not connected to the active remote device/],
+  [{observedDevice: {...phone, isDisabled: true}}, 'occurrence-a', 'phone', /is disabled/],
+  [{observedDevice: {...phone, isActive: false}}, 'occurrence-a', 'phone', /does not report an active playback device/],
   [{observedDevice: local}, 'occurrence-a', 'other-device', /differs from the expected/],
   [{observedDevice: local}, 'occurrence-b', 'local_device', /occurrence changed/],
   [{observedDevice: local, state: {restrictions: {canPause: false}}}, 'occurrence-a', 'local_device', /disallows pause/],
@@ -966,7 +1034,7 @@ assert.equal(unconfirmed.dispatched, true);
 assert.deepEqual(cancelled.calls, [{action: 'cancelledPause'}]);
 ''')
 
-    def test_desktop_skip_confirms_next_previous_and_restart_on_the_local_player(self):
+    def test_desktop_skip_confirms_next_previous_and_restart_on_the_active_device(self):
         self.run_js(r'''
 const local = {id: 'local_device', name: 'Desk', type: 'computer', isLocal: true, isActive: true};
 const next = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, observedDevice: local});
@@ -999,11 +1067,156 @@ for (const [direction, restrictions] of [['next', {canSkipNext: false}],
   assert.match(result.error, /disallows the requested skip/);
   assert.equal(result.dispatched, false); assert.equal(f.calls.length, 0);
 }
-const remote = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false,
+const phone = {id: 'phone', name: 'Phone', type: 'smartphone', isLocal: false, isActive: true};
+const remote = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, observedDevice: phone});
+remote.api.skipToNext = async () => {
+  remote.calls.push({action: 'desktopNext'}); remote.state.item = queuedTrack('after', 'c'); remote.state.positionAsOfTimestamp = 0; };
+const forwarded = await remote.bridge.skip('next', 'occurrence-a', 'phone');
+assert.equal(forwarded.ok, true, JSON.stringify(forwarded));
+assert.equal(forwarded.device.id, 'phone'); assert.equal(forwarded.device.isLocal, false);
+assert.equal(forwarded.transport, 'desktop'); assert.deepEqual(remote.calls, [{action: 'desktopNext'}]);
+for (const options of [{connectionStatus: 'not_connected'}, {connectingDevice: {id: 'speaker', isLocal: false}}]) {
+  const unreachable = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, observedDevice: phone, ...options});
+  const refused = await unreachable.bridge.skip('next', 'occurrence-a', 'phone');
+  assert.match(refused.error, /not connected to the active remote device|moving playback/);
+  assert.equal(refused.dispatched, false); assert.equal(unreachable.calls.length, 0);
+}
+''')
+
+    def test_status_states_the_write_path_and_its_reason(self):
+        self.run_js(r'''
+const desktop = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false,
   observedDevice: {id: 'phone', name: 'Phone', type: 'smartphone', isLocal: false, isActive: true}});
-const refused = await remote.bridge.skip('next', 'occurrence-a', 'phone');
-assert.match(refused.error, /not the active playback device/);
-assert.equal(refused.dispatched, false); assert.equal(remote.calls.length, 0);
+const fromDesktop = await desktop.bridge.status();
+assert.equal(fromDesktop.control.writes, 'desktop');
+assert.match(fromDesktop.control.reason, /player core sends each command to the active Connect device/);
+assert.equal(fromDesktop.playbackState.source, 'player-api');
+assert.equal(fromDesktop.playbackState.device.id, 'phone');
+const harmony = await fixture();
+const fromHarmony = await harmony.bridge.status();
+assert.equal(fromHarmony.control.writes, 'harmony');
+assert.match(fromHarmony.control.reason, /Harmony/);
+const web = await fixture({withHarmony: false});
+const fromWeb = await web.bridge.status();
+assert.equal(fromWeb.control.writes, null);
+assert.match(fromWeb.control.reason, /refuses queue and transport commands/);
+''')
+
+    def test_desktop_enqueue_adds_through_the_core_to_the_active_device_and_confirms_its_uid(self):
+        self.run_js(r'''
+const local = {id: 'local_device', name: 'Desk', type: 'computer', isLocal: true, isActive: true};
+const phone = {id: 'phone', name: 'Phone', type: 'smartphone', isLocal: false, isActive: true};
+const uri = 'spotify:track:' + 'n'.repeat(22);
+for (const device of [local, phone]) {
+  const f = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, desktopCore: true, observedDevice: device,
+    queued: [queuedTrack('q-earlier', 'e')], context: [{...queuedTrack('ctx-1', 'c'), provider: 'context'}]});
+  const result = await f.bridge.enqueue(uri, 'desktop-request');
+  assert.deepEqual(plain(result), {queued: true, uri, requestId: 'desktop-request', uid: 'q0'}, JSON.stringify(result));
+  // One AddToQueue with the message Spotify's own Add to queue sends for one
+  // track, and the public wrapper is not used.
+  assert.deepEqual(f.calls, [{action: 'coreAddToQueue', uri, uid: undefined, logged: 'bigint'}]);
+  assert.equal(f.wrapperAddCalls(), 0);
+  assert.deepEqual(f.queue.queued.map(item => item.uid), ['q-earlier', 'q0']);
+  // The kept outcome answers the same ID again without a second command.
+  assert.deepEqual(await f.bridge.enqueue(uri, 'desktop-request'), result);
+  assert.equal(f.calls.length, 1);
+}
+''')
+
+    def test_desktop_enqueue_refuses_before_dispatch_and_reports_core_refusals_as_sent(self):
+        self.run_js(r'''
+const local = {id: 'local_device', name: 'Desk', type: 'computer', isLocal: true, isActive: true};
+const phone = {id: 'phone', name: 'Phone', type: 'smartphone', isLocal: false, isActive: true};
+const uri = 'spotify:track:' + 'n'.repeat(22);
+const desktop = options => fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, desktopCore: true,
+  observedDevice: local, ...options});
+for (const [options, prepare, pattern] of [
+  [{}, f => { delete f.api._contextPlayer; }, /awaitable, targeted queue-addition/],
+  [{state: {restrictions: {disallowAddToQueueReasons: ['ad_playing']}}}, null, /forbids queue additions/],
+  [{observedDevice: phone, connectingDevice: {id: 'speaker', isLocal: false}}, null, /moving playback/],
+  [{observedDevice: phone, connectionStatus: 'not_connected'}, null, /not connected to the active remote device/],
+  // The active device changes between the first and the last read.
+  [{onConnectRead: ({read, options}) => { if (read === 2) options.observedDevice = phone; }}, null, /device changed before queue-addition dispatch/],
+  // Someone adds to the queue while the bridge checks it.
+  [{onInternalRead: ({internal, queue, read}) => { if (read === 1) {
+    internal.next_items.unshift(queuedTrack('manual-add', 'm'));
+    queue.queued = internal.next_items.filter(item => item.provider === 'queue'); } }}, null, /explicit queue changed/],
+]) {
+  const f = await desktop(options);
+  if (prepare) prepare(f);
+  const result = await f.bridge.enqueue(uri, 'refused-before');
+  assert.match(result.error, pattern, JSON.stringify(result));
+  assert.equal(result.dispatched, false);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.bridge.operations.has('refused-before'), false);
+}
+// The core's refusal, a malformed answer and an addition that does not show up
+// are sent commands: their outcome is kept and the command is not repeated.
+for (const [answer, pattern] of [[{error: 1, reasons: 'forbidden'}, /did not accept the queue addition \(code 1, forbidden\)/],
+    [undefined, /did not accept the queue addition/], [{error: 0, reasons: ''}, /was not confirmed/]]) {
+  const f = await desktop({onCoreAdd: () => answer});
+  const result = await f.bridge.enqueue(uri, 'sent-once');
+  assert.match(result.error, pattern, JSON.stringify(result));
+  assert.equal(result.dispatched, true);
+  assert.deepEqual(await f.bridge.enqueue(uri, 'sent-once'), result);
+  assert.equal(f.calls.length, 1);
+}
+// A device change after the dispatch leaves the addition uncertain.
+const moved = await desktop({onCoreAdd: ({options, internal, syncQueue}) => {
+  internal.next_items.unshift({...queuedTrack('q0', 'n'), uri}); syncQueue(); options.observedDevice = phone;
+  return {error: 0, reasons: ''}; }});
+const uncertain = await moved.bridge.enqueue(uri, 'moved-after');
+assert.match(uncertain.error, /device changed before the queue addition was confirmed/);
+assert.equal(uncertain.dispatched, true);
+''')
+
+    def test_desktop_reorder_and_move_send_one_revision_checked_set_queue(self):
+        self.run_js(r'''
+const phone = {id: 'phone', name: 'Phone', type: 'smartphone', isLocal: false, isActive: true};
+const context = [{...queuedTrack('ctx-1', 'c'), provider: 'context'}, {...queuedTrack('ctx-hidden', 'd'), provider: 'context', hidden_in_queue: true}];
+const queued = [queuedTrack('q-one', 'e'), queuedTrack('q-two', 'f'), queuedTrack('q-three', 'g')];
+const f = await fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, desktopCore: true, observedDevice: phone,
+  queued, context});
+const result = await f.bridge.reorderQueue(['q-three', 'q-one', 'q-two'], ['q-one', 'q-two', 'q-three'], 'occurrence-a', 'phone');
+assert.equal(result.ok, true, JSON.stringify(result));
+assert.equal(result.moved, true); assert.equal(result.device.id, 'phone');
+assert.deepEqual(plain(result.status.queue.filter(item => item.source === 'queue').map(item => item.uid)), ['q-three', 'q-one', 'q-two']);
+// One SetQueue with the observed revision. The context items, the hidden item
+// and the history keep their places, and the core gets its own entries back.
+assert.deepEqual(f.calls, [{action: 'coreSetQueue', revision: '7', next: ['q-three', 'q-one', 'q-two', 'ctx-1', 'ctx-hidden'],
+  previous: ['previous'], logged: 'bigint'}]);
+const move = await f.bridge.moveQueue('q-two', 'q-three', ['q-three', 'q-one', 'q-two']);
+assert.equal(move.ok, true, JSON.stringify(move)); assert.equal(move.moved, true);
+assert.equal(f.calls.at(-1).revision, '8');
+assert.deepEqual(f.calls.at(-1).next, ['q-two', 'q-three', 'q-one', 'ctx-1', 'ctx-hidden']);
+const noop = await f.bridge.reorderQueue(['q-two', 'q-three', 'q-one'], ['q-two', 'q-three', 'q-one'], 'occurrence-a', 'phone');
+assert.equal(noop.ok, true); assert.equal(noop.moved, false); assert.equal(f.calls.length, 2);
+''')
+
+    def test_desktop_reorder_refuses_changes_and_restrictions_and_reports_core_refusal_as_sent(self):
+        self.run_js(r'''
+const local = {id: 'local_device', name: 'Desk', type: 'computer', isLocal: true, isActive: true};
+const queued = [queuedTrack('q-one', 'e'), queuedTrack('q-two', 'f')];
+const desktop = options => fixture({hostname: 'xpui.app.spotify.com', withHarmony: false, desktopCore: true,
+  observedDevice: local, queued, ...options});
+for (const [options, prepare, pattern] of [
+  [{}, f => { delete f.api._contextPlayer; }, /revision-checked, targeted queue change/],
+  [{state: {restrictions: {disallowSetQueueReasons: ['restricted']}}}, null, /forbids queue changes/],
+  [{onInternalRead: ({core, read}) => { if (read === 2) core.revision += 1n; }}, null, /revision or current occurrence changed/],
+  [{onConnectRead: ({read, options}) => { if (read === 2) options.observedDevice = {id: 'phone', isLocal: false, isActive: true}; }},
+    null, /device changed before queue dispatch/],
+]) {
+  const f = await desktop(options);
+  if (prepare) prepare(f);
+  const result = await f.bridge.reorderQueue(['q-two', 'q-one'], ['q-one', 'q-two'], 'occurrence-a', 'local_device');
+  assert.match(result.error, pattern, JSON.stringify(result));
+  assert.equal(result.dispatched, false);
+  assert.equal(f.calls.length, 0);
+}
+const refused = await desktop({onCoreSetQueue: () => ({error: 3, reasons: 'revision_mismatch'})});
+const result = await refused.bridge.reorderQueue(['q-two', 'q-one'], ['q-one', 'q-two'], 'occurrence-a', 'local_device');
+assert.match(result.error, /did not accept the queue change \(code 3, revision_mismatch\)/);
+assert.equal(result.dispatched, true); assert.equal(refused.calls.length, 1);
 ''')
 
     def test_raw_track_identity_and_existing_queue_idempotence_survive_reload(self):

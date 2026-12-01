@@ -2,7 +2,7 @@
   // A page that already has a bridge of this version keeps it, so a change to
   // this file reaches a page that is already bridged when bridgeVersion
   // changes or when the page loads again.
-  const bridgeVersion = 19;
+  const bridgeVersion = 20;
   if (window.__laricsDJ?.version === bridgeVersion) return {ready: true};
   if (!/spotify\.com$/.test(location.hostname) && !location.hostname.includes('xpui')) {
     return {ready: false, error: 'Waiting for the Spotify client.'};
@@ -49,11 +49,25 @@
   // The desktop client's page is xpui.app.spotify.com, and only the web
   // player (such as open.spotify.com) is a browser controller.
   const browserController = /spotify\.com$/.test(location.hostname) && !location.hostname.includes('xpui');
-  // The desktop client does not have a Harmony controller, and its PlayerAPI
-  // controls the client's own player. setPaused and skip, the transport
-  // commands that check the occurrence, send a command there only while that
-  // local player is the active device (localTarget).
+  // The desktop client does not have a Harmony controller. Its PlayerAPI and
+  // its queue send each command to the client's player core (the ContextPlayer
+  // service behind player._contextPlayer). The core applies the command to the
+  // active Connect device, this computer or a remote one, and PlayerAPI shows
+  // that device's state. Spotify's own Pause, Next and Add to queue controls
+  // in this page make the same calls, also while the page shows "Playing on"
+  // another device. The core answers each command with {error, reasons}, and
+  // error 0 means OK. The desktop path sends every queue and transport command
+  // to the device given by desktopTarget.
   const desktopTransport = !browserController && !harmony;
+  // control states how this page sends queue and transport commands and why;
+  // status() publishes it, and every command takes its path from
+  // desktopTransport and harmony as control does.
+  const control = desktopTransport
+    ? {writes: 'desktop', reason: "The desktop client's player core sends each command to the active Connect device, "
+        + 'this computer or a remote one, and shows that device\'s state.'}
+    : harmony
+      ? {writes: 'harmony', reason: "The web player's Connect controller (Harmony) sends each command to the active device by its ID."}
+      : {writes: null, reason: 'The web player does not have a Connect controller (Harmony), so it refuses queue and transport commands.'};
 
   const number = (...values) => values.find(value => typeof value === 'number' && Number.isFinite(value));
   const deviceInfo = device => device ? {id: device.id, name: device.name, type: device.type,
@@ -66,10 +80,21 @@
     if (harmony?._hasFakeState) throw new Error('Spotify is showing synthetic local state; reconnect to the active player first.');
   }
 
-  async function localTarget() {
-    const active = typeof connectDevices?.getActiveDevice === 'function' ? await connectDevices.getActiveDevice() : null;
-    if (!active?.id || !(active.isLocal ?? active.local) || active.isActive === false || active.is_active === false) {
-      throw new Error('The desktop Spotify player is not the active playback device.');
+  // desktopTarget returns the active Connect device as the desktop client's
+  // core reports it. The core marks its own device active when no device is
+  // active, sets connectionStatus to 'connected' only while a remote device is
+  // active, and lists a transfer in progress as connectingDevice. A command
+  // sent during a transfer could reach either device, so it is refused.
+  async function desktopTarget() {
+    const state = typeof connectDevices?.getConnectState === 'function' ? await connectDevices.getConnectState() : null;
+    const active = state?.activeDevice;
+    if (!active?.id || active.isActive === false || active.is_active === false) {
+      throw new Error('The desktop Spotify client does not report an active playback device.');
+    }
+    if (state.connectingDevice) throw new Error('Spotify is moving playback to another device; observe it again after the transfer.');
+    if (active.isDisabled === true) throw new Error('The active Spotify device is disabled.');
+    if (!(active.isLocal ?? active.local) && state.connectionStatus !== 'connected') {
+      throw new Error('The desktop Spotify client is not connected to the active remote device.');
     }
     return active;
   }
@@ -84,6 +109,41 @@
       throw new Error('The active Spotify device cannot be controlled and observed from this controller.');
     }
     return active[0];
+  }
+
+  // writeTarget is the device that receives this page's queue and transport
+  // commands, and observedSource is the playback state that confirms them.
+  const writeTarget = desktopTransport ? desktopTarget : activeTarget;
+  const observedSource = desktopTransport ? 'player-api' : 'harmony';
+
+  // internalQueue returns the player's internal queue in the web player's
+  // form: {revision, current_track, next_items, previous_items}, with uid,
+  // uri, provider and hidden_in_queue on each item. The desktop core keeps
+  // {queueRevision, track, nextTracks, prevTracks}, each track inside
+  // contextTrack, and its convertQueueState leaves out an item whose metadata
+  // has hidden 'true' or that was removed by the age restriction filter. Its
+  // items are converted, and each keeps the core's own object in `entry`, so
+  // a queue command sends the core's objects back unchanged.
+  function internalQueue() {
+    const value = player._queue.getInternalQueue();
+    if (!desktopTransport || !value) return value;
+    const item = entry => entry ? {uid: entry.contextTrack?.uid, uri: entry.contextTrack?.uri, provider: entry.provider,
+      hidden_in_queue: entry.contextTrack?.metadata?.hidden === 'true'
+        || (Array.isArray(entry.removed) && entry.removed.includes('age_restriction_filtered')), entry} : entry;
+    return {revision: value.queueRevision === undefined || value.queueRevision === null ? null : String(value.queueRevision),
+      current_track: item(value.track),
+      next_items: Array.isArray(value.nextTracks) ? value.nextTracks.map(item) : null,
+      previous_items: Array.isArray(value.prevTracks) ? value.prevTracks.map(item) : null};
+  }
+
+  // The logging parameters that Spotify's own player calls attach to a core
+  // command, and the check of the core's answer.
+  const commandLogging = () => ({commandInitiatedTime: {value: BigInt(Date.now())}});
+  function requireCoreOk(answer, what) {
+    if (answer?.error !== 0) {
+      const detail = typeof answer?.error === 'number' ? ` (code ${answer.error}${answer.reasons ? ', ' + answer.reasons : ''})` : '';
+      throw new Error(`Spotify's player core did not accept ${what}${detail}; inspect the actual queue and player.`);
+    }
   }
 
   function normalize(item) {
@@ -165,8 +225,13 @@
       }
       const queueApi = player._queue;
       const manager = queueApi?._queueManager;
-      if (typeof queueApi?.getInternalQueue !== 'function' || typeof manager?.setInternalPlayerQueue !== 'function'
-          || typeof harmony?.getCurrentState !== 'function') {
+      const desktop = desktopTransport;
+      // The web player changes the queue through Harmony's queue manager with
+      // the device's ID; the desktop client sends SetQueue to its core, which
+      // applies it to the active device. Both commands carry the revision.
+      if (typeof queueApi?.getInternalQueue !== 'function'
+          || (desktop ? typeof player._contextPlayer?.setQueue !== 'function' || typeof player.getState !== 'function'
+            : typeof manager?.setInternalPlayerQueue !== 'function' || typeof harmony?.getCurrentState !== 'function')) {
         throw new Error('Spotify does not have a revision-checked, targeted queue change connection.');
       }
       const identity = item => [item?.uid, item?.uri];
@@ -174,7 +239,7 @@
         !!item.hidden_in_queue, item.metadata?.is_queued]);
       const explicit = items => items.filter(item => item.provider === 'queue' && !item.hidden_in_queue);
       const internal = () => {
-        const value = queueApi.getInternalQueue();
+        const value = internalQueue();
         if (!value || value.revision === undefined || value.revision === null
             || !Array.isArray(value.next_items) || !Array.isArray(value.previous_items)
             || !validUid(value.current_track?.uid) || !value.current_track?.uri) {
@@ -182,7 +247,7 @@
         }
         return value;
       };
-      const target = deviceInfo(await activeTarget());
+      const target = deviceInfo(await writeTarget());
       if (expectedDeviceId !== undefined && target.id !== expectedDeviceId) {
         throw new Error('The active Spotify device differs from the expected reorder device.');
       }
@@ -198,7 +263,7 @@
       const originalNext = signature(next);
       const originalPrevious = signature(previous);
       const checkStatus = status => {
-        if (status.playbackState.source !== 'harmony') throw new Error('The active Spotify device does not have a complete playback clock.');
+        if (status.playbackState.source !== observedSource) throw new Error('The active Spotify device does not have a complete playback clock.');
         if (status.playbackState.device && status.playbackState.device.id !== target.id) {
           throw new Error('The observed Spotify device changed during the queue change.');
         }
@@ -228,11 +293,11 @@
       const desiredUids = explicit(next).map(item => item.uid);
       const desiredNext = signature(next);
 
-      const raw = await harmony.getCurrentState();
-      if (!same(identity(raw?.track_window?.current_track), current)) {
+      const playing = desktop ? player.getState()?.item : (await harmony.getCurrentState())?.track_window?.current_track;
+      if (!same(identity(playing), current)) {
         throw new Error('The current Spotify occurrence changed before queue dispatch.');
       }
-      if ((await activeTarget()).id !== target.id) throw new Error('The active Spotify device changed before queue dispatch.');
+      if ((await writeTarget()).id !== target.id) throw new Error('The active Spotify device changed before queue dispatch.');
       ensureActualState();
       const checkUnchanged = () => {
         const latest = internal();
@@ -243,13 +308,14 @@
         }
       };
       checkUnchanged();
-      if (manager._currentPlayerState?.restrictions?.disallow_set_queue_reasons?.length) {
+      if (desktop ? player.getState()?.restrictions?.disallowSetQueueReasons?.length
+          : manager._currentPlayerState?.restrictions?.disallow_set_queue_reasons?.length) {
         throw new Error('The active Spotify device currently forbids queue changes.');
       }
       if (same(desiredUids, expectedQueuedUids)) {
         const status = await bridge.status();
         checkStatus(status);
-        if ((await activeTarget()).id !== target.id) throw new Error('The active Spotify device changed before the queue no-op was confirmed.');
+        if ((await writeTarget()).id !== target.id) throw new Error('The active Spotify device changed before the queue no-op was confirmed.');
         ensureActualState();
         checkUnchanged();
         if (!same(status.queue.filter(item => item.source === 'queue').map(item => item.uid), expectedQueuedUids)) {
@@ -257,17 +323,25 @@
         }
         return {ok: true, ...resultFields, moved: false, device: target, status};
       }
-      // Call the queue manager behind the UI directly, because the public
-      // reorder wrapper does not return the manager's promise. The call keeps
-      // the server's revision check (ignoreRevision: false) and sends the
-      // change to the active device by its ID.
+      // Call the queue manager or the core behind the UI directly, because
+      // the public reorder wrappers do not return its answer. The web player's
+      // call keeps the server's revision check (ignoreRevision: false) and
+      // sends the change to the active device by its ID. The desktop core's
+      // SetQueue carries the revision, as Spotify's own reorder does, and the
+      // core applies it to the active device.
+      const coreCommand = desktop ? {nextTracks: next.map(item => item.entry), prevTracks: previous.map(item => item.entry),
+        queueRevision: BigInt(revision), loggingParams: commandLogging()} : null;
       dispatched = true;
-      const accepted = await manager.setInternalPlayerQueue({revision, next_items: next, previous_items: previous},
-        target.id, {ignoreRevision: false});
-      if (accepted === false) throw new Error('Spotify did not accept the queue change for the active device.');
+      if (desktop) {
+        requireCoreOk(await player._contextPlayer.setQueue(coreCommand), 'the queue change');
+      } else {
+        const accepted = await manager.setInternalPlayerQueue({revision, next_items: next, previous_items: previous},
+          target.id, {ignoreRevision: false});
+        if (accepted === false) throw new Error('Spotify did not accept the queue change for the active device.');
+      }
       const deadline = Date.now() + 8000;
       while (Date.now() < deadline) {
-        if ((await activeTarget()).id !== target.id) throw new Error('The active Spotify device changed before the queue change was confirmed.');
+        if ((await writeTarget()).id !== target.id) throw new Error('The active Spotify device changed before the queue change was confirmed.');
         const status = await bridge.status();
         checkStatus(status);
         const observed = internal();
@@ -369,6 +443,7 @@
         explicitQueueComplete: true,
         playbackState: {source: useRaw ? 'harmony' : 'player-api', paused, buffering, clockValid,
           positionMs: position, sourceTimestamp, device: deviceInfo(device)},
+        control: {...control},
         observedAt: stamp
       };
     },
@@ -469,32 +544,39 @@
         const identity = item => [item?.uid, item?.uri];
         const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
         const queueApi = player._queue, manager = queueApi?._queueManager;
+        const desktop = desktopTransport;
         let before, target;
         try {
           ensureActualState();
-          if (typeof manager?.addToQueue !== 'function' || typeof queueApi?.getInternalQueue !== 'function'
-              || typeof harmony?.getCurrentState !== 'function' || !manager._currentPlayerState) {
+          // The web player adds through Harmony's queue manager with the
+          // device's ID; the desktop client sends AddToQueue to its core,
+          // which adds to the active device's queue.
+          if (typeof queueApi?.getInternalQueue !== 'function'
+              || (desktop ? typeof player._contextPlayer?.addToQueue !== 'function' || typeof player.getState !== 'function'
+                : typeof manager?.addToQueue !== 'function' || typeof harmony?.getCurrentState !== 'function'
+                  || !manager._currentPlayerState)) {
             throw new Error('Spotify does not have an awaitable, targeted queue-addition connection.');
           }
-          target = deviceInfo(await activeTarget());
+          target = deviceInfo(await writeTarget());
           if (browserController && target.isLocal) throw new Error('Queue additions require the active standalone Spotify device.');
           before = await player.getQueue();
           if (!before || !Array.isArray(before.queued)) throw new Error('Spotify has not supplied its current explicit queue.');
           if (!validUid(before.current?.uid) || !before.current?.uri) throw new Error('Spotify has not identified the current occurrence for the queue addition.');
           const observed = await bridge.status();
-          if (observed.playbackState.source !== 'harmony' || observed.playbackState.device?.id !== target.id
+          if (observed.playbackState.source !== observedSource || observed.playbackState.device?.id !== target.id
               || !same(identity(observed.nowPlaying), identity(before.current))) {
             throw new Error('The actual Spotify occurrence or device changed before the queue addition.');
           }
-          if ((await activeTarget()).id !== target.id) throw new Error('The active Spotify device changed before queue-addition dispatch.');
+          if ((await writeTarget()).id !== target.id) throw new Error('The active Spotify device changed before queue-addition dispatch.');
           ensureActualState();
-          const latest = queueApi.getInternalQueue();
+          const latest = internalQueue();
           const queued = latest?.next_items?.filter(item => item.provider === 'queue' && !item.hidden_in_queue);
           if (!same(identity(latest?.current_track), identity(before.current)) || !Array.isArray(queued)
               || !same(queued.map(identity), before.queued.map(identity))) {
             throw new Error('The Spotify current occurrence or explicit queue changed before queue-addition dispatch.');
           }
-          if (manager._currentPlayerState?.restrictions?.disallow_add_to_queue_reasons?.length) {
+          if (desktop ? player.getState()?.restrictions?.disallowAddToQueueReasons?.length
+              : manager._currentPlayerState?.restrictions?.disallow_add_to_queue_reasons?.length) {
             throw new Error('The active Spotify device currently forbids queue additions.');
           }
         } catch (error) {
@@ -505,16 +587,23 @@
         const previousUids = new Set(before.queued.map(t => t.uid));
         previousUids.add(initialCurrentUid);
         try {
-          // The public wrapper does not return the manager's promise and does
-          // not pass a device. Await the manager's command and send it to the
-          // observed playback device.
-          const accepted = await manager.addToQueue([uri], target.id);
-          if (accepted === false) throw new Error('Spotify did not acknowledge the queue addition; inspect its actual queue.');
+          // The public wrappers do not return the answer of the manager or the
+          // core, and the web player's wrapper does not pass a device. Await
+          // the manager's command, sent to the observed playback device, or
+          // the core's AddToQueue, the message that Spotify's own Add to queue
+          // sends for one track.
+          if (desktop) {
+            requireCoreOk(await player._contextPlayer.addToQueue({track: {uri}, loggingParams: commandLogging()}),
+              'the queue addition');
+          } else {
+            const accepted = await manager.addToQueue([uri], target.id);
+            if (accepted === false) throw new Error('Spotify did not acknowledge the queue addition; inspect its actual queue.');
+          }
           const deadline = Date.now() + 6000;
           while (Date.now() < deadline) {
             ensureActualState();
             const after = await player.getQueue();
-            if ((await activeTarget()).id !== target.id) throw new Error('The active Spotify device changed before the queue addition was confirmed.');
+            if ((await writeTarget()).id !== target.id) throw new Error('The active Spotify device changed before the queue addition was confirmed.');
             ensureActualState();
             if (!after || !Array.isArray(after.queued)) throw new Error('Spotify returned an incomplete queue after the addition.');
             const matching = after.queued.filter(t => t.uri === uri);
@@ -567,11 +656,10 @@
               || typeof player._queue?.getInternalQueue !== 'function') {
           throw new Error('Spotify does not have a targeted, occurrence-checked playback connection.');
         }
-        const readTarget = desktop ? localTarget : activeTarget;
-        const target = deviceInfo(await readTarget());
+        const target = deviceInfo(await writeTarget());
         if (target.id !== expectedDeviceId) throw new Error('The active Spotify device differs from the expected playback device.');
         let uri;
-        const source = desktop ? 'player-api' : 'harmony';
+        const source = observedSource;
         const checkStatus = (status, admission = false) => {
           const playback = status?.playbackState, current = status?.nowPlaying;
           if (playback?.source !== source || typeof playback.paused !== 'boolean'
@@ -604,7 +692,7 @@
         // still requires the caller's exact occurrence and device.
         const latest = await bridge.status();
         const playback = checkStatus(latest, true);
-        if ((await readTarget()).id !== expectedDeviceId) throw new Error('The active Spotify device changed before playback dispatch.');
+        if ((await writeTarget()).id !== expectedDeviceId) throw new Error('The active Spotify device changed before playback dispatch.');
         ensureActualState();
         checkCurrent();
         if (playback.paused === paused) {
@@ -617,16 +705,16 @@
           }
         }
         dispatched = true;
-        // The desktop PlayerAPI emits its cancellable UI event and then
-        // controls its own player, so only the state read in the loop below
-        // confirms the change.
+        // The desktop PlayerAPI emits its cancellable UI event and then sends
+        // the command to its core, which applies it to the active device, so
+        // only the state read in the loop below confirms the change.
         const accepted = desktop ? await player[action]() : await harmony[action](target.id, {forceRemoteAction: true});
         if (accepted === false) throw new Error(`Spotify did not accept ${action} for the active device.`);
         const deadline = Date.now() + 8000;
         while (Date.now() < deadline) {
           const status = await bridge.status();
           const observed = checkStatus(status);
-          if ((await readTarget()).id !== expectedDeviceId) throw new Error('The active Spotify device changed before playback could be confirmed.');
+          if ((await writeTarget()).id !== expectedDeviceId) throw new Error('The active Spotify device changed before playback could be confirmed.');
           ensureActualState();
           checkCurrent();
           if (observed.paused === paused && !observed.buffering && !status.nowPlaying.buffering
@@ -655,12 +743,11 @@
               || typeof player._queue?.getInternalQueue !== 'function') {
           throw new Error('Spotify does not have a targeted, occurrence-checked skip connection.');
         }
-        const readTarget = desktop ? localTarget : activeTarget;
         const liveCurrent = () => desktop ? player.getState()?.item : player._queue.getInternalQueue()?.current_track;
-        const target = deviceInfo(await readTarget());
+        const target = deviceInfo(await writeTarget());
         if (target.id !== expectedDeviceId) throw new Error('The active Spotify device differs from the expected skip device.');
         let uri;
-        const source = desktop ? 'player-api' : 'harmony';
+        const source = observedSource;
         const checkStatus = (status, admission = false) => {
           const current = status?.nowPlaying, playback = status?.playbackState;
           if (playback?.source !== source || typeof playback.paused !== 'boolean'
@@ -715,7 +802,7 @@
         }
         const latest = await bridge.status();
         const initial = checkStatus(latest, true);
-        if ((await readTarget()).id !== expectedDeviceId) throw new Error('The active Spotify device changed before skip dispatch.');
+        if ((await writeTarget()).id !== expectedDeviceId) throw new Error('The active Spotify device changed before skip dispatch.');
         ensureActualState();
         const current = liveCurrent();
         if (current?.uid !== expectedCurrentUid || current.uri !== uri) {
@@ -735,7 +822,7 @@
         while (Date.now() < deadline) {
           const status = await bridge.status();
           const observed = checkStatus(status);
-          if ((await readTarget()).id !== expectedDeviceId) throw new Error('The active Spotify device changed before skip could be confirmed.');
+          if ((await writeTarget()).id !== expectedDeviceId) throw new Error('The active Spotify device changed before skip could be confirmed.');
           ensureActualState();
           const live = liveCurrent();
           if (live?.uid !== observed.uid || live.uri !== observed.uri) {
@@ -751,7 +838,8 @@
               outcome = 'restarted';
             }
             // transport identifies the state that confirmed the outcome:
-            // Harmony's, or that of the desktop client's own player.
+            // Harmony's, or the active device's state as the desktop client's
+            // PlayerAPI shows it.
             if (outcome) return {ok: true, action: 'skip', direction, changed: true, outcome,
               fromUid: expectedCurrentUid, toUid: observed.uid, device: target, before, dispatchedAt, status,
               transport: desktop ? 'desktop' : 'harmony'};
@@ -766,7 +854,7 @@
     // control() is the low-level transport behind /api/admin/pause, /resume
     // and /next. It does not take an expected occurrence or device. The
     // Harmony path targets the active device, the desktop path calls PlayerAPI
-    // without localTarget, and next calls skipToNext() without a target or a
+    // without desktopTarget, and next calls skipToNext() without a target or a
     // confirmation in every mode. setPaused and skip are the checked commands
     // (booth/docs/spotify-transport.md).
     async control(action) {
