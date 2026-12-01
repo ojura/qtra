@@ -91,13 +91,16 @@ struct Shape {
     // orbits has room above the queue strip.
     static constexpr double centreHeight = .22;
     static constexpr double sunRadius = .4;
-    // The ring of horizonMinutes lies at most horizonShare of the visible
-    // half-width from the sun, its near side no lower than nearRow below the
-    // middle of the pane and its far side no higher than farRow above it (in
+    // The horizon is the first of `horizons` (in minutes) by which every
+    // song in the queue has started, and it changes as the queue grows or
+    // shrinks. Its ring lies at most horizonShare of the visible half-width
+    // from the sun, its near side no lower than nearRow below the middle of
+    // the pane and its far side no higher than farRow above it (in
     // normalized device units), so the orbits fill the pane above the queue
-    // strip.
-    static constexpr double horizonMinutes = 25, horizonShare = .9, nearRow = .78, farRow = .8;
-    static constexpr std::array<int, 4> ringMinutes{5, 10, 15, 25};
+    // strip. The rings within the horizon are drawn.
+    static constexpr std::array<int, 5> horizons{20, 30, 45, 60, 90};
+    static constexpr double horizonShare = .9, nearRow = .78, farRow = .8, beyondHorizon = 1.25;
+    static constexpr std::array<int, 7> ringMinutes{5, 10, 20, 30, 45, 60, 90};
     static constexpr int ringDashes = 96;
     // Kepler's third law: a planet at radius r takes periodAtUnit * r^1.5
     // seconds for a turn, and never less than shortestPeriod.
@@ -353,16 +356,20 @@ public:
         gl_->glEnableVertexAttribArray(2);
         gl_->glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(LineVertex), reinterpret_cast<void*>(offsetof(LineVertex, profile)));
         gl_->glBindVertexArray(0);
+        gl_->glBindBuffer(GL_ARRAY_BUFFER, 0);
         // A white pixel stands for a cover that is not held, with its level
-        // at 0, so the placeholder colour shows.
+        // at 0, so the placeholder colour shows. The run that installs the
+        // system is not isolated by the scene, so it leaves the texture
+        // binding as it found it.
+        GLint bound = 0;
+        gl_->glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
         gl_->glGenTextures(1, &blank_);
         gl_->glBindTexture(GL_TEXTURE_2D, blank_);
         const unsigned char white[] = {255, 255, 255, 255};
-        gl_->glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         gl_->glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
         gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         gl_->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        gl_->glBindTexture(GL_TEXTURE_2D, 0);
+        gl_->glBindTexture(GL_TEXTURE_2D, GLuint(bound));
 
         scene_ = scene::Scene::acquire(cube_, this);
         formations_ = party::Formations::acquire(cube_, this);
@@ -438,7 +445,7 @@ public:
                 planets.append(row);
             }
         }
-        for (const int minutes : Shape::ringMinutes)
+        for (const int minutes : Shape::ringMinutes) if (minutes <= horizon_)
             rings.append(QJsonObject{{QStringLiteral("minutes"), minutes}, {QStringLiteral("radius"), radiusFor(minutes * 60000.0)}});
         for (const QString& name : actorNames_) tags.append(name);
         return {{QStringLiteral("installed"), enabled_}, {QStringLiteral("shown"), shown_.value()},
@@ -458,7 +465,7 @@ public:
                     {QStringLiteral("reading"), covers_.inFlight()}, {QStringLiteral("failed"), covers_.failed()},
                     {QStringLiteral("textures"), int(textures_.size())}}},
                 {QStringLiteral("shape"), QJsonObject{{QStringLiteral("elevationDegrees"), Shape::elevationDegrees},
-                    {QStringLiteral("sunRadius"), Shape::sunRadius}, {QStringLiteral("horizonMinutes"), Shape::horizonMinutes},
+                    {QStringLiteral("sunRadius"), Shape::sunRadius}, {QStringLiteral("horizonMinutes"), horizon_},
                     {QStringLiteral("scale"), scale_}, {QStringLiteral("periodAtUnit"), Shape::periodAtUnit}}}};
     }
 
@@ -556,7 +563,6 @@ private:
                 comets.push_back(entry);
         }
         for (Body& body : bodies_) if (body.move != Body::Move::Absorbed) body.seen = false;
-        std::vector<Body*> order;
         const auto find = [this](const QString& key, bool comet) -> Body* {
             for (Body& body : bodies_) if (body.key == key && body.comet == comet && body.move != Body::Move::Absorbed) return &body;
             return nullptr;
@@ -622,8 +628,13 @@ private:
     // --- the shape -------------------------------------------------------
 
     static double period(double radius) { return std::max(Shape::shortestPeriod, Shape::periodAtUnit * std::pow(std::max(radius, 1e-3), 1.5)); }
-    // A song that starts in `ms` milliseconds orbits at this radius.
-    double radiusFor(double ms) const { return Shape::sunRadius + scale_ * std::sqrt(std::max(0.0, ms) / 60000.0); }
+    // A song that starts in `ms` milliseconds orbits at this radius. A song
+    // beyond the longest horizon stays at most `beyondHorizon` times the
+    // horizon's radius out, so it stays in front of the camera.
+    double radiusFor(double ms) const
+    {
+        return std::min(Shape::beyondHorizon * outer_, Shape::sunRadius + std::max(0.0, scale_) * std::sqrt(std::max(0.0, ms) / 60000.0));
+    }
     QVector3D across() const { return {1, 0, 0}; }
     // The direction in the orbital plane that points towards the camera and
     // down the screen.
@@ -637,16 +648,23 @@ private:
         return centre_ + across() * float(radius * std::cos(angle)) + toward() * float(radius * std::sin(angle));
     }
     // Fits the horizon's ring to the pane (Shape::horizonShare, nearRow,
-    // farRow).
-    void fitScale()
+    // farRow). A change of the horizon changes the scale gradually, as the
+    // planets' radii chase their targets (Ease::approach).
+    void fitScale(double dt)
     {
+        double last = 0;
+        for (const Body& body : bodies_) if (!body.comet && body.seen) last = std::max(last, body.startsInMs / 60000.0);
+        horizon_ = Shape::horizons.back();
+        for (const int minutes : Shape::horizons) if (last <= minutes) { horizon_ = minutes; break; }
         const QMatrix4x4& projection = cube_->m_projection;
         const double halfWidth = cubeViewDistance / std::max(1e-3f, projection(0, 0));
         const double e = Shape::elevationDegrees * pi / 180, s = std::sin(e), c = std::cos(e), p = projection(1, 1);
         const double y = Shape::centreHeight * p, d = cubeViewDistance;
         double outer = std::min(Shape::horizonShare * halfWidth, (y + Shape::nearRow * d) / (s * p + Shape::nearRow * c));
         if (s * p > Shape::farRow * c) outer = std::min(outer, (Shape::farRow * d - y) / (s * p - Shape::farRow * c));
-        scale_ = std::max(.1, (outer - Shape::sunRadius) / std::sqrt(Shape::horizonMinutes));
+        outer_ = outer;
+        const double target = std::max(.1, (outer - Shape::sunRadius) / std::sqrt(double(horizon_)));
+        scale_ = scale_ < 0 ? target : scale_ + (target - scale_) * Ease::approach(dt, Shape::radiusSeconds);
         centre_ = QVector3D(0, float(Shape::centreHeight), 0);
     }
     static double planetSize(double lengthMs)
@@ -657,7 +675,7 @@ private:
     // A comet's place on its ellipse, from its mean anomaly (Kepler's equation).
     QVector3D cometAt(double anomaly, double periapsis) const
     {
-        const double e = Shape::cometEccentricity, a = Shape::cometReach * radiusFor(Shape::horizonMinutes * 60000.0);
+        const double e = Shape::cometEccentricity, a = Shape::cometReach * outer_;
         double E = anomaly;
         for (int i = 0; i < 6; ++i) E -= (E - e * std::sin(E) - anomaly) / (1 - e * std::cos(E));
         const double x = a * (std::cos(E) - e), y = a * std::sqrt(1 - e * e) * std::sin(E);
@@ -692,7 +710,7 @@ private:
         size_ = cube_->size();
         QMatrix4x4 view; view.translate(0, 0, -cubeViewDistance);
         mvp_ = cube_->m_projection * view;
-        fitScale();
+        fitScale(dt);
         readState();
         shown_.advance(enabled_, dt);
         if (gone() && !removing_) {
@@ -859,6 +877,7 @@ private:
         // The time rings, dashed.
         const QVector3D ink = rgb(ringInk());
         for (const int minutes : Shape::ringMinutes) {
+            if (minutes > horizon_) break;
             const double radius = radiusFor(minutes * 60000.0);
             for (int dash = 0; dash < Shape::ringDashes; dash += 2) {
                 std::vector<QVector3D> points;
@@ -1015,6 +1034,7 @@ private:
         const QFont ringFont = tagFont(16 * u, false);
         const auto rings = frame.group(QStringLiteral("songOrbits.rings"));
         for (const int minutes : Shape::ringMinutes) {
+            if (minutes > horizon_) break;
             const QVector3D at = pointAt(radiusFor(minutes * 60000.0), -.2);
             const QPointF place = toScreen(toClip(at));
             const QString words = QStringLiteral("%1 min").arg(minutes);
@@ -1107,7 +1127,8 @@ private:
     QString stateFile_, stateError_, palette_;
     qint64 nextReadMs_ = 0, reads_ = 0, frames_ = 0;
     QElapsedTimer clock_;
-    double time_ = 0, prepareMs_ = 0, drawMs_ = 0, scale_ = .4;
+    double time_ = 0, prepareMs_ = 0, drawMs_ = 0, scale_ = -1, outer_ = 2;
+    int horizon_ = Shape::horizons.front();
     QSize size_;
     QMatrix4x4 mvp_;
     QVector3D centre_;
