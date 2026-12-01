@@ -2,8 +2,15 @@
 
 The request service controls Spotify through the desktop client's own debugging
 connection when that connection is open, and otherwise through the signed-in
-Spotify web player in a browser (the web controller). Search opens Spotify's
-own search route in the client and reads the result rows. The reorder
+Spotify web player in a browser (the web controller). Through either
+connection, queue and transport commands reach the active Spotify Connect
+device: the desktop client's player core sends them to that device, whether it
+is this computer or another one, and the web player sends them through its
+Connect controller (Harmony). `spotify.control` in the published state says
+which connection serves the observations and the writes, and why ([Which
+connection observes and writes](#which-connection-observes-and-writes)).
+Search opens Spotify's own search route in the client and reads the result
+rows. The reorder
 operations below change only the order of occurrences that are already in the
 queue, and an addition is confirmed when a newly observed occurrence appears.
 
@@ -68,9 +75,9 @@ These three commands are the low-level path, without the checks made by
 `setPaused` and `skip` below. They do not take the caller's expected occurrence
 or device, so the bridge does not refuse a command whose decision was taken on
 an older observation. On the desktop client, `control('pause')` and
-`control('resume')` call `PlayerAPI` without reading
-`ConnectDevicesAPI.getActiveDevice()`, so they do not require the client's own
-player to be the active device. `control('next')` has no device target and no
+`control('resume')` call `PlayerAPI` without `desktopTarget`, so they do not
+check the active device or a transfer in progress. `control('next')` has no
+device target and no
 restriction check in any mode. The stage sends `playback` and `skip`, and
 `test_native_direct_control_and_next_keep_their_existing_paths` in
 `booth/service/test_spotify_bridge.py` keeps the low-level paths as they are.
@@ -112,28 +119,97 @@ wrapper keeps the flag and does not retry. The method does not toggle and does
 not fall back to an untargeted command; a new action starts from a new
 observation and a new decision.
 
-### The desktop client without Harmony
+### The desktop client's player core
 
 The page of the desktop client (`xpui.app.spotify.com`) does not have a Harmony
-controller. There, the PlayerAPI methods `pause`, `resume`, `skipToNext` and
-`skipToPrevious` act on the client's own player, so `setPaused` and `skip` call
-them only while that local player is the active device:
-`ConnectDevicesAPI.getActiveDevice()` must report `isLocal` and the caller's
-device ID. Status there comes from PlayerAPI (`playbackState.source` is
+controller. Its PlayerAPI and its queue send each command to the client's
+player core, the `spotify.player.esperanto.proto.ContextPlayer` service behind
+`player._contextPlayer`. The core applies a command to the active Connect
+device, this computer or a remote one, and PlayerAPI's state shows that
+device's playback, with its occurrence UIDs, restrictions and playback ID. The
+following was read from the running client without sending a command:
+
+- `PlayerAPI.pause`, `resume`, `skipToNext` and `skipToPrevious` call the
+  core's `Pause`, `Resume`, `SkipNext` and `SkipPrev`, and
+  `PlayerAPI.addToQueue` and `reorderQueue` end in its `AddToQueue` and
+  `SetQueue`. These messages do not carry a device ID. Their `options`
+  (`CommandOptions`) contain `onlyForLocalDevice`, which is false unless a
+  caller sets it, and Spotify's own code does not set it.
+- Spotify's own Pause, Next and Previous buttons and its Add to queue menu item
+  call the same PlayerAPI object, resolved from the same registry, and they
+  stay enabled while the page shows "Playing on" a remote device.
+- While a tablet played, `PlayerAPI.getState()` showed the tablet's track with
+  the occurrence UID observed by the service, and the tablet's restrictions.
+- The core answers each command with `{error, reasons}`: `error` 0 is OK, and
+  1, 2 and 3 are FORBIDDEN, NOT_FOUND and CONFLICT. PlayerAPI's transport
+  methods throw on an error other than an `already_paused` refusal, and its
+  queue methods drop the answer.
+
+An addition through `PlayerAPI.addToQueue` on the desktop client, made by the
+live DJ while this computer was the active device, appeared in `getQueue()` as
+occurrence `q0` and then played as that occurrence.
+
+The bridge's desktop path therefore sends every queue and transport command to
+the active device that `desktopTarget` reads from
+`ConnectDevicesAPI.getConnectState()`. The core marks its own device active
+when no device is active, sets `connectionStatus` to `connected` only while a
+remote device is active, and lists a transfer in progress as
+`connectingDevice`. `desktopTarget` requires an active device with an ID that is
+not disabled, refuses while a transfer is in progress, and refuses a remote
+device unless the status is `connected`. Its ID must equal the caller's
+`expectedDeviceId`.
+
+`setPaused` and `skip` call `PlayerAPI.pause`, `resume`, `skipToNext` and
+`skipToPrevious`. Status there comes from PlayerAPI (`playbackState.source` is
 `player-api`). The last synchronous check of the occurrence reads
 `PlayerAPI.getState().item`, and the player's own restrictions apply:
 `canPause`, `canResume` and `canSkipNext`, and for previous either
-`canSkipPrevious`, or `canSeek` once the track has played for 3 seconds. The
-checks before the dispatch, the single dispatch, the `dispatched` flag and the
-confirmation by actual state are the same as on the Harmony path. PlayerAPI
-first emits its cancellable UI event, and a cancelled command is reported as
-unconfirmed. The web player refuses transport without Harmony.
+`canSkipPrevious`, or `canSeek` once the track has played for 3 seconds.
+PlayerAPI first emits its cancellable UI event, and a cancelled command is
+reported as unconfirmed.
+
+A queue addition sends the core's `AddToQueue` with the track's URI through
+`player._contextPlayer.addToQueue`; Spotify's own Add to queue sends the same
+message for one track. A reorder or a move sends `SetQueue` with the complete
+next and previous tracks and the observed queue revision through
+`player._contextPlayer.setQueue`. The bridge waits for the core's answer, and
+any answer other than error 0 is reported as a sent command that the core did
+not accept (`dispatched:true`). The bridge reads the core's queue
+(`{queueRevision, track, nextTracks, prevTracks}`, each track inside
+`contextTrack`) in the form of the web player's internal queue. It leaves out of
+the explicit queue an item whose metadata has `hidden` set or that the age
+restriction filter removed, as the client's own queue view does, and a reorder
+sends the core's own track objects back in the new order. The restrictions
+`disallowAddToQueueReasons` and `disallowSetQueueReasons` in PlayerAPI's state
+apply.
+
+The checks before the dispatch, the single dispatch, the `dispatched` flag and
+the confirmation by actual state are the same as on the Harmony path. The web
+player refuses transport and queue commands without Harmony.
 
 A confirmed skip reports in `transport` which state confirmed it: `harmony`, or
-`desktop` for the client's own player. The service accepts a `player-api`
-status for a skip only when the result's `transport` is `desktop` and the
-service is connected through Spotify's own debugging endpoint (`mode` is
-`native`); every other skip must be confirmed by Harmony's state.
+`desktop` for the state shown by the desktop client's PlayerAPI. The service
+accepts a `player-api` status for a skip only when the result's `transport` is
+`desktop` and the service is connected through Spotify's own debugging endpoint
+(`mode` is `native`); every other skip must be confirmed by Harmony's state.
+
+The core's commands also accept `onlyForPlaybackId`, which Spotify's own seek
+sets to the playback ID of PlayerAPI's state, so that the core applies the seek
+only to that playback. The bridge does not set it, because the core's handling
+of the option in pause, skip and queue commands for a remote device has not
+been observed. One live command with the option would show it; the option would
+then let the core itself refuse a command whose playback changed after the
+bridge's last check.
+
+### Which connection observes and writes
+
+Each status read through the bridge contains `control`: `writes` is `desktop`,
+`harmony` or `null`, and `reason` says why. The service publishes it as
+`spotify.control`, together with `connection`, the client's connection (the
+same as `spotify.mode`), and `observations`, the `playbackState.source` of the
+last read. One connection serves both the observations and the writes: the
+desktop client through its debugging endpoint, or the web player through the
+browser controller.
 
 ## Reordering the explicit queue atomically
 
@@ -163,7 +239,8 @@ their positions, as well as the current occurrence and the playback history. It
 builds the new queue from Spotify's internal queue and does not reconstruct it
 from the public context preview. The final checks of the current occurrence,
 the device, the revision and the order, the one targeted dispatch to the queue
-manager and the observed confirmation are the same as for a single move below.
+manager or the desktop client's core and the observed confirmation are the same
+as for a single move below.
 
 Success returns `{ok: true, action: 'reorderQueue', moved, orderedQueuedUids,
 device, status}`. An error contains the same `dispatched` flag as a move's. A
@@ -214,7 +291,9 @@ manager's `setInternalPlayerQueue({revision, next_items, previous_items}, device
 {ignoreRevision: false})` directly. It supplies the observed active device and
 keeps the normal revision check. When the manager does not offer this method,
 the operation fails, and the bridge does not fall back to an untargeted
-command.
+command. The desktop client's PlayerAPI drops its core's answer in the same
+way, and there the bridge awaits the core's `SetQueue` with the revision
+([The desktop client's player core](#the-desktop-clients-player-core)).
 
 The move reuses the full internal queue objects and changes only their order.
 It keeps the current playback, the previous items, the context tracks, repeated
@@ -265,16 +344,20 @@ request service uses the saved request's UUID as the ID. The Python client
 holds its lock from the dispatch through the acknowledgement and the
 confirmation, so queue writes do not overlap.
 
-The bridge awaits the queue manager's `addToQueue([uri], deviceId)`. Spotify's
-public `PlayerAPI.addToQueue` passes the call to an asynchronous queue wrapper
-that drops the manager's promise and leaves out the device, and without a
-device Harmony can choose its local streamer. The bridge supplies the observed
-standalone device and awaits the manager, so it gets the actual result of the
-command.
+In the web player, the bridge awaits the queue manager's
+`addToQueue([uri], deviceId)`. Spotify's public `PlayerAPI.addToQueue` passes
+the call to an asynchronous queue wrapper that drops the manager's promise and
+leaves out the device, and without a device Harmony can choose its local
+streamer. The bridge supplies the observed standalone device and awaits the
+manager, so it gets the actual result of the command. In the desktop client,
+the bridge awaits the core's `AddToQueue`, which the core applies to the active
+device ([The desktop client's player core](#the-desktop-clients-player-core)).
 
-Before the dispatch, the bridge requires Harmony's actual state, a known UID
-for the current occurrence, a complete explicit queue, and one active device
-that is both controllable and observable. A browser controller must target a
+Before the dispatch, the bridge requires the actual playback state (Harmony's
+in the web player, PlayerAPI's in the desktop client), a known UID for the
+current occurrence, a complete explicit queue, and one active device: in the
+web player one that is both controllable and observable, in the desktop client
+the device given by `desktopTarget`. A browser controller must target a
 standalone device. The bridge compares the actual current occurrence and the
 observed device, reads the active target again, and then, immediately before
 the manager call, synchronously checks the internal current occurrence, the
@@ -313,8 +396,9 @@ addition in these steps:
    complete internal queue of upcoming items, all previous items retained by
    Spotify, and the track observations kept by the service. Look for the exact
    requested URI. The public context preview is truncated, so read the
-   complete `next_items` and `previous_items` with the controller's
-   `getInternalQueue()`. A disconnected or synthetic observation does not show
+   complete queue with `player._queue.getInternalQueue()`: `next_items` and
+   `previous_items` in the web player, `nextTracks` and `prevTracks` in the
+   desktop client. A disconnected or synthetic observation does not show
    that the item is absent.
 2. If the requested occurrence is present, let the service's ordinary
    observation reconcile its UID with the request. If the item is absent and
@@ -405,15 +489,20 @@ node --check booth/service/spotify_bridge.js
 The tests run the real bridge in Node against isolated fixtures of PlayerAPI
 and Connect. They cover the dispatch to the exact target, held and zero
 positions, buffering, false acknowledgements, device changes, the refusal of
-synthetic local state, the desktop client's direct PlayerAPI path, and queue
-operation IDs kept across a new bridge version. The fixtures for the explicit
+synthetic local state, the desktop client's path, and queue operation IDs kept
+across a new bridge version. The fixtures for the explicit
 pause state cover the checks of the caller's IDs, missing pause flags, invalid
 clocks and clocks in the future, no-ops that return a fresh observation,
 changes of the current occurrence or the device during the operation, the
 single dispatch and unconfirmed results. The desktop client's fixtures, on the
-actual `xpui.app.spotify.com` host, cover pause and resume on the local device,
-next, previous and restart, remote or mismatched devices, occurrence changes,
-the player's restrictions and a cancelled command. The fixtures for queue moves
+actual `xpui.app.spotify.com` host, cover pause, resume, next, previous and
+restart on a local and on a remote active device, a transfer in progress, a
+remote device that the client is not connected to, mismatched devices,
+occurrence changes, the player's restrictions and a cancelled command. With a
+fixture of the client's core and its queue form, they also cover queue
+additions, reorders and moves through the core, its refusals and missing
+confirmations, and changes of the device, the queue or the revision before the
+dispatch. The fixtures for queue moves
 also cover repeated recordings, the validation of the UIDs and the anchor,
 reorders as one permutation, the required preconditions on the current
 occurrence and the device, stale revisions and orders, concurrent changes, the

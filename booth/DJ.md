@@ -152,10 +152,26 @@ inspect the app's complete queue before you consider adding the song through
 the app's own interface. Check the exact link of the selected recording, keep
 the current play or pause state, use Add to queue once, and check the new entry
 and the order in the same app. Leave the original request and the uncertain
-operation as they are until a fresh Connect observation shows the new entry's
-occurrence UID, so that the service can reconcile them. Report the confirmation
-seen in the app separately; the service's reconciliation is still pending at
-that point.
+operation as they are. The service's next observation links the new entry to
+the request, and the service then does not send the request:
+
+- A pending request takes an occurrence of its recording that appeared after
+  the request was created: an explicit queue entry or the current track
+  becomes the request's occurrence, and the request becomes queued and then
+  playing and played, as if the service had added it: the service shows the
+  caption with the requester's name and the dedication, the now-playing state
+  carries the requester and the dedication, and the dedication reminders below
+  apply. A track that has already played since the request was
+  created ends the request as played. The occurrences of the recording that
+  the service saw when the request was created do not count, so a song that
+  was already playing or queued then does not satisfy a new request.
+- An uncertain request takes an observed occurrence of its recording in the
+  queue or as the current track.
+
+A `request_matched` event records each match of a pending request, with the
+occurrence UID and the place where the service found it (`queue`, `current` or
+`history`). Report the confirmation seen in the app separately until the
+service's observation shows the match.
 
 Before adding a recording, the desk compares it with the observed history, by
 URI and by artist and title, after removing common suffixes such as "Remastered
@@ -268,6 +284,31 @@ resolved track keeps this object as `track.match`. Explain whether a clue
 matches the title, the actual words of the lyrics or the song's meaning. Keep
 the links used for that judgment. The server stores the supplied sources without
 checking them.
+
+### Dedication reminders
+
+The service reminds the live DJ of a request's dedication that has not been
+arranged. When the request's occurrence is the next song (the first item of the
+observed queue), and again when it plays, the service records a
+`dedication_due` event with the request ID, the occurrence UID, `when` (`next`
+or `playing`), the title, the artist, the requester's name and the dedication.
+Each of the two reminders comes at most once per occurrence, and the listener
+delivers them like any other event. A dedication counts as arranged when:
+
+- the DJ delivered it with a `speak` or a `cue` that refers to the request in
+  `dedicationFor`: `python3 booth/dj.py cue --for REQUEST_ID 'Text'`, or
+  `"dedicationFor": "REQUEST_ID"` in the JSON body of `djctl.py speak` or
+  `djctl.py cue`. A speak counts when its text was queued for speech or shown
+  as a caption; or
+- the service will speak it, or has spoken it, for that occurrence: speech is
+  on and the dedication is waiting for preparation, being prepared or ready,
+  or the automatic dedication of that occurrence is queued, starting, speaking
+  or completed.
+
+A request without a dedication gets no reminder. The caption that the service
+shows when a request enters the queue does not count, because it is shown
+before the song. On a reminder, deliver the dedication at the song's opening
+with a speak or a cue for the request.
 
 ## Distinguish receipt, work and outcome
 

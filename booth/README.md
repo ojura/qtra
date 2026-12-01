@@ -182,10 +182,11 @@ running modules and reports them as `coordinated-refused`
 
 ### Prerequisites
 
-Spotify should already be open on the desktop device that plays the music.
-Leave it playing or paused as it is. The service first tries Spotify's own
-debugging endpoint on the loopback port 9224. To open that endpoint, quit
-Spotify normally and start it again with:
+Spotify's desktop client should already be open on this computer. The music
+plays on the active Spotify Connect device, this computer or another device
+such as a phone or a tablet; leave it playing or paused as it is. The service
+first tries the desktop client's debugging endpoint on the loopback port 9224.
+To open that endpoint, quit Spotify normally and start it again with:
 
 ```sh
 spotify --remote-debugging-port=9224 --remote-debugging-address=127.0.0.1
@@ -198,6 +199,14 @@ device that is active. A search moves this tab to Spotify's ordinary search
 results. Keep the tab signed in and the CDP daemon running while the service
 controls Spotify this way. `spotify.mode` in the state is `native` for the
 debugging endpoint and `native-via-web-controller` for the browser tab.
+
+Through the debugging endpoint, the service reads the player and sends queue
+additions, reorders, pause, resume and skips through the desktop client's
+player core, and the core applies each command to the active Connect device,
+whether that is this computer or another device. Lyrics, searches and track
+lookups use the same connection. `spotify.control` in the state says which
+connection serves the observations and the writes, and why
+([Spotify transport](docs/spotify-transport.md#the-desktop-clients-player-core)).
 
 The service's bridge to Spotify (`booth/service/spotify_bridge.js`) finds the
 React service registry of the running Spotify application and uses its
