@@ -132,7 +132,7 @@ following was read from the running client without sending a command:
 - `PlayerAPI.pause`, `resume`, `skipToNext` and `skipToPrevious` call the
   core's `Pause`, `Resume`, `SkipNext` and `SkipPrev`, and
   `PlayerAPI.addToQueue` and `reorderQueue` end in its `AddToQueue` and
-  `SetQueue`. These messages do not carry a device ID. Their `options`
+  `SetQueue`. These messages do not contain a device ID. Their `options`
   (`CommandOptions`) contain `onlyForLocalDevice`, which is false unless a
   caller sets it, and Spotify's own code does not set it.
 - Spotify's own Pause, Next and Previous buttons and its Add to queue menu item
@@ -151,10 +151,10 @@ occurrence `q0` and then played as that occurrence.
 
 The bridge's desktop path therefore sends every queue and transport command to
 the active device that `desktopTarget` reads from
-`ConnectDevicesAPI.getConnectState()`. The core marks its own device active
-when no device is active, sets `connectionStatus` to `connected` only while a
-remote device is active, and lists a transfer in progress as
-`connectingDevice`. `desktopTarget` requires an active device with an ID that is
+`ConnectDevicesAPI.getConnectState()`. When every device in its list is
+inactive, the core marks its own device active; it sets `connectionStatus` to
+`connected` only while a remote device is active, and lists a transfer in
+progress as `connectingDevice`. `desktopTarget` requires an active device with an ID that is
 not disabled, refuses while a transfer is in progress, and refuses a remote
 device unless the status is `connected`. Its ID must equal the caller's
 `expectedDeviceId`.

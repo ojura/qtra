@@ -81,10 +81,11 @@
   }
 
   // desktopTarget returns the active Connect device as the desktop client's
-  // core reports it. The core marks its own device active when no device is
-  // active, sets connectionStatus to 'connected' only while a remote device is
-  // active, and lists a transfer in progress as connectingDevice. A command
-  // sent during a transfer could reach either device, so it is refused.
+  // core reports it. When every device in its list is inactive, the core
+  // marks its own device active; it sets connectionStatus to 'connected' only
+  // while a remote device is active, and lists a transfer in progress as
+  // connectingDevice. A command sent during a transfer could reach either
+  // device, so it is refused.
   async function desktopTarget() {
     const state = typeof connectDevices?.getConnectState === 'function' ? await connectDevices.getConnectState() : null;
     const active = state?.activeDevice;
@@ -228,7 +229,7 @@
       const desktop = desktopTransport;
       // The web player changes the queue through Harmony's queue manager with
       // the device's ID; the desktop client sends SetQueue to its core, which
-      // applies it to the active device. Both commands carry the revision.
+      // applies it to the active device. Both commands contain the revision.
       if (typeof queueApi?.getInternalQueue !== 'function'
           || (desktop ? typeof player._contextPlayer?.setQueue !== 'function' || typeof player.getState !== 'function'
             : typeof manager?.setInternalPlayerQueue !== 'function' || typeof harmony?.getCurrentState !== 'function')) {
@@ -327,7 +328,7 @@
       // the public reorder wrappers do not return its answer. The web player's
       // call keeps the server's revision check (ignoreRevision: false) and
       // sends the change to the active device by its ID. The desktop core's
-      // SetQueue carries the revision, as Spotify's own reorder does, and the
+      // SetQueue contains the revision, as Spotify's own reorder does, and the
       // core applies it to the active device.
       const coreCommand = desktop ? {nextTracks: next.map(item => item.entry), prevTracks: previous.map(item => item.entry),
         queueRevision: BigInt(revision), loggingParams: commandLogging()} : null;

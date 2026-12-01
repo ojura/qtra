@@ -160,7 +160,7 @@ the request, and the service then does not send the request:
   becomes the request's occurrence, and the request becomes queued and then
   playing and played, as if the service had added it: the service shows the
   caption with the requester's name and the dedication, the now-playing state
-  carries the requester and the dedication, and the dedication reminders below
+  contains the requester and the dedication, and the dedication reminders below
   apply. A track that has already played since the request was
   created ends the request as played. The occurrences of the recording that
   the service saw when the request was created do not count, so a song that
@@ -305,7 +305,7 @@ delivers them like any other event. A dedication counts as arranged when:
   or the automatic dedication of that occurrence is queued, starting, speaking
   or completed.
 
-A request without a dedication gets no reminder. The caption that the service
+The service sends reminders only for a request that has a dedication. The caption that the service
 shows when a request enters the queue does not count, because it is shown
 before the song. On a reminder, deliver the dedication at the song's opening
 with a speak or a cue for the request.
