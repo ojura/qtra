@@ -6,7 +6,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -50,6 +52,22 @@ class Selection(unittest.TestCase):
     def test_a_test_without_stated_coverage_runs_for_every_change(self) -> None:
         selection = select([*self.TESTS, Test("unlabelled")], ["src/agent/a.cpp"])
         self.assertEqual(selection.tests, ["source", "native", "unlabelled"])
+
+
+class Configuring(unittest.TestCase):
+    """A new worktree's tree is configured before the tool builds it or reads
+    its tests, and a configured tree is left as it is."""
+
+    def test_an_unconfigured_tree_is_configured_once_with_the_oracle(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            with patch.object(landing_tests, "configure_tree",
+                              return_value={"preset": "release", "tree": str(tree)}) as configure:
+                self.assertEqual(landing_tests.ensure_configured(tree, ROOT)["preset"], "release")
+                configure.assert_called_once_with(tree, ROOT)
+                (tree / "CMakeCache.txt").write_text("")
+                self.assertIsNone(landing_tests.ensure_configured(tree, ROOT))
+                configure.assert_called_once()
 
 
 class TheBuildsLabels(unittest.TestCase):

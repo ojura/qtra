@@ -21,9 +21,9 @@ keeping a list of its own.
 
 The changed paths are the difference between the base (by default the merge
 base of HEAD and master) and the working tree, untracked files included. The
-tool builds the tree first, because ctest runs the tree's binaries, and runs
-the build and the selected tests as background work (cpu_weight). It exits
-with ctest's status.
+tool configures the checkout's tree when it has not been configured yet,
+builds it, because ctest runs the tree's binaries, and runs the build and the
+selected tests as background work (cpu_weight). It exits with ctest's status.
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ if __name__ == "__main__":
     sys.modules.setdefault("landing_tests", sys.modules[__name__])
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compile_snippet import preset_tree  # noqa: E402
+from compile_snippet import configure_tree, preset_tree  # noqa: E402
 from cpu_weight import run_in_background  # noqa: E402
 
 ALWAYS = "always"
@@ -124,6 +124,18 @@ def select(tests: Sequence[Test], changed: Sequence[str]) -> Selection:
     return Selection([test.name for test in tests if test.name in reasons], reasons, uncovered)
 
 
+def ensure_configured(build: Path, checkout: Path) -> dict | None:
+    """Configure the checkout's preset tree when it has not been configured
+    yet, as a new worktree's tree is, through the build oracle's
+    configure_tree, which takes the settings that built the host. Return the
+    oracle's report, or None for a tree that is already configured. A tree
+    given with --build-dir must already be configured, and configure_tree
+    says so for it."""
+    if (build / "CMakeCache.txt").is_file():
+        return None
+    return configure_tree(build, checkout)
+
+
 def registered_tests(build: Path) -> list[Test]:
     """Return the tests that ctest registers in `build`, with their labels."""
     done = subprocess.run(["ctest", "--test-dir", str(build), "--show-only=json-v1"],
@@ -163,6 +175,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="print the tracked paths outside every test's coverage, and stop")
     args = parser.parse_args(argv)
     build = (args.build_dir or preset_tree(CHECKOUT)).resolve()
+    configured = ensure_configured(build, CHECKOUT)
+    if configured is not None:
+        print(f"configured {build} with the {configured['preset']!r} preset")
     if not args.list and not args.uncovered:
         run_in_background(["cmake", "--build", str(build)], check=True)
     tests = registered_tests(build)
