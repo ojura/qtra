@@ -290,6 +290,16 @@ class Party:
         request_columns = {row[1] for row in self.db.execute('PRAGMA table_info(requests)')}
         if 'origin' not in request_columns:
             self.db.execute('ALTER TABLE requests ADD COLUMN origin TEXT')
+        # dedication_log keeps, as JSON, the DJ's delivery of the request's
+        # dedication ({'delivered': {...}}) and the reminders already sent for
+        # each occurrence ({'reminded': {uid: ['next', 'playing']}}).
+        if 'dedication_log' not in request_columns:
+            self.db.execute('ALTER TABLE requests ADD COLUMN dedication_log TEXT')
+        # request_baseline keeps, as JSON, the occurrences of the request's
+        # recording that the service saw when the request was created
+        # (_request_baseline).
+        if 'request_baseline' not in request_columns:
+            self.db.execute('ALTER TABLE requests ADD COLUMN request_baseline TEXT')
         self.db.commit()
         token_file = admin_token_file(self.data)
         if not token_file.exists():
@@ -1054,9 +1064,11 @@ class Party:
             if row:
                 return {'request': self._request_dict(row), 'status': row['status'], 'alreadyQueued': True}
             stamp = now_ms()
-            self.db.execute('INSERT INTO requests(id,uri,requested_by,dedication,track,status,created_at,updated_at,error,origin) VALUES(?,?,?,?,?,?,?,?,?,?)',
+            baseline = self._request_baseline(uri, self.playback if self.spotify.get('connected') is True else None)
+            self.db.execute('INSERT INTO requests(id,uri,requested_by,dedication,track,status,created_at,updated_at,error,origin,request_baseline) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                 (rid, uri, name, dedication, json.dumps(track, ensure_ascii=False), 'pending', stamp, stamp, None,
-                 json.dumps(origin, ensure_ascii=False)))
+                 json.dumps(origin, ensure_ascii=False), json.dumps(baseline)))
             self._event('request', {**track, 'id': rid, 'requestedBy': name, 'dedication': dedication})
             self._publish()
             return {'request': self._request_dict(self.db.execute('SELECT * FROM requests WHERE id=?', (rid,)).fetchone()), 'status': 'pending'}
@@ -1499,14 +1511,23 @@ class Party:
                 if body.get('caption'):
                     self.cue(body['text'], body.get('seconds'))
             elif action == 'cue':
+                delivers = self._dedication_delivery(body)
                 self.cue(body.get('text', ''), body.get('seconds'))
                 result = {'queued': True}
+                if delivers is not None and clean(body.get('text', ''), 400):
+                    self._record_dedication_delivery(delivers, 'cue', clean(body.get('text', ''), 400))
             elif action == 'speak':
+                delivers = self._dedication_delivery(body)
                 text = clean(body.get('text', ''), 170)
                 rid = clean(body.get('requestId', ''), 100)
                 result = self.audio.submit(rid, text) if self.audio else {'queued': False, 'error': 'Speech is unavailable.'}
-                if body.get('caption', True):
+                captioned = bool(body.get('caption', True)) and bool(text)
+                if captioned:
                     self.cue(text)
+                # The dedication counts as delivered when it was queued for
+                # speech or shown as a caption.
+                if delivers is not None and (result.get('queued') is True or captioned):
+                    self._record_dedication_delivery(delivers, 'speak' if result.get('queued') is True else 'cue', text)
             elif action == 'scene':
                 mode = body.get('mode', self.scene['mode'])
                 if mode not in ('auto', 'orbit', 'laser', 'robots', 'quiet'):
@@ -1710,9 +1731,17 @@ class Party:
         connected_before = self.spotify['connected']
         previous_uri = (self.playback.get('nowPlaying') or {}).get('uri')
         self.playback = status
+        # control says which connection serves the observations and the queue
+        # and transport writes, and why: the client's one connection (mode)
+        # serves both, the bridge reports the playback state it reads
+        # (playbackState.source) and the path of its writes with the reason.
+        control = status.get('control') if isinstance(status.get('control'), dict) else {}
         self.spotify = {'connected': True, 'error': None, 'mode': self.client.mode,
                         'observedAt': status.get('observedAt'),
-                        'explicitQueueComplete': status.get('explicitQueueComplete') is True}
+                        'explicitQueueComplete': status.get('explicitQueueComplete') is True,
+                        'control': {'connection': self.client.mode,
+                                    'observations': (status.get('playbackState') or {}).get('source'),
+                                    'writes': control.get('writes'), 'reason': control.get('reason')}}
         current = status.get('nowPlaying') or {}
         uri = current.get('uri', '')
         queue = status.get('queue', [])
@@ -1726,6 +1755,21 @@ class Party:
                 self.external_karaoke.pop(previous_uri)
                 self.set_setting('externalKaraoke', self.external_karaoke)
                 self._event('karaoke', {'command': 'played', 'trackUri': previous_uri})
+        # A pending request whose recording reached Spotify another way (the
+        # app's own Add to queue, DJ.md) takes that occurrence as its own, so
+        # the service does not send it a second time; the loop below then
+        # follows it like any queued request.
+        for pending in self.db.execute("SELECT * FROM requests WHERE status='pending' ORDER BY created_at").fetchall():
+            baseline = json.loads(pending['request_baseline']) if pending['request_baseline'] else None
+            if baseline is not None and baseline.get('observed') is not True:
+                # The request came before the service had observed Spotify, so
+                # this first observation is what it had seen.
+                self.db.execute('UPDATE requests SET request_baseline=? WHERE id=?',
+                                (json.dumps(self._request_baseline(pending['uri'], status)), pending['id']))
+                continue
+            found = self._occurrence_since_request(pending, status)
+            if found:
+                self._take_observed_occurrence(pending, *found)
         for pending in self.db.execute("SELECT * FROM requests WHERE status IN ('queued','uncertain','playing','removed')").fetchall():
             rid = pending['id']
             track = json.loads(pending['track'])
@@ -1793,6 +1837,7 @@ class Party:
             requests = [self._request_dict(r) for r in self.db.execute(
                 "SELECT * FROM requests WHERE status IN ('pending','queued','uncertain','playing') ORDER BY created_at").fetchall()]
             self.audio.observe(observed_current, requests, playback_state=status.get('playbackState'))
+        self._remind_dedications(status)
         if not connected_before:
             self._event('spotify', {'connected': True, 'mode': self.client.mode})
         # Compare the observed occurrences with the previous ones, including
@@ -1805,6 +1850,153 @@ class Party:
         if self._queue_signature is not None and signature != self._queue_signature:
             self._event('queue_changed', {'queue': occurrences})
         self._queue_signature = signature
+
+    def _dedication_delivery(self, body):
+        """Return the request whose dedication a DJ speak or cue delivers
+        (dedicationFor), or None; an unknown request is refused before the
+        speak or cue runs."""
+        if 'dedicationFor' not in body:
+            return None
+        rid = clean(body.get('dedicationFor', ''), 100)
+        row = self.db.execute('SELECT * FROM requests WHERE id=?', (rid,)).fetchone()
+        if not row or not row['dedication']:
+            raise ValueError('dedicationFor must be the ID of a request that has a dedication.')
+        return row
+
+    def _record_dedication_delivery(self, row, via, text):
+        log = json.loads(row['dedication_log'] or '{}')
+        log['delivered'] = {'via': via, 'at': now_ms(), 'text': text[:400]}
+        self.db.execute('UPDATE requests SET dedication_log=? WHERE id=?', (json.dumps(log, ensure_ascii=False), row['id']))
+        self.db.commit()
+
+    def _remind_dedications(self, status):
+        """Remind the live DJ of a request's dedication that is not arranged:
+        once when the request's occurrence is the next song (the first item
+        of the observed queue) and once when it plays. A dedication counts as
+        arranged when the DJ delivered it with a speak or a cue that refers to
+        the request (dedicationFor), or when this service will speak or has
+        spoken it for that occurrence (DedicationAudio.dedication_arranged).
+        Each reminder is a 'dedication_due' event, sent at most once per
+        occurrence; the request's dedication_log keeps the record."""
+        current = status.get('nowPlaying') or {}
+        queue = status.get('queue') or []
+        upcoming = queue[0] if queue and isinstance(queue[0], dict) else {}
+        checks = []
+        if current.get('uid') and current.get('playing') is True:
+            checks.append(('playing', current['uid']))
+        if upcoming.get('uid'):
+            checks.append(('next', upcoming['uid']))
+        for when, uid in checks:
+            for row in self.db.execute("SELECT * FROM requests WHERE status IN ('queued','playing') "
+                                       "AND dedication IS NOT NULL AND dedication<>''").fetchall():
+                track = json.loads(row['track'])
+                if track.get('uid') != uid:
+                    continue
+                log = json.loads(row['dedication_log'] or '{}')
+                if log.get('delivered') or when in log.get('reminded', {}).get(uid, []):
+                    continue
+                if self.audio and self.audio.dedication_arranged(row['id'], uid):
+                    continue
+                log.setdefault('reminded', {}).setdefault(uid, []).append(when)
+                self.db.execute('UPDATE requests SET dedication_log=? WHERE id=?',
+                                (json.dumps(log, ensure_ascii=False), row['id']))
+                self._event('dedication_due', {'requestId': row['id'], 'uid': uid, 'when': when,
+                                               'title': track.get('title'), 'artist': track.get('artist'),
+                                               'requestedBy': row['requested_by'], 'dedication': row['dedication']})
+
+    def _request_event_id(self, row):
+        """Return the ID of the event that recorded the request's creation, or
+        of the last event recorded before it; events with smaller IDs were
+        recorded before the request existed."""
+        for event in self.db.execute("SELECT id, payload FROM events WHERE kind='request' AND created_at>=? ORDER BY id LIMIT 50",
+                                     (row['created_at'],)):
+            if json.loads(event['payload']).get('id') == row['id']:
+                return event['id']
+        return self.db.execute('SELECT COALESCE(MAX(id),0) FROM events WHERE created_at<?', (row['created_at'],)).fetchone()[0]
+
+    @staticmethod
+    def _request_baseline(uri, observation):
+        """Return the occurrences of the recording uri in an observation, the
+        current track and every listed queue item, as the baseline of a new
+        request; without an observation the baseline is not known yet."""
+        if not isinstance(observation, dict):
+            return {'observed': False}
+        current = observation.get('nowPlaying') or {}
+        items = [current] if current.get('uri') == uri else []
+        items += [item for item in observation.get('queue', []) if isinstance(item, dict) and item.get('uri') == uri]
+        return {'observed': True, 'occurrences': [[item.get('uid'), uri] for item in items]}
+
+    def _occurrence_since_request(self, row, status):
+        """Find an occurrence of a pending request's recording that appeared
+        after the request was created: the current track or an explicit queue
+        item of this observation, or a track recorded as current by a 'track'
+        event after the request's own 'request' event. The occurrences in the
+        request's baseline do not count. A request created before the service
+        kept baselines takes them from the last 'track' and 'queue_changed'
+        events before its 'request' event. Return (uid, place), place being
+        'current', 'queue' or 'history', or None."""
+        uri, boundary = row['uri'], self._request_event_id(row)
+        baseline = json.loads(row['request_baseline']) if row['request_baseline'] else None
+        if baseline is not None:
+            if baseline.get('observed') is not True:
+                return None
+            seen = {tuple(pair) for pair in baseline.get('occurrences', [])}
+        else:
+            seen = set()
+            last_track = self.db.execute("SELECT payload FROM events WHERE kind='track' AND id<? ORDER BY id DESC LIMIT 1",
+                                         (boundary,)).fetchone()
+            if last_track:
+                item = json.loads(last_track['payload'])
+                seen.add((item.get('uid'), item.get('uri')))
+            last_queue = self.db.execute("SELECT payload FROM events WHERE kind='queue_changed' AND id<? ORDER BY id DESC LIMIT 1",
+                                         (boundary,)).fetchone()
+            if last_queue:
+                seen.update((item.get('uid'), item.get('uri')) for item in json.loads(last_queue['payload']).get('queue', [])
+                            if isinstance(item, dict))
+        current = status.get('nowPlaying') or {}
+        candidates = [(current.get('uid'), 'current')] if current.get('uri') == uri else []
+        candidates += [(item.get('uid'), 'queue') for item in status.get('queue', [])
+                       if isinstance(item, dict) and item.get('uri') == uri and item.get('source') == 'queue']
+        for uid, place in candidates:
+            if (uid, uri) not in seen:
+                return uid, place
+        for event in self.db.execute("SELECT payload FROM events WHERE kind='track' AND id>? ORDER BY id", (boundary,)):
+            item = json.loads(event['payload'])
+            if item.get('uri') == uri and (item.get('uid'), uri) not in seen:
+                return item.get('uid'), 'history'
+        return None
+
+    def _take_observed_occurrence(self, row, uid, place):
+        """Make an occurrence found by _occurrence_since_request the request's
+        own: one in the current observation makes the request queued, as a
+        confirmed addition does, and one that has already played ends it as
+        played."""
+        self._event('request_matched', {'id': row['id'], 'uri': row['uri'], 'uid': uid, 'place': place})
+        if place == 'history':
+            track = json.loads(row['track'])
+            if uid:
+                track['uid'] = uid
+            self.db.execute("UPDATE requests SET track=?,status='played',error=NULL,updated_at=? WHERE id=?",
+                            (json.dumps(track, ensure_ascii=False), now_ms(), row['id']))
+        else:
+            self._request_queued(row, uid)
+
+    def _request_queued(self, row, uid):
+        """Record that the request's occurrence (uid) is in Spotify's queue,
+        and announce it with a 'queued' event and a caption. A confirmed
+        addition by the service and an occurrence that reached Spotify another
+        way both end here."""
+        if uid:
+            track = json.loads(row['track'])
+            track['uid'] = uid
+            self.db.execute('UPDATE requests SET track=? WHERE id=?', (json.dumps(track, ensure_ascii=False), row['id']))
+        self.db.execute("UPDATE requests SET status='queued',error=NULL,updated_at=? WHERE id=?", (now_ms(), row['id']))
+        item = self._request_dict(self.db.execute('SELECT * FROM requests WHERE id=?', (row['id'],)).fetchone())
+        self._event('queued', item)
+        text = f"{row['requested_by']}: {item['title']}"
+        if row['dedication']:
+            text += f". {row['dedication']}"
+        self.cue(text)
 
     def _refresh(self):
         with self.lock:
@@ -1832,6 +2024,13 @@ class Party:
                         if self._karaoke_entry({'uri': pending['uri']})['ready']), None)
             if not row:
                 return
+            # The observation reconciles pending requests, and a poll skipped
+            # for a control command leaves the last observation in place, so
+            # the request is checked against it once more before it is sent.
+            found = self._occurrence_since_request(row, self.playback)
+            if found:
+                self._take_observed_occurrence(row, *found)
+                return
             self.db.execute("UPDATE requests SET status='sending',updated_at=? WHERE id=?", (now_ms(), row['id']))
             self.db.commit()
             command = self._new_command('enqueue', {'requestId': row['id'], 'uri': row['uri']}, self._stored_origin(row))
@@ -1855,17 +2054,7 @@ class Party:
         else:
             with self.lock:
                 self._command_event(command, 'returned', result=result)
-                if isinstance(result, dict) and result.get('uid'):
-                    track = json.loads(row['track'])
-                    track['uid'] = result['uid']
-                    self.db.execute('UPDATE requests SET track=? WHERE id=?', (json.dumps(track, ensure_ascii=False), row['id']))
-                self.db.execute("UPDATE requests SET status='queued',error=NULL,updated_at=? WHERE id=?", (now_ms(), row['id']))
-                item = self._request_dict(self.db.execute('SELECT * FROM requests WHERE id=?', (row['id'],)).fetchone())
-                self._event('queued', item)
-                text = f"{row['requested_by']}: {item['title']}"
-                if row['dedication']:
-                    text += f". {row['dedication']}"
-                self.cue(text)
+                self._request_queued(row, result['uid'])
 
     def run(self):
         while not self.stop.is_set():

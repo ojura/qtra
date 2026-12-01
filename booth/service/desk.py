@@ -456,7 +456,10 @@ def main(argv=None):
         p.add_argument('--save', type=Path)
     sub.add_parser('apply').add_argument('plan', type=Path)
     for command in ('search', 'describe', 'cue'):
-        sub.add_parser(command).add_argument('text', nargs='+')
+        p = sub.add_parser(command)
+        p.add_argument('text', nargs='+')
+    p.add_argument('--for', dest='dedication_for', metavar='REQUEST_ID',
+                   help='The request whose dedication this caption delivers (DJ.md, "Dedication reminders").')
     p = sub.add_parser('resolve')
     p.add_argument('id'); p.add_argument('uris', nargs='*'); p.add_argument('--note', default='')
     p.add_argument('--matches', type=Path, help='JSON list of per-track match basis, rationale and source links.')
@@ -526,7 +529,10 @@ def main(argv=None):
                 body['matches'] = json.loads(args.matches.read_text(encoding='utf-8'))
             result = client.call('/api/admin/resolve-search', body)
         elif args.command == 'cue':
-            result = client.call('/api/admin/cue', {'text': ' '.join(args.text)})
+            body = {'text': ' '.join(args.text)}
+            if args.dedication_for:
+                body['dedicationFor'] = args.dedication_for
+            result = client.call('/api/admin/cue', body)
         elif args.command == 'add':
             result = add_track(client, args.uri, args.name, args.dedication, args.front, args.allow_repeat, args.request_id)
         elif args.command == 'visual':

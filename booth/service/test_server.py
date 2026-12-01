@@ -987,6 +987,200 @@ class PartyTests(unittest.TestCase):
         self.party._refresh()
         self.assertEqual(self.party.snapshot()['nowPlaying']['uri'], TRACK_A)
 
+    def events(self, kind):
+        return [json.loads(row['payload']) for row in self.party.db.execute(
+            'SELECT payload FROM events WHERE kind=? ORDER BY id', (kind,))]
+
+    def pending_request_that_cannot_be_sent(self, dedication='Za Juraja.'):
+        """Create a request while the service observes Spotify, and keep it
+        pending: the client refuses the addition before sending it."""
+        self.client.current = {**track(TRACK_B), 'uid': 'before-request', 'playing': True}
+        self.party._refresh()
+        self.stamp += 1000
+        self.party.request({'requestId': 'request-a', 'uri': TRACK_A, 'requestedBy': 'Test guest',
+                            'dedication': dedication})
+        self.client.enqueue_error = SpotifyError('No targeted queue-addition connection.', dispatched=False)
+        self.party._dispatch()
+        self.assertEqual(self.row()['status'], 'pending')
+        self.client.enqueue_error = None
+        self.stamp += 6000
+
+    def test_a_pending_request_takes_an_occurrence_added_another_way_and_is_not_sent(self):
+        self.pending_request_that_cannot_be_sent()
+        calls = len(self.client.enqueue_calls)
+        # The DJ adds the song through the app itself (DJ.md).
+        self.client.queue = [{**track(TRACK_A), 'uid': 'q0'}]
+        self.party._refresh()
+        self.assertEqual(self.row()['status'], 'queued')
+        self.assertEqual(json.loads(self.row()['track'])['uid'], 'q0')
+        self.assertEqual(self.events('request_matched'),
+                         [{'id': 'request-a', 'uri': TRACK_A, 'uid': 'q0', 'place': 'queue'}])
+        self.assertEqual([event['id'] for event in self.events('queued')], ['request-a'])
+        self.assertIn('Za Juraja.', self.party.caption_queue[-1]['text'])
+        self.party._dispatch()
+        self.stamp += 6000
+        self.party._dispatch()
+        self.assertEqual(len(self.client.enqueue_calls), calls)
+        queued = next(item for item in self.party.snapshot()['queue'] if item.get('uid') == 'q0')
+        self.assertEqual((queued['id'], queued['requestedBy'], queued['dedication']), ('request-a', 'Test guest', 'Za Juraja.'))
+        # It then plays and ends as the request's own occurrence.
+        self.client.queue = []
+        self.client.current = {**track(TRACK_A), 'uid': 'q0', 'playing': True}
+        self.party._refresh()
+        self.assertEqual(self.row()['status'], 'playing')
+        now_playing = self.party.snapshot()['nowPlaying']
+        self.assertEqual((now_playing['requestId'], now_playing['requestedBy'], now_playing['dedication']),
+                         ('request-a', 'Test guest', 'Za Juraja.'))
+        self.client.current = {**track(TRACK_B), 'uid': 'after', 'playing': True}
+        self.party._refresh()
+        self.assertEqual(self.row()['status'], 'played')
+        self.assertEqual(len(self.client.enqueue_calls), calls)
+        self.assertEqual(len(self.events('request_matched')), 1)
+
+    def test_a_pending_request_takes_its_recording_when_it_starts_playing_another_way(self):
+        self.pending_request_that_cannot_be_sent()
+        self.client.current = {**track(TRACK_A), 'uid': 'q0', 'playing': True}
+        self.party._refresh()
+        self.assertEqual(self.row()['status'], 'playing')
+        self.assertEqual(self.events('request_matched')[0]['place'], 'current')
+        self.assertEqual(self.party.snapshot()['nowPlaying']['requestId'], 'request-a')
+        calls = len(self.client.enqueue_calls)
+        self.party._dispatch()
+        self.assertEqual(len(self.client.enqueue_calls), calls)
+
+    def test_occurrences_seen_when_the_request_was_created_do_not_count(self):
+        # The recording plays and is queued before the guest asks for it.
+        self.client.current = {**track(TRACK_A), 'uid': 'playing-before', 'playing': True}
+        self.client.queue = [{**track(TRACK_A), 'uid': 'queued-before'}]
+        self.party._refresh()
+        self.stamp += 1000
+        self.request()
+        self.stamp += 1000
+        self.party._refresh()
+        self.party._dispatch()
+        self.assertEqual(self.client.enqueue_calls, [(TRACK_A, 'request-a')])
+        self.assertEqual(self.events('request_matched'), [])
+        self.assertNotIn(json.loads(self.row()['track'])['uid'], ('playing-before', 'queued-before'))
+
+    def test_a_request_created_before_the_first_observation_takes_that_observation_as_its_baseline(self):
+        self.client.queue = [{**track(TRACK_A), 'uid': 'queued-before'}]
+        self.request()
+        self.assertEqual(json.loads(self.row()['request_baseline']), {'observed': False})
+        self.party._refresh()
+        self.assertEqual(json.loads(self.row()['request_baseline']),
+                         {'observed': True, 'occurrences': [['queued-before', TRACK_A]]})
+        self.party._dispatch()
+        self.assertEqual(self.client.enqueue_calls, [(TRACK_A, 'request-a')])
+
+    def test_a_request_from_before_baselines_ends_as_played_when_its_recording_has_played(self):
+        # This is the night's request ea8800e1: created before the service kept
+        # baselines, added through the app, played and gone before the service
+        # with this code observes again.
+        self.client.current = {**track(TRACK_B), 'uid': 'before-request', 'playing': True}
+        self.party._refresh()
+        self.stamp += 1000
+        self.party.request({'requestId': 'request-a', 'uri': TRACK_A, 'requestedBy': 'Gost',
+                            'dedication': 'za Juraja od Lobela'})
+        self.party.db.execute("UPDATE requests SET request_baseline=NULL WHERE id='request-a'")
+        with self.party.lock:
+            self.stamp += 1000
+            self.party._event('track', {**track(TRACK_A), 'uid': 'q0', 'playing': True})
+            self.stamp += 1000
+            self.party._event('track', {**track(TRACK_B), 'uid': 'after', 'playing': True})
+            self.party.last_track = 'after'
+        self.client.current = {**track(TRACK_B), 'uid': 'after', 'playing': True}
+        self.stamp += 1000
+        self.party._refresh()
+        self.assertEqual(self.row()['status'], 'played')
+        self.assertEqual(json.loads(self.row()['track'])['uid'], 'q0')
+        self.assertEqual(self.events('request_matched'),
+                         [{'id': 'request-a', 'uri': TRACK_A, 'uid': 'q0', 'place': 'history'}])
+        self.party._dispatch()
+        self.assertEqual(self.client.enqueue_calls, [])
+        self.assertEqual(self.events('queued'), [])
+        self.assertEqual(self.events('dedication_due'), [])
+
+    def test_dispatch_checks_the_last_observation_before_sending_a_pending_request(self):
+        self.pending_request_that_cannot_be_sent()
+        calls = len(self.client.enqueue_calls)
+        # A poll was skipped for a control command, and the command's own
+        # observation already showed the addition.
+        self.party.playback = {**self.party.playback, 'queue': [{**track(TRACK_A), 'uid': 'q0', 'source': 'queue'}]}
+        self.party._dispatch()
+        self.assertEqual(len(self.client.enqueue_calls), calls)
+        self.assertEqual(self.row()['status'], 'queued')
+
+    def queued_dedication(self, dedication='Za plesače.'):
+        self.party._refresh()
+        self.stamp += 1000
+        self.party.request({'requestId': 'request-a', 'uri': TRACK_A, 'requestedBy': 'Test guest',
+                            'dedication': dedication})
+        self.party._dispatch()
+        self.assertEqual(self.row()['status'], 'queued')
+        return self.client.queue[0]['uid']
+
+    def play(self, uid, uri=TRACK_A):
+        self.client.queue = [item for item in self.client.queue if item.get('uid') != uid]
+        self.client.current = {**track(uri), 'uid': uid, 'playing': True}
+        self.stamp += 1000
+        self.party._refresh()
+
+    def test_an_undelivered_dedication_is_reminded_once_when_next_and_once_when_playing(self):
+        uid = self.queued_dedication()
+        self.party._refresh()
+        self.party._refresh()
+        due = self.events('dedication_due')
+        self.assertEqual(due, [{'requestId': 'request-a', 'uid': uid, 'when': 'next', 'title': track(TRACK_A)['title'],
+                                'artist': 'Test artist', 'requestedBy': 'Test guest', 'dedication': 'Za plesače.'}])
+        self.play(uid)
+        self.party._refresh()
+        self.assertEqual([event['when'] for event in self.events('dedication_due')], ['next', 'playing'])
+        self.assertEqual(json.loads(self.row()['dedication_log'])['reminded'], {uid: ['next', 'playing']})
+
+    def test_a_dedication_cued_or_spoken_for_the_request_is_not_reminded(self):
+        uid = self.queued_dedication()
+        self.party.admin('cue', {'text': 'Test guest: Za plesače.', 'dedicationFor': 'request-a'})
+        self.party._refresh()
+        self.play(uid)
+        self.assertEqual(self.events('dedication_due'), [])
+        self.assertEqual(json.loads(self.row()['dedication_log'])['delivered']['via'], 'cue')
+
+    def test_a_dj_speak_for_the_request_counts_when_it_is_shown_or_spoken(self):
+        uid = self.queued_dedication()
+        self.party._refresh()
+        self.assertEqual([event['when'] for event in self.events('dedication_due')], ['next'])
+        # Without speech the service shows the speak's text as a caption, and
+        # that delivers the dedication.
+        self.party.admin('speak', {'requestId': 'spoken-dedication-001', 'text': 'Za plesače.',
+                                   'dedicationFor': 'request-a'})
+        self.assertEqual(json.loads(self.row()['dedication_log'])['delivered']['via'], 'cue')
+        self.play(uid)
+        self.assertEqual([event['when'] for event in self.events('dedication_due')], ['next'])
+        # A silent speak without speech delivers nothing.
+        self.party.db.execute('UPDATE requests SET dedication_log=NULL')
+        self.party.admin('speak', {'requestId': 'spoken-dedication-002', 'text': 'Za plesače.', 'caption': False,
+                                   'dedicationFor': 'request-a'})
+        self.assertIsNone(self.row()['dedication_log'])
+        with self.assertRaises(ValueError):
+            self.party.admin('cue', {'text': 'Nepoznato.', 'dedicationFor': 'unknown-request'})
+
+    def test_a_request_without_a_dedication_gets_no_reminder(self):
+        uid = self.queued_dedication(dedication='')
+        self.party._refresh()
+        self.play(uid)
+        self.party._refresh()
+        self.assertEqual(self.events('dedication_due'), [])
+
+    def test_the_state_says_which_connection_observes_and_writes_and_why(self):
+        status = self.client.status
+        reason = "The desktop client's player core sends each command to the active Connect device."
+        with patch.object(self.client, 'status', side_effect=lambda: {
+                **status(), 'playbackState': {'source': 'player-api', 'device': {'id': 'phone'}},
+                'control': {'writes': 'desktop', 'reason': reason}}):
+            self.party._refresh()
+        self.assertEqual(self.party.snapshot()['spotify']['control'],
+                         {'connection': 'fixture', 'observations': 'player-api', 'writes': 'desktop', 'reason': reason})
+
     def test_native_sized_messages_are_preserved_and_oversize_is_rejected(self):
         words = 'A' * 1499 + '!'
         result = self.party.message({'requestId': 'full-native-message', 'text': words})

@@ -673,5 +673,51 @@ class DedicationTests(SilentTestCase):
         self.assertEqual(len(self.mixer.calls), 1)
 
 
+    def test_a_dedication_the_service_will_speak_is_not_reminded_and_one_it_cannot_is(self):
+        client = FakeSpotify()
+        party = server.Party(Path(self.directory.name), client=client, audio=self.audio)
+        self.addCleanup(party.db.close)
+        party.admin('configure', {'speechEnabled': True})
+        party._refresh()
+        party.request({'requestId': 'dedication-a', 'uri': TRACK_A, 'dedication': 'Za plesače.'})
+        party._dispatch()
+        uid = client.queue[0]['uid']
+        self.audio.start()
+        party._refresh()
+        self.wait_for(lambda: 'dedication-a' in self.audio.ready)
+        party._refresh()
+        self.now += 3
+        client.queue = []
+        client.current = {**track(TRACK_A), 'uid': uid, 'playing': True, 'progressMs': 500,
+                          'observedAt': int((1800000000 + self.now) * 1000)}
+        party._refresh()
+        self.wait_for(lambda: self.audio.last and self.audio.last['status'] == 'completed')
+        party._refresh()
+        due = party.db.execute("SELECT payload FROM events WHERE kind='dedication_due'").fetchall()
+        self.assertEqual(due, [])
+        self.assertEqual(len(self.mixer.calls), 1)
+        # When the preparation fails, the service cannot speak the dedication,
+        # so the DJ is reminded once before and once when the song plays.
+        self.voice.error = SpeechError('No voice.')
+        client.current = {**track(TRACK_RELINKED), 'uid': 'between', 'playing': True}
+        party._refresh()
+        party.request({'requestId': 'dedication-b', 'uri': TRACK_A, 'dedication': 'Za šank.'})
+        party._dispatch()
+        second = client.queue[0]['uid']
+        party._refresh()
+        self.wait_for(lambda: 'dedication-b' in self.audio.prepare_errors)
+        party._refresh()
+        self.now += 3
+        client.queue = []
+        client.current = {**track(TRACK_A), 'uid': second, 'playing': True, 'progressMs': 500,
+                          'observedAt': int((1800000000 + self.now) * 1000)}
+        party._refresh()
+        party._refresh()
+        due = [json.loads(row[0]) for row in party.db.execute("SELECT payload FROM events WHERE kind='dedication_due'")]
+        self.assertEqual([(event['requestId'], event['when']) for event in due],
+                         [('dedication-b', 'next'), ('dedication-b', 'playing')])
+        self.assertEqual(len(self.mixer.calls), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

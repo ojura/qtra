@@ -620,6 +620,21 @@ class DedicationAudio:
         self.changed.notify_all()
         return {'queued': True, 'id': key, 'status': 'queued'}
 
+    def dedication_arranged(self, request_id, uid):
+        """Report whether this service will speak, or has spoken, the
+        dedication of a request for its occurrence uid: the automatic job for
+        that occurrence is queued, starting, speaking or completed, or speech
+        is on and the dedication is waiting for preparation, being prepared or
+        ready for that occurrence, so observe() will queue it when the
+        occurrence starts."""
+        with self.lock:
+            entry = self.history.get(f'dedication:{request_id}:{uid}')
+            if entry and entry.get('status') in ('queued', 'starting', 'speaking', 'completed'):
+                return True
+            target = self.targets.get(request_id)
+            return bool(self.available and self.enabled and target is not None and not target.get('terminal')
+                        and request_id not in self.prepare_errors and target.get('uid') in (None, uid))
+
     def submit(self, request_id, text):
         text = short_text(text)
         if len(request_id) < 8 or not text:
