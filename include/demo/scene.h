@@ -1253,8 +1253,8 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
 // the bounds of a performer's recorded drawing and of an actor's intersect in
 // two frames in a row, and one of the two does not stand, the performer is
 // drawn on the same side of the actor in both frames, unless it gave up that
-// side in the later one. status() reports how many such pairs were compared
-// and how many changed sides.
+// side in a conflict. status() reports how many such pairs were compared and
+// how many changed sides.
 class OverlapSides {
 public:
     static constexpr float margin = .002F;
@@ -1488,12 +1488,14 @@ private:
     // A change of side found by watch(): the actor, whether the performer
     // was drawn nearer after it, and the bounds of both drawings then.
     struct Swap { QString actor; bool nearer = false; QRectF bounds, actorBounds; };
+    // A performer's drawn side of an actor (watch): whether it was drawn
+    // nearer, and whether the side is released by a conflict.
+    struct DrawnSide { bool nearer = false, released = false; };
     // `drawn` is the depth that hold() returned for it last, `before` the
     // depth of the frame before that call, `floor` its floor point's depth
-    // then, and `own` the prefix of its own parts. `drawnSides` holds, for
-    // each actor drawn over it in the frame drawn last, by fade group and
-    // name, whether the performer was drawn nearer; watch() keeps it and the
-    // counts after it.
+    // then, and `own` the prefix of its own parts. `drawnSides` holds its
+    // drawn side of each actor drawn over it in the frame drawn last, by fade
+    // group and name; watch() keeps it and the counts after it.
     struct Performer {
         std::map<QString, Hold> holds;
         int refused = 0, conflicts = 0, comparedOver = 0, swappedOver = 0;
@@ -1502,7 +1504,7 @@ private:
         float drawn = 0, before = 0, floor = 0;
         Conflict lastConflict;
         QString own;
-        std::map<std::pair<QString, QString>, bool> drawnSides;
+        std::map<std::pair<QString, QString>, DrawnSide> drawnSides;
         Swap lastSwap;
     };
     // Returns true when `performer` went through hold() in the frame drawn
@@ -1521,15 +1523,19 @@ private:
     // stand, the performer's side of the actor is compared with its side in
     // the frame drawn before, when the two were drawn over each other there
     // too. Each such pair counts under comparedOver, and each pair drawn on
-    // different sides under swappedOver, unless the performer, or the fellow
-    // on the other side, gave up that side in the frame drawn last. An actor
-    // is told apart by its fade group and name, because an act that leaves
-    // keeps its last actors in the frame while the next act adds actors of
-    // the same names.
+    // different sides under swappedOver, unless the side was released. A
+    // side is released when the performer, or the fellow on the other side,
+    // gives it up in a conflict. hold() gives it up against the actor's
+    // depth of the frame before, so the drawings can pass each other in
+    // that frame or in a later one, and the release lasts while the two stay
+    // drawn over each other until the performer is drawn on the side it
+    // holds. An actor is told apart by its fade group and name, because an
+    // act that leaves keeps its last actors in the frame while the next act
+    // adds actors of the same names.
     void watch(const std::vector<Sprite>& drawn)
     {
         for (auto& [name, state] : performers_) {
-            std::map<std::pair<QString, QString>, bool> sides;
+            std::map<std::pair<QString, QString>, DrawnSide> sides;
             const auto self = state.lastFrame != frame_ ? drawn.end()
                 : std::find_if(drawn.begin(), drawn.end(), [&name](const Sprite& sprite) { return sprite.name == name; });
             if (self != drawn.end() && self->drawing) for (const auto& other : drawn) {
@@ -1538,15 +1544,21 @@ private:
                 const auto fellow = performers_.find(other.name);
                 const bool placed = fellow != performers_.end() && fellow->second.lastFrame == frame_;
                 if (state.stands && (placed ? fellow->second.stands : other.stands)) continue;
-                const bool nearer = self->depth < other.depth;
                 const auto key = std::make_pair(other.group, other.name);
-                sides.emplace(key, nearer);
                 const auto before = state.drawnSides.find(key);
-                if (before == state.drawnSides.end()) continue;
-                ++state.comparedOver;
-                if (before->second == nearer || gaveUp(name, other.name) || (placed && gaveUp(other.name, name))) continue;
-                ++state.swappedOver;
-                state.lastSwap = {other.name, nearer, self->drawing->bounds, other.drawing->bounds};
+                const bool known = before != state.drawnSides.end();
+                DrawnSide side{self->depth < other.depth,
+                               (known && before->second.released) || gaveUp(name, other.name) || (placed && gaveUp(other.name, name))};
+                if (known) {
+                    ++state.comparedOver;
+                    if (before->second.nearer != side.nearer && !side.released) {
+                        ++state.swappedOver;
+                        state.lastSwap = {other.name, side.nearer, self->drawing->bounds, other.drawing->bounds};
+                    }
+                }
+                const auto held = state.holds.find(other.name);
+                if (held != state.holds.end() && !held->second.floor && held->second.nearer == side.nearer) side.released = false;
+                sides.emplace(key, side);
             }
             state.drawnSides = std::move(sides);
         }
