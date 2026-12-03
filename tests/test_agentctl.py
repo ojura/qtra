@@ -32,6 +32,8 @@ from agentctl import (
     run_generation,
     shared_closure,
     substitute,
+    paths_in_use,
+    unused_build_trees,
 )
 
 
@@ -1279,6 +1281,57 @@ class AdmissionFromModuleList(unittest.TestCase):
         self.assertEqual(admission_of(host, "7"), {"by": "interface", "compared": 650, "accepted": [], "from": "module.list"})
         self.assertEqual(host.commands, ["module.list"])
         self.assertIsNone(admission_of(host, "99"))
+
+
+
+class UnusedBuildTreesTests(unittest.TestCase):
+    """agentctl up lists the build trees that a finished rollout or delivery
+    left beside the checkout's preset trees and that no running process uses."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.checkout = self.root / "checkout"
+        (self.checkout / "build").mkdir(parents=True)
+        (self.checkout / "CMakePresets.json").write_text(json.dumps({"version": 3, "configurePresets": [
+            {"name": "base", "hidden": True, "binaryDir": "${sourceDir}/build/${presetName}"},
+            {"name": "release", "inherits": "base"},
+            {"name": "release-lto", "inherits": "base"}]}), encoding="utf-8")
+
+    def tree(self, name: str, home: Path) -> Path:
+        tree = self.checkout / "build" / name
+        tree.mkdir(parents=True)
+        (tree / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={home}\n", encoding="utf-8")
+        (tree / "module.so").write_bytes(b"x" * 10)
+        return tree
+
+    def test_only_unused_trees_of_the_checkout_beside_its_preset_trees_are_listed(self) -> None:
+        self.tree("release", self.checkout)
+        self.tree("release-lto", self.checkout)
+        left = self.tree("old-rollout", self.checkout)
+        loaded = self.tree("live-rollout", self.checkout)
+        self.tree("other-checkout", self.root / "elsewhere")
+        (self.checkout / "build" / "python-deps").mkdir()
+        listed = unused_build_trees(self.checkout, used=[loaded / "module.so", Path("/usr/lib/libc.so.6")])
+        self.assertEqual([entry["path"] for entry in listed], [str(left)])
+        self.assertEqual(listed[0]["bytes"], (left / "CMakeCache.txt").stat().st_size + 10)
+        self.assertRegex(listed[0]["configuredAt"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")
+
+    def test_a_process_working_in_a_tree_uses_it(self) -> None:
+        work = self.tree("work", self.checkout)
+        self.assertEqual(unused_build_trees(self.checkout, used=[work]), [])
+        self.assertEqual(unused_build_trees(self.checkout, used=[work / "sub" / "file.o"]), [])
+
+    def test_a_checkout_without_presets_has_no_trees_to_list(self) -> None:
+        (self.checkout / "CMakePresets.json").unlink()
+        self.tree("old-rollout", self.checkout)
+        self.assertEqual(unused_build_trees(self.checkout, used=[]), [])
+
+    def test_the_paths_in_use_include_this_process(self) -> None:
+        paths = paths_in_use()
+        self.assertIn(Path(os.readlink("/proc/self/exe")), paths)
+        self.assertIn(Path.cwd().resolve(), paths)
 
 
 if __name__ == "__main__":

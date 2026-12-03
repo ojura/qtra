@@ -1494,6 +1494,14 @@ host started by `up` restores the entries from that file, so after a crash the
 modules start in their earlier state instead of from the manifest's defaults
 and requests alone ([protocol](docs/protocol.md#the-stash-file)).
 
+The report's `unusedBuildTrees` lists the build trees beside the checkout's
+preset trees that are configured for the checkout and that no running process
+of the user uses: no process maps a file from such a tree, runs an executable
+from it or works in it (`unused_build_trees` in `tools/agentctl.py`). The
+preset trees themselves are not listed. A tree made for a rollout or a
+delivery shows up there once its host has ended, and it is removed when its
+work is on `master` (AGENTS.md, "Agents working together").
+
 Work queued for the `render` executor runs inside `paintGL()`, and `update()`
 only asks for a repaint. A window that no longer receives frame callbacks from
 the compositor, because it is covered, unfocused or minimised, may not repaint

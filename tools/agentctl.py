@@ -369,6 +369,83 @@ def default_build_dir() -> Path:
     return preset_tree(Path(__file__).resolve().parents[1])
 
 
+def paths_in_use() -> list[Path]:
+    """Return the paths that this user's running processes use: every file a
+    process maps (its executable, libraries and loaded modules), each
+    process's executable and each process's working directory, read from
+    /proc. Processes of other users cannot be read and are skipped."""
+    found: set[Path] = set()
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        for link in ("exe", "cwd"):
+            try:
+                found.add(Path(os.readlink(entry / link).removesuffix(" (deleted)")))
+            except OSError:
+                pass
+        try:
+            maps = (entry / "maps").read_text(errors="replace")
+        except OSError:
+            continue
+        for line in maps.splitlines():
+            fields = line.split(maxsplit=5)
+            if len(fields) == 6 and fields[5].startswith("/"):
+                found.add(Path(fields[5].removesuffix(" (deleted)")))
+    return sorted(found)
+
+
+def unused_build_trees(checkout: Path, used: list[Path] | None = None) -> list[JsonObject]:
+    """Return the build trees of `checkout` that no running process uses, so
+    that a tree left by a finished rollout or delivery is reported instead of
+    staying unnoticed (AGENTS.md, "Agents working together"). A build tree of
+    the checkout is a directory beside the trees of its configure presets
+    (compile_snippet.preset_tree) that is configured for the checkout
+    (compile_snippet.configured_for). The preset trees themselves belong to
+    the tools and are not listed. A process uses a tree when a path from
+    paths_in_use() is inside it; `used` replaces those paths, for tests. Each
+    entry gives the tree's path, the time its CMakeCache.txt was last written
+    and the bytes of its files."""
+    from compile_snippet import BuildOracleError, configured_for, preset_tree
+
+    checkout = checkout.resolve()
+    try:
+        names = [entry["name"] for entry in
+                 json.loads((checkout / "CMakePresets.json").read_text(encoding="utf-8")).get("configurePresets", [])
+                 if isinstance(entry, dict) and entry.get("name") and not entry.get("hidden")]
+    except (OSError, ValueError):
+        return []
+    presets: set[Path] = set()
+    for name in names:
+        try:
+            presets.add(preset_tree(checkout, name).resolve())
+        except BuildOracleError:
+            continue
+    in_use = paths_in_use() if used is None else [Path(path) for path in used]
+    trees: list[JsonObject] = []
+    for parent in sorted({tree.parent for tree in presets}):
+        if not parent.is_dir():
+            continue
+        for tree in sorted(parent.iterdir()):
+            if not tree.is_dir() or tree.is_symlink():
+                continue
+            tree = tree.resolve()
+            if tree in presets or configured_for(tree) != checkout:
+                continue
+            if any(path == tree or tree in path.parents for path in in_use):
+                continue
+            size = 0
+            for root, _directories, files in os.walk(tree):
+                for name in files:
+                    try:
+                        size += (Path(root) / name).lstat().st_size
+                    except OSError:
+                        pass
+            cache = (tree / "CMakeCache.txt").stat().st_mtime
+            trees.append({"path": str(tree), "configuredAt": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(cache)),
+                          "bytes": size})
+    return trees
+
+
 def source_tree(args: argparse.Namespace, source: Path) -> Path:
     """Return the build tree for a source: the tree given on the command
     line, or the tree written by the `release` preset in the checkout that
@@ -1642,7 +1719,9 @@ def host_up(args: argparse.Namespace) -> int:
     on the cores kept for live hosts, each thread with a short slice. A host
     started by this command starts there, and an attached host is moved
     there. A caller that runs as background work, such as a test, leaves its
-    host as it is. The report's "cpu" reports where the host runs."""
+    host as it is. The report's "cpu" reports where the host runs, and its
+    "unusedBuildTrees" lists the checkout's build trees that no running
+    process uses (unused_build_trees)."""
     import cpu_weight
     import file_lock
     import host_state
@@ -1725,6 +1804,11 @@ def host_up(args: argparse.Namespace) -> int:
                 return 2
             if stash is not None:
                 report["stash"] = stash
+            # A tree left by a finished rollout or delivery is listed here
+            # until it is removed (AGENTS.md, "Agents working together").
+            from compile_snippet import configured_for
+
+            report["unusedBuildTrees"] = unused_build_trees(configured_for(build) or Path(__file__).resolve().parents[1])
         except BaseException:
             if process is not None and process.poll() is None:
                 process.terminate()

@@ -224,6 +224,11 @@ you relay another agent's report.
   asks. Remove a worktree when its commits are on `master`. A running host
   should not depend on a worktree ("Deploy into the running host"); when a
   host does, for a stated reason, that worktree stays until the host ends.
+  The same holds for a build tree made for a rollout or a delivery, a tree
+  other than the trees of the checkout's configure presets: remove it once
+  its work is on `master` and no running host has files from it loaded.
+  `agentctl up` lists such trees that no running process uses under
+  `unusedBuildTrees` in its report.
 - **Landing commands stop on failure:** run them without pipes and check each
   step before the next, so that a refused fast-forward stops the sequence
   before a later step removes the worktree that holds the only copy of the
