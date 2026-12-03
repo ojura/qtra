@@ -7152,7 +7152,7 @@ private:
         // sides of these actors (OverlapSides).
         static const std::vector<scene::Sprite> none;
         const auto& composed = scene_ ? scene_->composed() : none;
-        overlapSides_.beginFrame();
+        overlapSides_.beginFrame(composed);
         if (mode == QStringLiteral("robots")) {
             using S = FleetScene;
             const auto fleet = frame.group(QStringLiteral("stage.fleet"));

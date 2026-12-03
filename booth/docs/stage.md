@@ -1249,8 +1249,22 @@ point's depth (`floor`), its kept sides (`holds`: each actor, the side,
 floor point asks for the other side now), the number of refused changes of
 side (`refused`), the number of frames with conflicting sides (`conflicts`),
 whether the sides conflict now (`conflicting`), and the sides given up in the
-last conflict (`lastConflict`). The scene reports whether each actor stands
-under `sceneDepth.actors`. For each performer, the stage lists the kinds of
+last conflict (`lastConflict`). The rule also checks its outcome in every
+frame the scene draws. Where the drawings of a performer and of an actor
+overlap in two frames in a row, and one of the two does not stand, the
+performer must be drawn on the same side of the actor in both frames, unless
+it gave up that side in a conflict. The stage counts the pairs compared this
+way (`comparedOver`) and those drawn on different sides (`swappedOver`), and
+reports the last such change of side (`lastSwappedOver`: the actor, the sides
+before and after, and the bounds of both drawings). A test reads these counts
+instead of comparing two of its own readings, because two readings are one or
+more frames apart and the performer may pass beside the actor between them.
+The rule takes a performer to be beside an actor once the bounds of the
+performer's drawing are clear of the actor's bounds in the frame before, which
+add a margin of two pixels round the actor's drawing. The scene reports, for
+each actor under `sceneDepth.actors`, whether it stands, the bounds of its
+drawing (`drawn`) and the area rasterized for it, those bounds rounded out with
+that margin (`bounds`). For each performer, the stage lists the kinds of
 region to keep clear of in `keepClear.avoids`, and for each name tag in
 `keepClear.tagAvoids`.
 

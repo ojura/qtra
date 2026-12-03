@@ -831,7 +831,10 @@ inline QRectF measureDrawing(QSize size, const std::function<void(QPainter&)>& d
 
 struct Sprite {
     QString name;
-    QRect bounds;           // logical window pixels
+    // The area rasterized for the actor, in logical window pixels: the
+    // bounds of its drawing (drawing->bounds), rounded out to whole pixels
+    // with a margin of two pixels, within the frame.
+    QRect bounds;
     std::shared_ptr<const detail::Recording> drawing;
     float depth = cubeViewDistance;
     bool ground = false;
@@ -1241,13 +1244,27 @@ inline void addTag(Frame& frame, const QString& name, float depth, QPointF topCe
 // alone, so a cycle of held sides between fellows resolves the same way in
 // every frame. The performer's own parts (names that start with `own`),
 // ground actors and front actors do not take part.
+//
+// hold() takes the performer to overlap an actor where the bounds of the
+// performer's drawing in this frame intersect the actor's Sprite::bounds of
+// the frame before, which add a margin of two pixels round the actor's
+// drawing. A held side therefore lasts until the two drawings are at least
+// that margin apart. watch() checks the outcome in every frame drawn: where
+// the bounds of a performer's recorded drawing and of an actor's intersect in
+// two frames in a row, and one of the two does not stand, the performer is
+// drawn on the same side of the actor in both frames, unless it gave up that
+// side in the later one. status() reports how many such pairs were compared
+// and how many changed sides.
 class OverlapSides {
 public:
     static constexpr float margin = .002F;
     // Starts a frame: a performer absent from the frame before begins afresh,
-    // and so does a side between fellows that no longer overlap.
-    void beginFrame()
+    // and so does a side between fellows that no longer overlap. `drawn` is
+    // the frame drawn last (Scene::composed), and the rule's outcome in it is
+    // checked against the frame drawn before it (watch).
+    void beginFrame(const std::vector<Sprite>& drawn)
     {
+        watch(drawn);
         ++frame_;
         for (auto it = pairs_.begin(); it != pairs_.end();) it = it->second.lastFrame + 1 < frame_ ? pairs_.erase(it) : std::next(it);
     }
@@ -1260,7 +1277,7 @@ public:
         const bool continuing = state.lastFrame + 1 == frame_;
         if (!continuing) state.holds.clear();
         state.lastFrame = frame_;
-        state.stands = stands; state.floor = depth;
+        state.stands = stands; state.floor = depth; state.own = own;
         // Its depth in the frame before; the actors in `others` were drawn
         // against it. A performer that begins afresh starts from its own
         // depth.
@@ -1353,8 +1370,11 @@ public:
     // Returns, for each performer: whether it stands on the floor, the depth
     // of its floor point, its kept sides (for each actor, the side, and
     // whether the floor points give that side (`floor`) or it is held), the
-    // number of refused side changes, and the number of frames with
-    // conflicting bounds since the owner came up.
+    // number of refused side changes, the number of frames with
+    // conflicting bounds since the owner came up, and watch()'s counts since
+    // then: the pairs drawn over each other in two frames in a row
+    // (`comparedOver`) and those of them drawn on different sides
+    // (`swappedOver`).
     QJsonObject status() const
     {
         QJsonObject result;
@@ -1367,7 +1387,17 @@ public:
             QJsonObject entry{{QStringLiteral("stands"), state.stands}, {QStringLiteral("floor"), state.floor},
                               {QStringLiteral("holds"), holds}, {QStringLiteral("refused"), state.refused},
                               {QStringLiteral("conflicts"), state.conflicts}, {QStringLiteral("conflicting"), state.conflicting},
-                              {QStringLiteral("current"), state.lastFrame == frame_}};
+                              {QStringLiteral("current"), state.lastFrame == frame_},
+                              {QStringLiteral("comparedOver"), state.comparedOver}, {QStringLiteral("swappedOver"), state.swappedOver}};
+            // The last change of side found by watch(): the actor, the side
+            // before and after it, and the bounds of both drawings after it.
+            if (state.swappedOver > 0)
+                entry.insert(QStringLiteral("lastSwappedOver"), QJsonObject{
+                    {QStringLiteral("actor"), state.lastSwap.actor},
+                    {QStringLiteral("from"), state.lastSwap.nearer ? QStringLiteral("behind") : QStringLiteral("front")},
+                    {QStringLiteral("to"), state.lastSwap.nearer ? QStringLiteral("front") : QStringLiteral("behind")},
+                    {QStringLiteral("bounds"), text_fit::rectJson(state.lastSwap.bounds)},
+                    {QStringLiteral("actorBounds"), text_fit::rectJson(state.lastSwap.actorBounds)}});
             // The last conflict: each actor whose side the performer gave up,
             // with the previously kept side, whether the floor points gave it,
             // the actor's depth, its movement in depth in the frame before and
@@ -1455,17 +1485,72 @@ private:
         }
         return best;
     }
+    // A change of side found by watch(): the actor, whether the performer
+    // was drawn nearer after it, and the bounds of both drawings then.
+    struct Swap { QString actor; bool nearer = false; QRectF bounds, actorBounds; };
     // `drawn` is the depth that hold() returned for it last, `before` the
-    // depth of the frame before that call, and `floor` its floor point's depth
-    // then.
+    // depth of the frame before that call, `floor` its floor point's depth
+    // then, and `own` the prefix of its own parts. `drawnSides` holds, for
+    // each actor drawn over it in the frame drawn last, by fade group and
+    // name, whether the performer was drawn nearer; watch() keeps it and the
+    // counts after it.
     struct Performer {
         std::map<QString, Hold> holds;
-        int refused = 0, conflicts = 0;
+        int refused = 0, conflicts = 0, comparedOver = 0, swappedOver = 0;
         bool conflicting = false, stands = false;
         quint64 lastFrame = 0;
         float drawn = 0, before = 0, floor = 0;
         Conflict lastConflict;
+        QString own;
+        std::map<std::pair<QString, QString>, bool> drawnSides;
+        Swap lastSwap;
     };
+    // Returns true when `performer` went through hold() in the frame drawn
+    // last and gave up its side of `actor` there.
+    bool gaveUp(const QString& performer, const QString& actor) const
+    {
+        const auto found = performers_.find(performer);
+        if (found == performers_.end() || found->second.lastFrame != frame_ || !found->second.conflicting) return false;
+        const auto& given = found->second.lastConflict.gaveUp;
+        return std::any_of(given.begin(), given.end(), [&](const Limit& limit) { return limit.bound.actor == actor; });
+    }
+    // Checks the rule's outcome in the frame drawn last (`drawn`), as the
+    // scene drew it. Where a performer that went through hold() for that
+    // frame and an actor are drawn over each other there, the bounds of
+    // their recorded drawings intersecting, and one of the two does not
+    // stand, the performer's side of the actor is compared with its side in
+    // the frame drawn before, when the two were drawn over each other there
+    // too. Each such pair counts under comparedOver, and each pair drawn on
+    // different sides under swappedOver, unless the performer, or the fellow
+    // on the other side, gave up that side in the frame drawn last. An actor
+    // is told apart by its fade group and name, because an act that leaves
+    // keeps its last actors in the frame while the next act adds actors of
+    // the same names.
+    void watch(const std::vector<Sprite>& drawn)
+    {
+        for (auto& [name, state] : performers_) {
+            std::map<std::pair<QString, QString>, bool> sides;
+            const auto self = state.lastFrame != frame_ ? drawn.end()
+                : std::find_if(drawn.begin(), drawn.end(), [&name](const Sprite& sprite) { return sprite.name == name; });
+            if (self != drawn.end() && self->drawing) for (const auto& other : drawn) {
+                if (other.ground || other.front || other.name.startsWith(state.own) || !other.drawing
+                    || !self->drawing->bounds.intersects(other.drawing->bounds)) continue;
+                const auto fellow = performers_.find(other.name);
+                const bool placed = fellow != performers_.end() && fellow->second.lastFrame == frame_;
+                if (state.stands && (placed ? fellow->second.stands : other.stands)) continue;
+                const bool nearer = self->depth < other.depth;
+                const auto key = std::make_pair(other.group, other.name);
+                sides.emplace(key, nearer);
+                const auto before = state.drawnSides.find(key);
+                if (before == state.drawnSides.end()) continue;
+                ++state.comparedOver;
+                if (before->second == nearer || gaveUp(name, other.name) || (placed && gaveUp(other.name, name))) continue;
+                ++state.swappedOver;
+                state.lastSwap = {other.name, nearer, self->drawing->bounds, other.drawing->bounds};
+            }
+            state.drawnSides = std::move(sides);
+        }
+    }
     std::map<QString, Performer> performers_;
     // The side kept between two overlapping fellows: the nearer one, and the
     // last frame of their overlap.
@@ -1560,7 +1645,8 @@ public:
                 {QStringLiteral("ground"), sprite.ground}, {QStringLiteral("front"), sprite.front},
                 {QStringLiteral("stands"), sprite.stands},
                 {QStringLiteral("group"), sprite.group}, {QStringLiteral("opacity"), sprite.opacity},
-                {QStringLiteral("bounds"), text_fit::rectJson(sprite.bounds)}});
+                {QStringLiteral("bounds"), text_fit::rectJson(sprite.bounds)},
+                {QStringLiteral("drawn"), text_fit::rectJson(sprite.drawing ? sprite.drawing->bounds : QRectF())}});
         };
         list(sprites_);
         list(frontSprites_);

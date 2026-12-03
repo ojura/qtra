@@ -1662,9 +1662,13 @@ class PartyDance(unittest.TestCase):
         # the performer takes the side given by their floor points, in every
         # frame. Where one of them does not stand (a flyer, a record in the
         # air, hung or set scenery), the nearer of the two changes only where
-        # their boxes do not overlap, so when the two overlap in two samples in
-        # a row, the same one is nearer in both. The test samples every act,
-        # and a flying delivery with its record. The conga starts 15 s into its
+        # their drawings do not overlap. The stage checks that in every frame
+        # it draws against the frame before (comparedOver and swappedOver
+        # under overlapSides). Two samples taken here are one or more frames
+        # apart, and a performer may pass beside an actor and change sides in
+        # a frame between them, so the test reads the stage's counts and does
+        # not compare its own samples. The test samples every act, and a
+        # flying delivery with its record. The conga starts 15 s into its
         # clock: about 3 s later, the drone's floor point on the line's wavy
         # path asks to swap sides with the leader while the drone hovers over
         # the leader's raised prop, and the stage must refuse that swap and
@@ -1676,11 +1680,17 @@ class PartyDance(unittest.TestCase):
         def overlaps(a, b):
             return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
-        def sample(label, seconds, until=None):
-            """Sample the scene and return the number of held pairs compared,
-            the performers seen, the walkers that took a floor order, and the
-            stage's overlapSides at the end."""
-            previous, compared, seen, walked, start = {}, 0, set(), set(), time.monotonic()
+        def counted(key, sides, since):
+            """Return how much the stage's count `key` grew over all
+            performers from the overlapSides `since` to `sides`."""
+            return sum(report[key] - since.get(performer, {}).get(key, 0) for performer, report in sides.items())
+
+        def sample(label, seconds, since, until=None):
+            """Sample the scene and return the performers seen, the walkers
+            that took a floor order, and the stage's overlapSides at the end.
+            Fail when a performer was drawn on the other side of an actor while
+            drawn over it, in any frame since the overlapSides `since`."""
+            seen, walked, start = set(), set(), time.monotonic()
             status = self.stage.run_stage()
             while time.monotonic() - start < seconds and not (until and until(status)):
                 status = self.stage.run_stage()
@@ -1689,32 +1699,22 @@ class PartyDance(unittest.TestCase):
                 # by the stage, a delivery and its record among them.
                 performers = list(status["keepClear"]["avoids"])
                 actors = {a["name"]: a for a in status["sceneDepth"]["actors"] if not a.get("ground") and not a.get("front")}
-                current = {}
                 for performer in (p for p in performers if p in actors and p in sides):
                     seen.add(performer)
                     own = performer.removesuffix("-record").removesuffix("-flight")
                     report = sides[performer]
                     for name, actor in actors.items():
-                        if name.startswith(own) or not overlaps(actors[performer]["bounds"], actor["bounds"]):
+                        # "drawn" is the bounds of each actor's drawing in
+                        # this frame; "bounds" adds the rasterized margin.
+                        if name.startswith(own) or not overlaps(actors[performer]["drawn"], actor["drawn"]):
                             continue
-                        nearer = actors[performer]["depth"] < actor["depth"]
                         stands = sides[name]["stands"] if name in sides else actor.get("stands", False)
-                        if report["stands"] and stands:
+                        if report["stands"] and stands and not report["conflicting"]:
                             # For two standing drawings, the floor points decide the side.
                             floor = sides[name]["floor"] if name in sides else actor["depth"]
-                            if not report["conflicting"] and abs(report["floor"] - floor) > .01:
-                                self.assertEqual(nearer, report["floor"] < floor,
+                            if abs(report["floor"] - floor) > .01:
+                                self.assertEqual(actors[performer]["depth"] < actor["depth"], report["floor"] < floor,
                                                  f"{label}: {performer} took the wrong side of standing {name}: {report}")
-                            continue
-                        current[(performer, name)] = nearer
-                # A performer whose sides conflicted gave one up in this frame
-                # (booth/docs/stage.md); its other sides are compared.
-                for key, nearer in current.items():
-                    given = {g["actor"] for g in sides[key[0]].get("lastConflict", {}).get("gaveUp", [])} if sides[key[0]]["conflicting"] else set()
-                    if key in previous and key[1] not in given:
-                        compared += 1
-                        self.assertEqual(previous[key], nearer, f"{label}: {key[0]} swapped sides of {key[1]} while drawn over it")
-                previous = current
                 for performer, report in sides.items():
                     if report["stands"] and any(h["floor"] for h in report["holds"]) and performer.startswith("fleet-") \
                             and "-delivery-" not in performer:
@@ -1724,10 +1724,15 @@ class PartyDance(unittest.TestCase):
             for performer, report in sides.items():
                 for hold in report["holds"]:
                     self.assertIn(hold["side"], ("front", "behind"), report)
-            return compared, seen, walked, sides
+                self.assertEqual(report["swappedOver"], since.get(performer, {}).get("swappedOver", 0),
+                                 f"{label}: {performer} swapped sides of an actor while drawn over it: {report.get('lastSwappedOver')}")
+            return seen, walked, sides
 
         refused = lambda sides, performer: sides.get(performer, {}).get("refused", 0)
         walkers = set()
+        # Each act's check starts where the one before ended, so the stage's
+        # counts cover every frame from here to the delivery's end.
+        last = self.stage.run_stage()["overlapSides"]
         for act, clock, seconds in [("disco", None, 8), ("streamers", None, 6), ("conga", 15, 8), ("stadium", None, 6),
                                     ("kolo", None, 8), ("tram", None, 6)]:
             request = {"act": act}
@@ -1735,10 +1740,12 @@ class PartyDance(unittest.TestCase):
                 request["clockSeconds"] = clock
             before = self.stage.run_stage()["overlapSides"]
             self.run_dance(**request)
-            compared, seen, walked, sides = sample(act, seconds)
+            seen, walked, sides = sample(act, seconds, last)
+            last = sides
             walkers |= walked
             if act == "conga":
-                self.assertTrue(compared, "conga: the drone did not overlap an actor of the line, so the comparison did not run")
+                self.assertTrue(counted("comparedOver", sides, before),
+                                "conga: the drone did not overlap an actor of the line, so the comparison did not run")
                 shadows = {a["name"] for a in self.stage.run_stage()["sceneDepth"]["actors"] if a["name"].endswith("-shadow")}
                 drone = next((f for f in seen if f + "-shadow" in shadows), None)
                 self.assertIsNotNone(drone, "conga: a flyer was not drawn")
@@ -1755,7 +1762,7 @@ class PartyDance(unittest.TestCase):
         delivery = f"fleet-delivery-{flying}"
         self.stage.eventually(lambda: delivery in {a["name"] for a in self.stage.run_stage()["sceneDepth"]["actors"]},
                               f"{flying}'s delivery did not set off", seconds=20)
-        compared, seen, walked, sides = sample("delivery", 20, until=lambda status: not status["deliveries"])
+        seen, walked, sides = sample("delivery", 20, last, until=lambda status: not status["deliveries"])
         self.assertIn(delivery, seen, "the flying delivery was not sampled as a performer")
         self.assertIn(delivery, sides, "the flying delivery's depth did not go through OverlapSides")
         self.run_dance(restore=True)
