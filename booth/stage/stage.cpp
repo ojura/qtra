@@ -12,6 +12,7 @@
 #include "des_commands.h"
 #include "formation.h"
 #include "scene_defaults.h"
+#include "scene_effects.h"
 #include "themes.h"
 #include "track_clock.h"
 #include "widget_looks.h"
@@ -1005,20 +1006,6 @@ struct MagicRow {
     // A row's area inside its item rectangle.
     static QRectF area(const QRectF& item) { return item.adjusted(marginX, marginY, -marginX, -marginY); }
 };
-// The 3-D effects around the cube. The scene's "effect" holds one bit per
-// effect, in this order, and each effect has a host action, a word in the
-// /efekt command and the aliases accepted for it by the command.
-struct SceneEffect { QString action, word; QStringList aliases; };
-const std::array<SceneEffect, 3>& sceneEffects()
-{
-    static const std::array<SceneEffect, 3> effects{{
-        {QStringLiteral("actionOrbitSphere"), QStringLiteral("sfera"), {QStringLiteral("sphere"), QStringLiteral("orbit")}},
-        {QStringLiteral("actionMobiusRing"), QStringLiteral("möbius"), {QStringLiteral("mobius")}},
-        {QStringLiteral("actionWireframe"), QStringLiteral("mreža"), {QStringLiteral("wireframe")}}}};
-    return effects;
-}
-constexpr int effectBit(std::size_t index) { return 1 << index; }
-constexpr int allEffects = effectBit(3) - 1;
 // The stage overlay's colours. The warm accent follows the scene's palette:
 // orange, or ice blue under "ice"; the cool accent is the desk's.
 struct StageInk {
@@ -4609,6 +4596,9 @@ public:
     }
     ~PartyStage() override
     {
+        // The effects' menu entries are not the stage's children; their
+        // activations stop reaching the stage before anything is torn down.
+        for (const auto& entry : std::as_const(effectEntries_)) if (entry) QObject::disconnect(entry, nullptr, this, nullptr);
         karaokeReport_.stop();
         if (des_) des_->removeOwner(this);
         if (scene_) scene_->removeOwner(this);
@@ -4623,7 +4613,7 @@ public:
         if (cube_ && !quitting_) {
             for (auto it = effectBefore_.begin(); it != effectBefore_.end(); ++it) {
                 if (auto* action = cube_->window()->findChild<QAction*>(it.key())) {
-                    if (action->isChecked() != it.value()) action->trigger();
+                    if (action->isChecked() != it.value()) action->setChecked(it.value());
                 }
             }
             cube_->removeEventFilter(this);
@@ -4752,7 +4742,7 @@ public:
                 {QStringLiteral("captionId"), cue_.id},
                 {QStringLiteral("caption"), cue_.text}, {QStringLiteral("captionSeconds"), cue_.seconds},
                 {QStringLiteral("pendingCaptions"), des_ ? des_->waiting(QStringLiteral("cue")) : 0},
-                {QStringLiteral("effect"), effectIndex_}, {QStringLiteral("effectError"), effectError_},
+                {QStringLiteral("effect"), effectIndex_}, {QStringLiteral("effectAsked"), effectAsked_}, {QStringLiteral("effectError"), effectError_},
                 {QStringLiteral("fileError"), fileError_}, {QStringLiteral("paintCount"), QString::number(paints_)}, {QStringLiteral("tickCount"), QString::number(ticks_)}, {QStringLiteral("frameTickCount"), QString::number(frameTicks_)}, {QStringLiteral("movers"), moverStatus()}, {QStringLiteral("waits"), waitsStatus()}, {QStringLiteral("overlayPaintMs"), paintMs_}, {QStringLiteral("overlayLayerPaints"), qint64(layerPaints_)},
                 {QStringLiteral("requestUrl"), requestUrl()},
                 {QStringLiteral("djCursorPixels"), cube_->window()->cursor().pixmap().width()},
@@ -6794,20 +6784,66 @@ private:
         const std::array<QString, 4> modes{QStringLiteral("orbit"), QStringLiteral("robots"), QStringLiteral("laser"), QStringLiteral("orbit")};
         return modes[static_cast<std::size_t>(seconds() / Pace::sceneModeSeconds) % modes.size()];
     }
+    // Applies the party state's scene effects (scene_effects.h) to the Cube
+    // menu entries of their modules. While a set asked for by askEffects
+    // waits for the service's answer, the entries show that set. The module
+    // of an effect with readsState reads its bit from the state itself, so
+    // the stage only checks that the module is loaded. The entries are
+    // switched with setChecked, which emits toggled for the module's handler
+    // and not triggered, so only a user's activation reaches
+    // watchEffectEntry's handler.
     void applyEffect()
     {
         if (!cube_) return;
-        effectIndex_ = std::clamp(state_.value(QStringLiteral("scene")).toObject().value(QStringLiteral("effect")).toInt(0), 0, allEffects);
+        effectIndex_ = booth::sceneEffectsIn(state_.value(QStringLiteral("scene")).toObject());
+        const int wanted = effectAsked_ >= 0 ? effectAsked_ : effectIndex_;
         QStringList missing;
-        for (std::size_t index = 0; index < sceneEffects().size(); ++index) {
-            const QString& name = sceneEffects()[index].action;
-            auto* action = cube_->window()->findChild<QAction*>(name);
-            const bool wanted = (effectIndex_ & effectBit(index)) != 0;
-            if (!action) { if (wanted) missing.append(name); continue; }
-            if (!effectBefore_.contains(name)) effectBefore_.insert(name, action->isChecked());
-            if (action->isChecked() != wanted) action->trigger();
+        for (const booth::SceneEffect& effect : booth::sceneEffects()) {
+            auto* action = cube_->window()->findChild<QAction*>(effect.action);
+            const bool on = (wanted & effect.bit) != 0;
+            if (!action) { if (on) missing.append(effect.action); continue; }
+            watchEffectEntry(action, effect.bit);
+            if (effect.readsState) continue;
+            if (!effectBefore_.contains(effect.action)) effectBefore_.insert(effect.action, action->isChecked());
+            if (action->isChecked() != on) action->setChecked(on);
         }
         effectError_ = missing.isEmpty() ? QString() : QStringLiteral("Load scene modules for: ") + missing.join(QStringLiteral(", "));
+    }
+    // A user's activation of an effect's menu entry (a click, its shortcut,
+    // or the agent's action.trigger) asks for the current set with that
+    // effect switched over, by the same path as /efekt, so the party state
+    // stays the one record of which effects are on. A failed change is shown
+    // in the desk.
+    void watchEffectEntry(QAction* action, int bit)
+    {
+        for (const auto& watched : std::as_const(effectEntries_)) if (watched == action) return;
+        effectEntries_.append(action);
+        connect(action, &QAction::triggered, this, [this, bit] {
+            askEffects((effectAsked_ >= 0 ? effectAsked_ : effectIndex_) ^ bit, [this](bool ok, const QString& notice) {
+                if (!ok && desk_) desk_->showNotice(notice);
+            });
+        });
+    }
+    // Asks the service for this set of scene effects; /efekt and the effects'
+    // menu entries use it. A cube's effect needs the ring style, so a set
+    // with one of them asks for the ring as well. The entries show the
+    // asked set until the service answers (applyEffect); then the stage reads
+    // the state, which the service has already published with the set when it
+    // took it.
+    void askEffects(int effects, party::CommandReply reply)
+    {
+        QJsonObject change{{QStringLiteral("effect"), effects}};
+        const bool cube = (effects & booth::cubeEffects()) != 0;
+        if (cube) change.insert(QStringLiteral("audioStyle"), QStringLiteral("ring"));
+        const quint64 ask = ++effectAsks_;
+        effectAsked_ = effects;
+        applyEffect();
+        scene(change, cube ? QStringLiteral("Efekti uz stil prsten.") : effects ? QStringLiteral("Efekti su uključeni.")
+                                 : QStringLiteral("Efekti su isključeni."),
+              [this, ask, reply = std::move(reply)](bool ok, const QString& notice) {
+                  if (ask == effectAsks_) { effectAsked_ = -1; readState(); applyEffect(); }
+                  reply(ok, notice);
+              });
     }
     void openRequests()
     {
@@ -8734,18 +8770,19 @@ private:
                 return sizes.completions(sizeNow(), asPercent,
                     {QStringLiteral("Veći roboti"), QStringLiteral("Manji roboti"), QStringLiteral("Najveći"), QStringLiteral("Najmanji")});
             }, sizes});
-        // The effects' words, from sceneEffects(), and the word for no effect.
+        // The effects' words, from the scene's effects (scene_effects.h), and
+        // the word that switches every effect off. The words given to /efekt
+        // make up the whole set: an effect left out is switched off.
         const QString noEffect = QStringLiteral("ništa");
         QStringList effectWords{noEffect};
         QList<QPair<QStringList, QString>> effectTable;
-        for (std::size_t index = 0; index < sceneEffects().size(); ++index) {
-            const auto& effect = sceneEffects()[index];
+        for (const booth::SceneEffect& effect : booth::sceneEffects()) {
             effectWords << effect.word;
-            effectTable.append({QStringList{effect.word} + effect.aliases, QString::number(effectBit(index))});
+            effectTable.append({QStringList{effect.word} + effect.aliases, QString::number(effect.bit)});
         }
         effectTable.append({{noEffect, QStringLiteral("none")}, QStringLiteral("0")});
         add(QStringLiteral("efekt"), {QStringLiteral("effect")}, effectWords.join(QLatin1Char('|')) + QStringLiteral("…"),
-            QStringLiteral("3-D efekti oko kocke; uključuje stil prsten"), look,
+            QStringLiteral("3-D efekti oko kocke i orbite pjesama; efekti oko kocke uključuju stil prsten"), look,
             effectWords + QStringList{effectWords[1] + QLatin1Char(' ') + effectWords[2]},
             [this, effectTable, effectWords](const CommandCall& call, CommandReply reply) {
                 int effect = 0; bool understood = !call.arguments.isEmpty();
@@ -8756,15 +8793,12 @@ private:
                 if (!understood) {
                     reply(false, QStringLiteral("Odaberi: %1 ili njihov spoj.").arg(effectWords.join(QStringLiteral(", ")))); return;
                 }
-                // City and waterfall styles keep the cube clear, so effects use the ring.
-                QJsonObject change{{QStringLiteral("effect"), effect}};
-                if (effect) change.insert(QStringLiteral("audioStyle"), QStringLiteral("ring"));
-                scene(change, effect ? QStringLiteral("Efekti uz stil prsten.") : QStringLiteral("Efekti su isključeni."), reply);
+                askEffects(effect, reply);
             }, [sceneValue, noEffect] {
-                const int effect = sceneValue("effect").toInt();
+                const int effect = booth::sceneEffectsIn(QJsonObject{{QStringLiteral("effect"), sceneValue("effect")}});
                 QStringList shown;
-                for (std::size_t index = 0; index < sceneEffects().size(); ++index)
-                    if (effect & effectBit(index)) shown << sceneEffects()[index].word;
+                for (const booth::SceneEffect& each : booth::sceneEffects())
+                    if (effect & each.bit) shown << each.word;
                 if (shown.isEmpty()) return noEffect;
                 const QString last = shown.takeLast();
                 return shown.isEmpty() ? last : shown.join(QStringLiteral(", ")) + QStringLiteral(" i ") + last;
@@ -9135,6 +9169,9 @@ private:
     StageToolTip* toolTip_ = nullptr;   // the window's one tooltip, for every widget in it
     QString originalTitle_, stateFile_, adminTokenFile_, fileError_, qrPath_, bookPath_, lastTrack_, lastRequest_, effectError_;
     QHash<QString, bool> effectBefore_;
+    // The effects' menu entries whose activations ask for a change
+    // (watchEffectEntry).
+    QList<QPointer<QAction>> effectEntries_;
     QJsonObject state_, karaokeGeometry_, windowToggle_;
     // The console kept by the previous generation, until the desk takes it.
     QJsonObject resumeConsole_;
@@ -9190,6 +9227,10 @@ private:
     Cue cue_;
     double cueStart_ = 0, lastExternalCue_ = longAgo, nextAside_ = CaptionTime::firstAside;
     int effectIndex_ = 0;
+    // The set of effects asked for by askEffects while the service has not
+    // answered, else -1, and the number of the last ask.
+    int effectAsked_ = -1;
+    quint64 effectAsks_ = 0;
     double nextEffectCheck_ = 0;
     std::size_t aside_ = 0;
     quint64 paints_ = 0;

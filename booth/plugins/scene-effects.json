@@ -1,0 +1,8 @@
+{
+  "effects": [
+    {"word": "sfera", "aliases": ["sphere", "orbit"], "action": "actionOrbitSphere", "cubeEffect": true},
+    {"word": "möbius", "aliases": ["mobius"], "action": "actionMobiusRing", "cubeEffect": true},
+    {"word": "mreža", "aliases": ["wireframe"], "action": "actionWireframe", "cubeEffect": true},
+    {"word": "orbite", "aliases": ["orbits"], "action": "actionSongOrbits", "cubeEffect": false, "readsState": true}
+  ]
+}

@@ -310,6 +310,8 @@ class Service(BaseHTTPRequestHandler):
             if action == "book":
                 return self.reply({"bookMoment": {"title": "Fixture photo"}})
             if action == "scene":
+                if self.server.scene_reply_gate:
+                    self.server.scene_reply_gate.wait(10)
                 return self.reply({"scene": data})
             return self.reply({"queued": True})
         if self.path == "/api/search/describe":
@@ -484,7 +486,7 @@ void pa_simple_free(pa_simple *stream) { free(stream); }
         self.server.message_work = {}
         self.server.lyrics_requests = []
         self.server.admin_actions = []
-        self.server.speak_reply_gate = None
+        self.server.speak_reply_gate = self.server.scene_reply_gate = None
         self.server.lyrics_results, self.server.lyrics_gates, self.server.lyrics_statuses, self.server.lyrics_mutators = {}, {}, {}, {}
         self.server.state_reads = 0
         self.server.state_snapshot = {}
@@ -1713,6 +1715,93 @@ extern "C" RUNTIME_AGENT_EXPORT const RuntimeAgentSnippet* runtime_agent_snippet
         self.assertIsNone(after["result"]["drawingWidget"], after)
         self.assertEqual(after["result"]["controller"]["refusal"], "", after)
         self.run_stage()
+
+    def test_the_scene_effects_include_the_song_orbits(self):
+        """The party state's scene.effect switches the cube's effects through
+        their menu entries, and the song orbits read their own bit from the
+        state. /efekt and a user's activation of an effect's menu entry ask the
+        service for a set of effects by one path; a cube's effect asks for the
+        ring style with it, and the orbits alone do not."""
+        admin_token_file(self.folder).write_text("private-fixture-token")
+        effects = json.loads((ROOT / "booth/plugins/scene-effects.json").read_text(encoding="utf-8"))["effects"]
+        bits = {effect["action"]: 1 << index for index, effect in enumerate(effects)}
+        sphere, ring, wireframe, orbits = (bits[name] for name in
+                                           ("actionOrbitSphere", "actionMobiusRing", "actionWireframe", "actionSongOrbits"))
+        self.assertEqual([effect["word"] for effect in effects], ["sfera", "möbius", "mreža", "orbite"])
+
+        def checked(name):
+            return self.client.request("object.get", {"objectName": name, "property": "checked"})
+
+        def scene_effect(value):
+            self.state["revision"] += 1
+            self.state["scene"]["effect"] = value
+            self.write_state()
+
+        def posted(count):
+            self.eventually(lambda: sum(a["action"] == "scene" for a in self.server.admin_actions) >= count,
+                            "the effects did not reach the service")
+            return [a["body"] for a in self.server.admin_actions if a["action"] == "scene"][count - 1]
+
+        self.run_stage(stateFile=str(self.state_file))
+        # The orbits' bit without their module: the stage applies the other
+        # bits and reports the missing module where it reports the others.
+        scene_effect(sphere | orbits)
+        self.eventually(lambda: self.run_stage()["effect"] == sphere | orbits and checked("actionOrbitSphere"),
+                        "the stage did not apply the sphere's bit beside the orbits'")
+        self.assertEqual(self.run_stage()["effectError"], "Load scene modules for: actionSongOrbits")
+        # With the module loaded, the orbits read their bit from the state, and
+        # the module's menu entry shows it.
+        module = self.client.request("snippet.load", {"path": str(BUILD / "agent_snippet_song_orbits.so")})["moduleId"]
+
+        def run_orbits(**request):
+            started = self.client.request("snippet.run", {"moduleId": module, "executor": "render", "request": request})
+            finished = self.client.wait_for_operation(started["operationId"], timeout=STALL_SECONDS)["data"]
+            self.assertEqual(finished["outcome"], "completed", finished)
+            return finished["result"]
+
+        self.assertTrue(run_orbits(stateFile=str(self.state_file))["on"])
+        self.eventually(lambda: checked("actionSongOrbits") and self.run_stage()["effectError"] == "",
+                        "the orbits' menu entry did not show the party state")
+        scene_effect(ring | wireframe)
+        self.eventually(lambda: not checked("actionOrbitSphere") and checked("actionMobiusRing") and checked("actionWireframe")
+                        and not checked("actionSongOrbits") and not run_orbits(status=True)["on"],
+                        "the effects did not follow the party state")
+
+        # /efekt takes the whole set in words; a set of only the orbits keeps
+        # the audio style.
+        self.magic("/efekt orbite"); self.assertEqual(posted(1), {"effect": orbits})
+        self.magic("/efekt sfera orbite"); self.assertEqual(posted(2), {"effect": sphere | orbits, "audioStyle": "ring"})
+        self.magic("/efekt orbits, mreža"); self.assertEqual(posted(3), {"effect": orbits | wireframe, "audioStyle": "ring"})
+        self.magic("/efekt sfera möbius mreža orbite")
+        self.assertEqual(posted(4), {"effect": sphere | ring | wireframe | orbits, "audioStyle": "ring"})
+        self.magic("/efekt ništa"); self.assertEqual(posted(5), {"effect": 0})
+        self.magic("/efekt orbite zvijezde")
+        self.assertIn("orbite", self.console_job("/efekt orbite zvijezde", "failed")["notice"])
+        self.assertEqual(sum(a["action"] == "scene" for a in self.server.admin_actions), 5, "a refused set reached the service")
+
+        # A menu entry's activation asks for the party state's set with that
+        # effect switched over. While the service has not answered, the
+        # entries show the asked set; afterwards they show the state, which
+        # the fixture does not change.
+        self.server.scene_reply_gate = gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.client.request("action.trigger", {"objectName": "actionSongOrbits"})
+        self.assertEqual(posted(6), {"effect": ring | wireframe | orbits, "audioStyle": "ring"})
+        gate.set()
+        self.eventually(lambda: self.run_stage()["effectAsked"] == -1, "the stage did not take the service's answer")
+        gate.clear()
+        self.client.request("action.trigger", {"objectName": "actionMobiusRing"})
+        self.assertEqual(posted(7), {"effect": wireframe, "audioStyle": "ring"})
+        self.assertEqual(self.run_stage()["effectAsked"], wireframe)
+        # The stage applies the effects at each state it reads; the asked set
+        # holds over a new state until the answer.
+        scene_effect(ring | wireframe)
+        self.eventually(lambda: self.run_stage()["revision"] == self.state["revision"], "the stage did not read the new state")
+        self.assertFalse(checked("actionMobiusRing"), "the stage put the ring back before the service answered")
+        gate.set()
+        self.eventually(lambda: self.run_stage()["effectAsked"] == -1 and checked("actionMobiusRing"),
+                        "the ring's entry did not show the party state after the answer")
+        self.assertEqual(self.run_stage()["effect"], ring | wireframe)
 
     def magic(self, words, enter=True):
         """Types into the Magic box and, by default, presses Enter and waits for

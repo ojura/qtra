@@ -89,6 +89,16 @@ SCENE_DEFAULTS = json.loads(
     (Path(__file__).resolve().parent.parent / 'plugins/scene-defaults.json').read_text(encoding='utf-8'))
 # A caption's sender may ask for at most this many seconds.
 CAPTION_LONGEST_ASKED_SECONDS = 45
+# The scene's effects are in ../plugins/scene-effects.json, and the stage
+# modules embed the same file (stage/scene_effects.h). scene.effect holds one
+# bit for each effect, 1 << its index in the file. The city and waterfall
+# audio styles keep the cube clear, so under them the service switches off the
+# cube's effects (CUBE_EFFECTS: drawn on the cube or around it) and keeps the
+# others, such as the song orbits.
+SCENE_EFFECTS = json.loads(
+    (Path(__file__).resolve().parent.parent / 'plugins/scene-effects.json').read_text(encoding='utf-8'))['effects']
+ALL_EFFECTS = sum(1 << index for index, _ in enumerate(SCENE_EFFECTS))
+CUBE_EFFECTS = sum(1 << index for index, effect in enumerate(SCENE_EFFECTS) if effect.get('cubeEffect'))
 
 
 def caption_seconds(text, asked=0):
@@ -345,10 +355,11 @@ class Party:
         self.caption = None
         self.caption_queue = collections.deque()
         self.scene = self.setting('scene', {'mode': 'auto', 'energy': SCENE_DEFAULTS['energy'], 'palette': 'orange', 'effect': 5})
+        self.scene.setdefault('effect', 0)
         self.scene.setdefault('audioStyle', 'ring')
         self.scene.setdefault('audioActStartedAt', now_ms())
         if self.scene['audioStyle'] in ('city', 'waterfall'):
-            self.scene['effect'] = 0
+            self.scene['effect'] &= ~CUBE_EFFECTS
         self.scene_manual_until = 0
         self.karaoke = Karaoke(self.setting('karaoke'))
         # external_karaoke holds, by URI, the external karaoke tracks declared
@@ -1231,15 +1242,17 @@ class Party:
     def _advance_show(self):
         stamp = now_ms()
         if self.scene['audioStyle'] in ('city', 'waterfall'):
-            self.scene['effect'] = 0
+            self.scene['effect'] &= ~CUBE_EFFECTS
             if stamp - self.scene['audioActStartedAt'] >= AUDIO_ACT_MS:
                 self.scene['audioStyle'] = 'waterfall' if self.scene['audioStyle'] == 'city' else 'city'
                 self.scene['audioActStartedAt'] = stamp
                 self.set_setting('scene', self.scene)
                 self._event('audio_act', {'style': self.scene['audioStyle'], 'startedAt': stamp})
         elif self.scene.get('mode') == 'auto' and stamp > self.scene_manual_until and stamp - self.last_auto_scene > 75000:
+            # The automatic scene turns through combinations of the cube's
+            # effects and leaves the other effects as they are.
             effects = [1, 6, 3, 0, 7, 2, 5, 4]
-            self.scene['effect'] = effects[self.scene_index % len(effects)]
+            self.scene['effect'] = (self.scene['effect'] & ~CUBE_EFFECTS) | (effects[self.scene_index % len(effects)] & CUBE_EFFECTS)
             self.scene_index += 1
             self.last_auto_scene = stamp
         if self.book_enabled and stamp - self.last_book > 105000:
@@ -1541,10 +1554,14 @@ class Party:
                 scale = float(body['graphicsScale']) if 'graphicsScale' in body else None
                 if scale is not None and not (math.isfinite(scale) and scale > 0):
                     raise ValueError('graphicsScale is a number above 0.')
+                effect = body.get('effect')
+                if 'effect' in body and (type(effect) is not int or not 0 <= effect <= ALL_EFFECTS):
+                    raise ValueError(f'effect is a whole number from 0 to {ALL_EFFECTS}, one bit for each effect in '
+                                     'plugins/scene-effects.json.')
                 self.scene.update({'mode': mode, 'energy': max(0, min(1, float(body.get('energy', self.scene['energy'])))),
                     'palette': clean(body.get('palette', self.scene['palette']), 30)})
                 if 'effect' in body:
-                    self.scene['effect'] = int(body['effect'])
+                    self.scene['effect'] = effect
                 if scale is not None:
                     self.scene['graphicsScale'] = scale
                 if 'songVisual' in body:
@@ -1553,7 +1570,7 @@ class Party:
                     self.scene['audioActStartedAt'] = now_ms()
                 self.scene['audioStyle'] = style
                 if style in ('city', 'waterfall'):
-                    self.scene['effect'] = 0
+                    self.scene['effect'] &= ~CUBE_EFFECTS
                 self.scene_manual_until = now_ms() + int(body.get('holdSeconds', 600)) * 1000
                 self.set_setting('scene', self.scene)
                 self._event('scene', self.scene)

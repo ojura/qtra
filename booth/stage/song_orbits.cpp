@@ -20,7 +20,7 @@
 //
 // Everything is read from the party's state file (booth/docs/stage.md, "State
 // file"): the playing song, its length and its playback clock (track_clock.h), the queue with
-// each entry's status, and the scene's palette. Covers are read from each
+// each entry's status, and the scene's palette and effects. Covers are read from each
 // track's artUrl (covers.h). The module does not use the audio analysis.
 //
 // The shared scene (include/demo/scene.h) draws the system in its opaque
@@ -30,11 +30,15 @@
 // parts behind the sun are drawn first, then the sun, then the parts in front
 // of it. The tags and the ring labels are scene actors.
 //
+// The system is one of the scene's effects (scene_effects.h): it is on while
+// the party state's scene.effect has its bit, so /efekt orbite switches it on,
+// and it comes and goes through scene::Fade. The module reads that bit with
+// the rest of the state, from its first run until its release, also while the
+// system is off, so the songs and their covers are ready when it comes on.
 // Loading the module adds a checkable "Song orbits" entry to the Cube menu
-// (Ctrl+Shift+Q). A run request switches the system on, {"restore": true} or
-// {"remove": true} switches it off, and {"toggle": true} switches it over;
-// the system comes and goes through scene::Fade. {"stateFile": path} sets the
-// state file. {"status": true} only reports.
+// (Ctrl+Shift+Q), checked while the system is on. The stage turns a user's
+// activation of the entry into a change of scene.effect, by /efekt's path.
+// {"stateFile": path} sets the state file, and {"status": true} only reports.
 
 #include "agent/agent_abi.h"
 #include "agent/module_handover.h"
@@ -43,6 +47,7 @@
 #include "demo/scene.h"
 #include "demo/text_fit.h"
 #include "formation.h"
+#include "scene_effects.h"
 #include "scene_toggle.h"
 #include "track_clock.h"
 
@@ -76,7 +81,7 @@
 #include <numbers>
 #include <vector>
 
-QTRA_KEEP(R"({"requests": [{"request": {"status": true}, "fields": {"installed": "equal", "stateFile": "equal"}}]})");
+QTRA_KEEP(R"({"requests": [{"request": {"status": true}, "fields": {"installed": "equal", "on": "equal", "stateFile": "equal"}}]})");
 
 namespace {
 
@@ -137,6 +142,11 @@ constexpr int coverSide = 256;
 // The longest step of a frame's motion, so a pause in drawing does not make
 // the planets jump.
 constexpr double longestStep = .1;
+
+// The module's Cube menu entry. The scene's effects list the system under this
+// name (scene_effects.h), with its bit in scene.effect.
+QString menuEntryName() { return QStringLiteral("actionSongOrbits"); }
+const booth::SceneEffect* orbitsEffect() { return booth::sceneEffectOf(menuEntryName()); }
 
 QColor stageWords() { return QColor("#f7f2ea"); }
 QColor warmAccent(const QString& palette) { return palette == QStringLiteral("ice") ? QColor("#7bdffc") : QColor("#ff8a42"); }
@@ -321,7 +331,7 @@ struct Texture { GLuint id = 0; QSize size; QVector3D average; Fade::Level shown
 
 class Orbits final : public QObject {
 public:
-    explicit Orbits(CubeWidget* cube) : QObject(cube), cube_(cube), covers_(this, coverSide)
+    Orbits(CubeWidget* cube, int bit) : QObject(cube), cube_(cube), covers_(this, coverSide), bit_(bit)
     {
         setObjectName(QStringLiteral("songOrbits"));
         geometryOwner_ = new QObject(this); geometryOwner_->setObjectName(QStringLiteral("songOrbitsGeometry"));
@@ -388,12 +398,14 @@ public:
         passes.opaque = [this] { draw(); };
         scene_->addGeometryOwner(geometryOwner_, std::move(passes));
         scene_->addOwner(actorOwner_, [this](scene::Frame& frame) { submit(frame); });
+        scene_->onFrame(this, [this] { showOnEntry(); });
         cube_->update();
         return true;
     }
     // The widget's OpenGL context must be current.
     void destroyGl()
     {
+        if (scene_) { scene_->removeFrameStep(this); }
         if (scene_) { scene_->removeOwner(actorOwner_); }
         if (scene_) { scene_->removeOwner(geometryOwner_); }
         if (!gl_ || QOpenGLContext::currentContext() != owner_) return;
@@ -408,18 +420,16 @@ public:
         bodyProgram_.removeAllShaders(); lineProgram_.removeAllShaders();
     }
 
-    // Switches the system on or off; it comes and goes at the fade's pace.
-    // `atOnce` shows it at once, as a generation that takes over a shown
-    // system does.
-    void setEnabled(bool enabled, bool atOnce = false)
-    {
-        enabled_ = enabled;
-        if (atOnce) shown_ = Fade::Level(enabled);
-        cube_->update();
-    }
-    bool enabled() const { return enabled_; }
-    // True once the system has faded out after being switched off.
-    bool gone() const { return !enabled_ && shown_.hidden(); }
+    // Whether the party state's scene.effect has the system's bit, as last
+    // read. The system comes and goes at the fade's pace.
+    bool on() const { return on_; }
+    // Reads the state at once, without waiting for the next read's time.
+    void readNow() { nextReadMs_ = 0; readState(); }
+    // A generation that takes over from a previous one shows a system that
+    // is on at once, as the previous one showed it.
+    void showAtOnce() { if (on_) shown_ = Fade::Level(true); }
+    // The menu entry shows whether the system is on (showOnEntry).
+    void setMenuEntry(QAction* entry) { entry_ = entry; }
     void setStateFile(const QString& path) { if (path != stateFile_) { stateFile_ = path; nextReadMs_ = 0; } }
     QString stateFile() const { return stateFile_; }
     // The phase of each body, handed to the next generation so the system
@@ -458,8 +468,9 @@ public:
         for (const int minutes : Shape::ringMinutes) if (minutes <= horizon_)
             rings.append(QJsonObject{{QStringLiteral("minutes"), minutes}, {QStringLiteral("radius"), radiusFor(minutes * 60000.0)}});
         for (const QString& name : actorNames_) tags.append(name);
-        return {{QStringLiteral("installed"), enabled_}, {QStringLiteral("shown"), shown_.value()},
-                {QStringLiteral("leaving"), !enabled_ && !shown_.hidden()}, {QStringLiteral("stateFile"), stateFile_},
+        return {{QStringLiteral("installed"), true}, {QStringLiteral("on"), on_}, {QStringLiteral("effectBit"), bit_},
+                {QStringLiteral("shown"), shown_.value()},
+                {QStringLiteral("leaving"), !on_ && !shown_.hidden()}, {QStringLiteral("stateFile"), stateFile_},
                 {QStringLiteral("stateError"), stateError_}, {QStringLiteral("reads"), reads_},
                 {QStringLiteral("frames"), frames_}, {QStringLiteral("prepareMs"), prepareMs_}, {QStringLiteral("drawMs"), drawMs_},
                 {QStringLiteral("sun"), QJsonObject{{QStringLiteral("key"), sun_.key}, {QStringLiteral("title"), sun_.title},
@@ -517,7 +528,9 @@ private:
         const QJsonObject state = QJsonDocument::fromJson(file.read(stateBytes), &error).object();
         if (error.error != QJsonParseError::NoError) { stateError_ = error.errorString(); return; }
         stateError_.clear(); ++reads_;
-        palette_ = text(state.value(QStringLiteral("scene")).toObject(), "palette");
+        const QJsonObject scene = state.value(QStringLiteral("scene")).toObject();
+        palette_ = text(scene, "palette");
+        on_ = (booth::sceneEffectsIn(scene) & bit_) != 0;
         readSun(state);
         readQueue(state.value(QStringLiteral("queue")).toArray());
         firstRead_ = false;
@@ -704,13 +717,7 @@ private:
         mvp_ = cube_->m_projection * view;
         fitScale(dt);
         readState();
-        shown_.advance(enabled_, dt);
-        if (gone() && !removing_) {
-            // The fade has ended: the system leaves at the start of the next
-            // frame, outside the scene's walk over its owners.
-            removing_ = true;
-            cube_->enqueueRenderCallback([cube = cube_] { finishRemoval(cube); });
-        }
+        shown_.advance(on_, dt);
         advanceSun(dt);
         advanceBodies(dt);
         keepCovers(dt);
@@ -1023,7 +1030,7 @@ private:
     void submit(scene::Frame& frame)
     {
         actorNames_.clear();
-        if (!enabled_ || size_.isEmpty()) return;
+        if (!on_ || size_.isEmpty()) return;
         const double u = size_.height() / 1600.0;
         // Each ring is labelled where it leaves the sun's right side.
         const QFont ringFont = tagFont(16 * u, false);
@@ -1102,7 +1109,14 @@ private:
         }
     }
 
-    static void finishRemoval(CubeWidget* cube);
+    // The frame step: the menu entry is checked while the system is on. A
+    // user's activation flips the entry's check at once, and the entry shows
+    // the state again in the next frame unless the stage has changed the state
+    // meanwhile.
+    void showOnEntry()
+    {
+        if (entry_ && entry_->isChecked() != on_) { const QSignalBlocker blocker(entry_.data()); entry_->setChecked(on_); }
+    }
 
     CubeWidget* cube_;
     booth::CoverReads covers_;
@@ -1117,8 +1131,10 @@ private:
     std::map<QString, Texture> textures_;
     std::vector<LineVertex> farLines_, nearLines_;
 
-    bool enabled_ = true, removing_ = false, firstRead_ = true;
+    const int bit_;
+    bool on_ = false, firstRead_ = true;
     Fade::Level shown_;
+    QPointer<QAction> entry_;
     QString stateFile_, stateError_, palette_;
     qint64 nextReadMs_ = 0, reads_ = 0, frames_ = 0;
     QElapsedTimer clock_;
@@ -1136,24 +1152,19 @@ private:
 };
 
 Orbits* orbits = nullptr;
-QAction* toggleAction = nullptr;
-// The state file and whether the system is on are kept outside the system
-// while it is off, so switching it on again uses the same file.
+QAction* menuEntry = nullptr;
+// The state file, kept outside the system, so a run that sets it before the
+// system exists still gives it to the system.
 QString stateFile;
 bool cameUp = false;
 module_handover::Keeper keeper;
 constexpr const char* descriptorName = "songs ahead orbiting the playing song";
 
+// The handover holds the state file and each body's phase. Whether the system
+// is on is not part of it: every generation reads that from the party state.
 QJsonObject handover()
 {
-    return {{QStringLiteral("installed"), orbits != nullptr && orbits->enabled()}, {QStringLiteral("stateFile"), stateFile},
-            {QStringLiteral("phases"), orbits ? orbits->phases() : QJsonObject()}};
-}
-
-void syncToggleAction()
-{
-    if (toggleAction) { const QSignalBlocker blocker(toggleAction); toggleAction->setChecked(orbits && orbits->enabled()); }
-    if (cameUp) keeper.write(handover());
+    return {{QStringLiteral("stateFile"), stateFile}, {QStringLiteral("phases"), orbits ? orbits->phases() : QJsonObject()}};
 }
 
 // The widget's OpenGL context must be current.
@@ -1166,49 +1177,21 @@ void removeOrbits(CubeWidget* cube)
     cube->update();
 }
 
-void Orbits::finishRemoval(CubeWidget* cube)
+// The entry does not switch the system itself. The stage turns a user's
+// activation of the entry into a change of scene.effect, by /efekt's path, and
+// the system follows the state at its next read; without the stage, the entry
+// shows the state again in the next frame (Orbits::showOnEntry).
+void ensureMenuEntry(CubeWidget* cube)
 {
-    if (orbits && orbits->gone()) { removeOrbits(cube); syncToggleAction(); }
-    else if (orbits) orbits->removing_ = false;
-}
-
-// Switches the system on or off. Returns false only when switching on failed.
-// The widget's OpenGL context must be current.
-bool setOrbitsEnabled(CubeWidget* cube, bool enabled, QString& error, bool atOnce = false, const QJsonObject& phases = {})
-{
-    if (enabled && !orbits) {
-        auto* created = new Orbits(cube);
-        created->setStateFile(stateFile);
-        created->takePhases(phases);
-        if (!created->install(error)) { created->destroyGl(); delete created; return false; }
-        orbits = created;
-        orbits->setEnabled(true, atOnce);
-    } else if (orbits) {
-        orbits->setEnabled(enabled);
-    }
-    syncToggleAction();
-    return true;
-}
-
-void ensureToggleAction(CubeWidget* cube)
-{
-    if (toggleAction) return;
-    toggleAction = scene_toggle::install(cube, QStringLiteral("actionSongOrbits"), QStringLiteral("Song &orbits"),
-                                         QStringLiteral("Ctrl+Shift+Q"), [cube](bool enabled) {
-        // The menu runs without a current context, and switching on needs
-        // one, so the change waits for the next frame unless the cube's own
-        // context is current.
-        if (scene_toggle::ownContextIsCurrent(cube)) { QString ignored; setOrbitsEnabled(cube, enabled, ignored); return; }
-        cube->enqueueRenderCallback([cube, enabled] { QString deferred; setOrbitsEnabled(cube, enabled, deferred); });
-    });
-    syncToggleAction();
+    if (!menuEntry) menuEntry = scene_toggle::install(cube, menuEntryName(), QStringLiteral("Song &orbits"), QStringLiteral("Ctrl+Shift+Q"), [](bool) {});
+    if (orbits) orbits->setMenuEntry(menuEntry);
 }
 
 QJsonObject statusOf()
 {
     QJsonObject result = orbits ? orbits->status() : QJsonObject{{QStringLiteral("installed"), false}, {QStringLiteral("stateFile"), stateFile}};
-    result.insert(QStringLiteral("menuToggle"), toggleAction != nullptr);
-    result.insert(QStringLiteral("menuChecked"), toggleAction && toggleAction->isChecked());
+    result.insert(QStringLiteral("menuToggle"), menuEntry != nullptr);
+    result.insert(QStringLiteral("menuChecked"), menuEntry && menuEntry->isChecked());
     return result;
 }
 
@@ -1225,7 +1208,9 @@ void release(const RuntimeAgentHost* host)
     if (cameUp) keeper.writeLast(handover());
     const bool removed = orbits != nullptr;
     removeOrbits(cube);
-    if (toggleAction) { const QSignalBlocker blocker(toggleAction); toggleAction->setChecked(false); }
+    // scene_toggle::install hands only an unchecked entry to the next
+    // generation, which checks it again from the state.
+    if (menuEntry) { const QSignalBlocker blocker(menuEntry); menuEntry->setChecked(false); }
     module_handover::markReleased(host, descriptorName);
     cameUp = false;
     module_handover::complete(host, QJsonObject{{QStringLiteral("removed"), removed}});
@@ -1248,30 +1233,55 @@ void run(const RuntimeAgentHost* host)
         return;
     }
     if (request.value(QStringLiteral("status")).toBool()) { module_handover::complete(host, statusOf()); return; }
+    // The party state's scene.effect switches the system, so a run request
+    // does not.
+    for (const char* key : {"restore", "remove", "toggle"}) {
+        if (request.contains(QLatin1String(key))) {
+            host->fail(host->invocation_context, "the song orbits follow the party state's scene.effect; switch them with "
+                                                 "/efekt (orbite, ništa) or the service's scene action");
+            return;
+        }
+    }
+    const booth::SceneEffect* effect = orbitsEffect();
+    if (!effect || !effect->readsState) {
+        host->fail(host->invocation_context, "booth/plugins/scene-effects.json does not list actionSongOrbits with readsState; "
+                                             "the module reads its bit from the party state, and the stage switches the others");
+        return;
+    }
     // A generation that comes up takes the state handed over by the previous
-    // one as defaults; the request's own fields override them. A system that
-    // was shown comes up shown at once, where the previous one left it.
-    bool atOnce = false;
+    // one as defaults; the request's own fields override them.
+    bool takingOver = false;
     QJsonObject phases;
     if (!cameUp) {
         QJsonObject handed = module_handover::handed(host, descriptorName);
-        if (handed.contains(QStringLiteral("installed"))) {
-            atOnce = handed.value(QStringLiteral("installed")).toBool();
-            if (!atOnce) handed.insert(QStringLiteral("restore"), true);
-        }
+        takingOver = !handed.isEmpty();
         phases = handed.value(QStringLiteral("phases")).toObject();
-        handed.remove(QStringLiteral("installed")); handed.remove(QStringLiteral("phases"));
+        handed.remove(QStringLiteral("phases"));
         request = module_handover::withHandover(handed, request);
     }
     if (request.contains(QStringLiteral("stateFile"))) {
         stateFile = request.value(QStringLiteral("stateFile")).toString();
         if (orbits) orbits->setStateFile(stateFile);
     }
-    ensureToggleAction(cube);
-    const bool off = request.value(QStringLiteral("restore")).toBool() || request.value(QStringLiteral("remove")).toBool()
-        || (request.value(QStringLiteral("toggle")).toBool() && orbits && orbits->enabled());
-    QString error;
-    if (!setOrbitsEnabled(cube, !off, error, atOnce, phases)) { host->fail(host->invocation_context, error.toLocal8Bit().constData()); return; }
+    ensureMenuEntry(cube);
+    if (!orbits) {
+        auto* created = new Orbits(cube, effect->bit);
+        created->setStateFile(stateFile);
+        created->takePhases(phases);
+        QString error;
+        if (!created->install(error)) {
+            created->destroyGl(); delete created;
+            host->fail(host->invocation_context, error.toLocal8Bit().constData());
+            return;
+        }
+        orbits = created;
+        orbits->setMenuEntry(menuEntry);
+        // The party state decides at once whether the system is on, and a
+        // generation that takes over shows a system that is on where the
+        // previous one left it.
+        orbits->readNow();
+        if (takingOver) orbits->showAtOnce();
+    }
     module_handover::markInstalled(host, descriptorName);
     cameUp = true;
     keeper.write(handover());

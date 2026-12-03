@@ -15,7 +15,7 @@
      "request": {"fullscreen": {"$var": "fullscreen"}, "panel": {"$var": "panel"}}},
     {"path": "agent_snippet_party_dance.so",
      "defaults": {"stateFile": {"$var": "stateFile"}, "agentSocket": {"$var": "socket"}}},
-    {"path": "agent_snippet_song_orbits.so", "defaults": {"stateFile": {"$var": "stateFile"}}, "request": {"restore": true}},
+    {"path": "agent_snippet_song_orbits.so", "defaults": {"stateFile": {"$var": "stateFile"}}},
     {"path": "agent_snippet_des.so", "request": {}}
   ]
 }

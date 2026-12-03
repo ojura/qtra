@@ -1,6 +1,6 @@
 """The song orbits draw the queue around the playing song, follow the party
-state, come and go through the scene's fade, and hand their state to the next
-generation.
+state, come and go through the scene's fade as the state's scene.effect
+switches them, and hand their state to the next generation.
 
 Each test runs on the stage suite's private host (booth/tests/test_stage.py: a
 private display, freed memory filled with a pattern) with its local HTTP
@@ -10,6 +10,7 @@ state file themselves.
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 import time
@@ -22,6 +23,10 @@ from test_module_reload import agentctl  # noqa: E402
 
 ORBITS = fixture.BUILD / "agent_snippet_song_orbits.so"
 NAME = "songs ahead orbiting the playing song"
+# The orbits' bit in scene.effect, and the sphere's, from the scene's effects.
+EFFECTS = [effect["action"] for effect in
+           json.loads((fixture.ROOT / "booth/plugins/scene-effects.json").read_text(encoding="utf-8"))["effects"]]
+ORBITS_BIT, SPHERE_BIT = 1 << EFFECTS.index("actionSongOrbits"), 1 << EFFECTS.index("actionOrbitSphere")
 # Each song's cover has a colour of its own.
 COVERS = {"now": (40, 200, 90), "first": (220, 60, 60), "second": (60, 90, 230), "third": (230, 200, 40),
           "request": (200, 60, 220), "uncertain": (90, 220, 220)}
@@ -63,10 +68,13 @@ class SongOrbits(unittest.TestCase):
         self.stage.keep_spotify_observed()
         self.module = str(self.client.request("snippet.load", {"path": str(ORBITS)})["moduleId"])
 
-    def run_orbits(self, module: str | None = None, **request) -> dict:
+    def finished(self, module: str | None = None, **request) -> dict:
         started = self.client.request("snippet.run", {"moduleId": module or self.module, "request": request})
         self.assertEqual(started["executor"], "render")
-        finished = self.client.wait_for_operation(started["operationId"], timeout=fixture.STALL_SECONDS)["data"]
+        return self.client.wait_for_operation(started["operationId"], timeout=fixture.STALL_SECONDS)["data"]
+
+    def run_orbits(self, module: str | None = None, **request) -> dict:
+        finished = self.finished(module, **request)
         self.assertEqual(finished["outcome"], "completed", finished)
         return finished["result"]
 
@@ -74,20 +82,33 @@ class SongOrbits(unittest.TestCase):
         return self.run_orbits(module, status=True)
 
     def up(self) -> dict:
+        """Run the module for the first time with the orbits' bit set in the
+        party state, and wait until the system is drawn with every cover."""
+        self.effect(ORBITS_BIT)
         result = self.run_orbits(stateFile=str(self.stage.state_file))
-        self.assertTrue(result["installed"], result)
-        self.assertTrue(result["menuToggle"] and result["menuChecked"], result)
+        # The first generation reads the state in its run and fades the
+        # system in.
+        self.assertTrue(result["installed"] and result["on"] and result["menuToggle"], result)
+        self.assertEqual(result["effectBit"], ORBITS_BIT)
+        self.assertLess(result["shown"], 1, "the first generation showed the system without its fade")
 
         def drawn():
             status = self.status()
-            return (status["shown"] == 1 and status["covers"]["held"] == len(COVERS) and len(status["planets"]) == 3
-                    and len(status["comets"]) == 2 and all(p["coverShown"] == 1 for p in status["planets"]))
+            return (status["shown"] == 1 and status["menuChecked"] and status["covers"]["held"] == len(COVERS)
+                    and len(status["planets"]) == 3 and len(status["comets"]) == 2
+                    and all(p["coverShown"] == 1 for p in status["planets"]))
         self.stage.eventually(drawn, "the orbits did not come up with every cover")
         return self.status()
 
     def write(self) -> None:
         self.stage.state["revision"] += 1
         self.stage.write_state()
+
+    def effect(self, bits: int) -> None:
+        """Set the party state's scene effects, as the service does for
+        /efekt."""
+        self.stage.state["scene"]["effect"] = bits
+        self.write()
 
     def test_the_queue_orbits_the_playing_song_by_its_waiting_time(self) -> None:
         status = self.up()
@@ -132,8 +153,8 @@ class SongOrbits(unittest.TestCase):
         self.client.request("object.set", {"objectName": "cubeView", "property": "wireframe", "value": True})
         sun = self.status()["sun"]["screen"]
         self.assertGreater(self.green_share(self.capture("orbits-on.png"), sun), .8)
-        self.run_orbits(restore=True)
-        self.stage.eventually(lambda: "shown" not in self.status(), "the system did not leave")
+        self.effect(0)
+        self.stage.eventually(lambda: self.status()["shown"] == 0, "the system did not leave")
         self.assertLess(self.green_share(self.capture("orbits-off.png"), sun), .2)
         # The shaders compiled, and every cover reply was read while open.
         self.stage.log.flush()
@@ -189,17 +210,35 @@ class SongOrbits(unittest.TestCase):
         self.assertEqual(status["sun"]["cover"], first["artUrl"])
         self.assertAlmostEqual(status["planets"][0]["startsInMs"], 212000 - status["sun"]["positionMs"], delta=2000)
 
-    def test_switching_off_fades_the_system_out_and_the_menu_switches_it_on(self) -> None:
+    def test_the_party_states_effect_switches_the_system_and_the_menu_shows_it(self) -> None:
         self.up()
-        result = self.run_orbits(restore=True)
-        self.assertFalse(result["installed"])
-        self.assertFalse(result["menuChecked"])
-        self.stage.eventually(lambda: self.status()["installed"] is False and "shown" not in self.status(),
+        # Another effect without the orbits' bit: the system fades out, and
+        # the module goes on reading the state and the covers, so they are
+        # ready when it comes on again.
+        self.effect(SPHERE_BIT)
+        self.stage.eventually(lambda: not self.status()["on"] and self.status()["shown"] == 0 and not self.status()["menuChecked"],
                               "the system did not leave after its fade")
-        self.assertEqual(self.run_orbits(handover=True)["installed"], False)
+        off = self.status()
+        self.assertTrue(off["installed"], off)
+        self.assertEqual(off["covers"]["held"], len(COVERS), off["covers"])
+        self.stage.rise(self.status, "reads", 1, "the module stopped reading the state while the system is off")
+        self.assertEqual(self.run_orbits(handover=True).keys(), {"stateFile", "phases"},
+                         "the handover holds whether the system is on, which the party state holds")
+        # Without the stage, an activation of the menu entry does not change
+        # the party state, and the entry shows the state again.
         self.client.request("action.trigger", {"objectName": "actionSongOrbits"})
-        self.stage.eventually(lambda: self.status().get("shown") == 1 and self.status()["menuChecked"],
-                              "the menu entry did not switch the system on")
+        self.stage.eventually(lambda: not self.status()["menuChecked"], "the menu entry did not show the state again")
+        self.assertFalse(self.status()["on"])
+        # The run requests that switched the system before are refused.
+        for request in ({"toggle": True}, {"restore": True}, {"remove": True}):
+            refused = self.finished(**request)
+            self.assertEqual(refused["outcome"], "failed", refused)
+            self.assertIn("scene.effect", json.dumps(refused))
+        self.assertFalse(self.status()["on"])
+        # The orbits' bit with another effect's: the system comes back.
+        self.effect(SPHERE_BIT | ORBITS_BIT)
+        self.stage.eventually(lambda: self.status()["shown"] == 1 and self.status()["menuChecked"],
+                              "the party state did not switch the system on")
         self.assertEqual(self.status()["stateFile"], str(self.stage.state_file))
 
     def test_a_reload_hands_the_orbits_over(self) -> None:
@@ -216,10 +255,12 @@ class SongOrbits(unittest.TestCase):
         self.assertNotEqual(new, self.module)
         self.assertEqual(self.client.request("stash.get", {"key": NAME + "/installed"})["moduleId"], new)
         after = self.status(new)
-        # A system that was shown comes up shown at once, with the same file
-        # and every body where the previous generation left it.
-        self.assertTrue(after["installed"] and after["menuChecked"], after)
+        # A system that is on comes up shown at once in a generation that takes
+        # over, with the same file and every body where the previous generation
+        # left it.
+        self.assertTrue(after["installed"] and after["on"], after)
         self.assertEqual(after["shown"], 1)
+        self.stage.eventually(lambda: self.status(new)["menuChecked"], "the new generation did not check its menu entry")
         self.assertEqual(after["stateFile"], before["stateFile"])
         self.stage.eventually(lambda: self.status(new)["phasesTaken"] == 5, "the new generation did not take the phases")
         # The outermost planet goes on from the angle handed over: it has
@@ -227,14 +268,20 @@ class SongOrbits(unittest.TestCase):
         planet = next(p for p in self.status(new)["planets"] if p["key"] == "third-uid")
         turned = (planet["angle"] - handed["third-uid"]) % (2 * math.pi)
         self.assertLessEqual(turned, 2 * math.pi / planet["periodSeconds"] * (time.monotonic() - handed_at) + .05)
-        # Off, and reloaded again: the next generation comes up off.
-        self.run_orbits(new, remove=True)
-        self.stage.eventually(lambda: "shown" not in self.status(new), "the system did not leave")
+        # Off in the party state, and reloaded again: the next generation
+        # comes up off, and comes on when the state switches it on.
+        self.effect(0)
+        self.stage.eventually(lambda: self.status(new)["shown"] == 0, "the system did not leave")
         code, report = agentctl(self.stage.environment, socket, "reload", str(ORBITS))
         self.assertEqual(code, 0, report)
-        last = self.status(str(report["loaded"]["moduleId"]))
-        self.assertFalse(last["installed"] or last["menuChecked"], last)
+        last_module = str(report["loaded"]["moduleId"])
+        last = self.status(last_module)
+        self.assertFalse(last["on"] or last["menuChecked"], last)
+        self.assertEqual(last["shown"], 0)
         self.assertEqual(last["stateFile"], before["stateFile"])
+        self.effect(ORBITS_BIT)
+        self.stage.eventually(lambda: self.status(last_module)["shown"] == 1 and self.status(last_module)["menuChecked"],
+                              "the reloaded generation did not follow the party state")
 
 
 if __name__ == "__main__":

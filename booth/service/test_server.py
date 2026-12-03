@@ -783,6 +783,53 @@ class PartyTests(unittest.TestCase):
         event = self.party.db.execute("SELECT payload FROM events WHERE kind='audio_act'").fetchone()
         self.assertEqual(json.loads(event[0])['style'], 'waterfall')
 
+    def test_the_audio_acts_switch_off_only_the_effects_around_the_cube(self):
+        """scene.effect holds one bit for each effect in
+        plugins/scene-effects.json. The city and waterfall styles keep the cube
+        clear, so they switch off the cube's effects, and the
+        song orbits stay as the DJ set them: across a style change, the
+        10-minute turns, a restart and the automatic scene's turns."""
+        orbits = 1 << [effect['action'] for effect in server.SCENE_EFFECTS].index('actionSongOrbits')
+        self.assertEqual((server.ALL_EFFECTS, server.CUBE_EFFECTS, orbits), (15, 7, 8))
+        self.party.admin('scene', {'audioStyle': 'city', 'mode': 'auto', 'effect': server.ALL_EFFECTS})
+        self.assertEqual(self.party.scene['effect'], orbits)
+        self.party.admin('scene', {'effect': orbits | 6})
+        self.assertEqual(self.party.scene['effect'], orbits)
+        for style in ('waterfall', 'city'):
+            self.stamp += server.AUDIO_ACT_MS
+            with self.party.lock:
+                self.party._advance_show()
+            self.assertEqual((self.party.scene['audioStyle'], self.party.scene['effect']), (style, orbits))
+        # A service that starts in a city act with the cube's effects
+        # saved switches them off and keeps the orbits.
+        self.party.set_setting('scene', {**self.party.scene, 'effect': server.ALL_EFFECTS})
+        reopened = server.Party(Path(self.directory.name), client=self.client)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.scene['effect'], orbits)
+        # With the ring, the automatic scene turns through every combination of
+        # the cube's effects and keeps the orbits.
+        self.party.admin('scene', {'audioStyle': 'ring', 'mode': 'auto', 'effect': orbits, 'holdSeconds': 0})
+        turns = set()
+        for _ in range(8):
+            self.stamp += 75001
+            with self.party.lock:
+                self.party._advance_show()
+            self.assertEqual(self.party.scene['effect'] & ~server.CUBE_EFFECTS, orbits)
+            turns.add(self.party.scene['effect'] & server.CUBE_EFFECTS)
+        self.assertEqual(turns, set(range(server.CUBE_EFFECTS + 1)))
+        # Only the orbits: the style stays the ring until the DJ changes it.
+        self.party.admin('scene', {'effect': orbits})
+        self.assertEqual((self.party.scene['audioStyle'], self.party.scene['effect']), ('ring', orbits))
+
+    def test_an_effect_outside_the_known_bits_leaves_the_scene_intact(self):
+        self.party.admin('scene', {'effect': 5})
+        before = self.party.scene.copy()
+        for invalid in (server.ALL_EFFECTS + 1, -1, 2.0, '3', True, None):
+            with self.subTest(effect=invalid):
+                with self.assertRaisesRegex(ValueError, f'effect is a whole number from 0 to {server.ALL_EFFECTS}'):
+                    self.party.admin('scene', {'effect': invalid, 'palette': 'ice'})
+                self.assertEqual(self.party.scene, before)
+
     def test_visual_act_schedule_survives_restart_and_changes_only_once_when_overdue(self):
         self.party.admin('scene', {'audioStyle': 'waterfall'})
         started = self.stamp
@@ -1252,6 +1299,11 @@ class CaptionSecondsTests(unittest.TestCase):
         booth = Path(server.__file__).resolve().parent.parent
         self.assertEqual(server.SCENE_DEFAULTS, json.loads((booth / 'plugins/scene-defaults.json').read_text(encoding='utf-8')))
         self.assertIn('booth_embed_json(scene-defaults.json', (booth / 'CMakeLists.txt').read_text(encoding='utf-8'))
+
+    def test_the_service_reads_the_effects_the_stage_modules_embed(self):
+        booth = Path(server.__file__).resolve().parent.parent
+        self.assertEqual(server.SCENE_EFFECTS, json.loads((booth / 'plugins/scene-effects.json').read_text(encoding='utf-8'))['effects'])
+        self.assertIn('booth_embed_json(scene-effects.json', (booth / 'CMakeLists.txt').read_text(encoding='utf-8'))
 
     def test_a_caption_shows_long_enough_to_read_and_at_least_what_its_sender_asked(self):
         rule = server.SCENE_DEFAULTS['caption']

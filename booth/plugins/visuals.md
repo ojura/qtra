@@ -13,7 +13,8 @@ photographs or cocktail glasses.
 | `booth/stage/dance.cpp` | The disco, streamers, conga, stadium wave, circular kolo and blue tram acts, the board of the stage's [discrete-event controller](../docs/controller.md#the-board), and large figures and props | GUI module requests, the state file and `audio.beat` events |
 | `booth/stage/stage.cpp` | Track display, captions, robot fleet, optional photos, karaoke and guest desk | The state file's fields and the object names of its controls |
 | `snippets/audio_pulse.cpp` | Audio analysis and the ring, city and waterfall renderer | Its running `audio.beat` event stream |
-| `booth/stage/song_orbits.cpp` | The queue as planets orbiting the playing song, and requests on their way as comets ([Song orbits](../docs/stage.md#song-orbits)) | The state file's `nowPlaying` and `queue`, and its run requests |
+| `booth/stage/song_orbits.cpp` | The queue as planets orbiting the playing song, and requests on their way as comets ([Song orbits](../docs/stage.md#song-orbits)) | The state file's `nowPlaying`, `queue` and `scene.effect` (`/efekt orbite`) |
+| `booth/plugins/scene-effects.json` | The scene's effects: each effect's bit in `scene.effect`, its `/efekt` word and its menu action | Read by the service and embedded in the stage modules (`booth/stage/scene_effects.h`) |
 | `booth/stage/modules.json` | The party's modules, their configuration and their requests for the first load, brought up by `agentctl up` | Each module's handover and installed entries in the host's stash |
 | `booth/tests/test_dance.py` | Private renderer fixture and synthetic beat source | Entry point for silent previews and regression tests |
 

@@ -1,5 +1,6 @@
 """Capture the booth as presented on a private display, with its waterfall and guest panel."""
 import argparse
+import json
 from pathlib import Path
 import subprocess
 import time
@@ -102,7 +103,10 @@ def orbit_covers(base):
 
 def orbit_state(case, covers):
     """Put a playing song, seven songs in the queue, a guest's request on its
-    way and an uncertain request of the DJ in the fixture's state."""
+    way and an uncertain request of the DJ in the fixture's state, with the
+    orbits' bit in the scene's effects (booth/plugins/scene-effects.json)."""
+    effects = json.loads((Path(__file__).resolve().parents[1] / "plugins/scene-effects.json").read_text(encoding="utf-8"))["effects"]
+    case.stage.state["scene"]["effect"] = 1 << [effect["action"] for effect in effects].index("actionSongOrbits")
     now = int(time.time() * 1000)
     case.stage.state["nowPlaying"].update(uid="orbit-now", uri="spotify:track:orbit-now", artUrl=covers[0], durationMs=240000,
                                           progressMs=150000, observedAt=now, clockValid=True, playing=True)
@@ -122,8 +126,8 @@ def orbit_state(case, covers):
 
 def capture_orbits(case, stage, orbits, grab, folder):
     """Capture the song orbits over the booth, with and without the lyrics
-    card, and after the guest's request has entered the queue."""
-    case.run_module(orbits, "render")
+    card, and after the guest's request has entered the queue. The party
+    state switches the orbits on (orbit_state)."""
     case.stage.eventually(lambda: case.run_module(orbits, "render", status=True)["covers"]["held"] >= 10
                           and case.run_module(orbits, "render", status=True)["shown"] == 1, "the orbits did not come up", seconds=60)
     grab().save(folder / "orbits.png")

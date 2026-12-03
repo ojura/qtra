@@ -104,8 +104,9 @@ Use the [runtime protocol](../../docs/protocol.md) or `tools/agentctl.py` to loa
 
 Run with `restore`, each of the two scene modules adds its checkable menu
 action and leaves its visual off; the party state's `scene.effect` then
-selects which visuals are on. The song orbits are switched on by a run
-request or their menu action (see [Song orbits](#song-orbits)). A loaded module stays resident, and new code
+selects which visuals are on. The song orbits read their own bit of
+`scene.effect` from the same state (see [Song orbits](#song-orbits)), so their
+run takes only the state file. A loaded module stays resident, and new code
 comes as a new generation loaded from a fresh copy of its file (see
 [Replacing modules in a running host](#replacing-modules-in-a-running-host)).
 Releasing the party module removes its widgets and shortcuts, restores the
@@ -429,7 +430,7 @@ or malformed, and reports the error in its runtime status. It reads at most
 | `revision` | The state's version, repeated in the stage's status |
 | `nowPlaying` | `title`, `artist`, `uid`, `uri` or `id`, `playing`, `paused`, `buffering`, `clockValid`, `progressMs`, `durationMs`, and `observedAt` in epoch milliseconds |
 | `queue` | Tracks with `title`, `artist`, `uri` or `id`, and `requestedBy` |
-| `scene` | `mode`, `energy` from 0 to 1, `palette`, `effect` from 0 to 7, and `graphicsScale` from 0.4 to 4 |
+| `scene` | `mode`, `energy` from 0 to 1, `palette`, `effect` from 0 to 15, and `graphicsScale` from 0.4 to 4 |
 | `caption` | `id`, `text`, `seconds`, and `createdAt` in epoch milliseconds |
 | `bookMoment` | `imagePath`, `title`, the printed `page`, and an optional `expiresAt` in epoch milliseconds |
 | `bookEnabled` | The service's switch for photographs; `false` clears the photo cue and stops both scheduled and manual photos |
@@ -477,25 +478,44 @@ disappears or wraps onto more lines, and a caption does not change the
 photograph's size. A long caption fits its fixed largest height by using a
 smaller font.
 
-The effect index selects qtra's existing geometry, independent of the stage
-mode:
+`scene.effect` selects the scene's effects, independent of the stage mode. It
+holds one bit for each effect in `booth/plugins/scene-effects.json`, the effect
+at index i having the bit 1 << i, and the effects combine as the sum of their
+bits; 0 leaves the audio-driven cube alone. The stage embeds the file
+(`booth/stage/scene_effects.h`), and the service reads it, so `/efekt`, the
+song orbits and the service use the same bits:
 
-| Index | Rendering |
-|---:|---|
-| 0 | Audio-driven cube |
-| 1 | Orbiting sphere |
-| 2 | Möbius ribbon |
-| 3 | Sphere and ribbon |
-| 4 | Wireframe cube |
-| 5 | Sphere and wireframe |
-| 6 | Ribbon and wireframe |
-| 7 | Sphere, ribbon and wireframe |
+| Bit | Effect | Menu action | `/efekt` word |
+|---:|---|---|---|
+| 1 | Orbiting sphere | `actionOrbitSphere` | `sfera` |
+| 2 | Möbius ribbon | `actionMobiusRing` | `möbius` |
+| 4 | Wireframe cube | `actionWireframe` | `mreža` |
+| 8 | Song orbits ([Song orbits](#song-orbits)) | `actionSongOrbits` | `orbite` |
 
-The three bits select `actionOrbitSphere`, `actionMobiusRing` and
-`actionWireframe`. The scene modules queue their GL changes on the render
-executor. Audio capture stays attached while the effects change. When an action
-is missing, the stage reports it in `effectError` and applies it once the
-module that adds the action is loaded.
+The first three are the cube's effects (`cubeEffect` in the file): they change
+the cube or are drawn around it. The city and waterfall audio styles keep the
+cube clear, so under those styles the service clears the bits of the cube's
+effects and keeps the orbits' bit, and `/efekt` asks for the ring style
+together with a set that holds one of the cube's effects. The service refuses
+an `effect` outside the bits.
+
+The stage switches each of the cube's effects through its menu action. The
+scene modules queue their GL changes on the render executor. Audio capture
+stays attached while the effects change. The song orbits' module reads its own
+bit from the state (`readsState` in the file), so the stage leaves its action
+to the module. When the action of an effect that is on is missing, the stage
+reports it in `effectError` and applies the effect once the module that adds
+the action is loaded.
+
+`/efekt` takes the whole set as words, such as `/efekt sfera orbite`, and an
+effect left out is switched off; `/efekt ništa` switches every effect off. A
+user's activation of an effect's menu action (a click, its shortcut, or the
+agent's `action.trigger`) asks for the state's set with that effect switched
+over, by the same request as `/efekt`, and a failed request is shown in the
+desk. While the service has not answered, the stage keeps the menu actions of
+the cube's effects at the asked set (`effectAsked` in its status, otherwise
+-1); with the answer, it reads the state, which the service has already
+published.
 
 The stage shows each caption ID once during its lifetime. Every caption, put up
 by the service, by a command, by a step of a declared command, as a joke or as
@@ -1543,7 +1563,7 @@ each comes up as its predecessor was, without a request:
 | audio | capture device, sensitivity, dynamic range, style and the state file's key for the style, beat events, state file, whether the visualizer was on |
 | orbit | whether the sphere was on |
 | Möbius | whether the ring was on, and its radius, width, tilt, spin, alpha and edge inset |
-| song orbits | whether the system was on, the state file, and the phase of each planet and comet on its orbit |
+| song orbits | the state file, and the phase of each planet and comet on its orbit; whether the system is on is read from `scene.effect` |
 
 The seventh module, the endpoint of the discrete-event controller
 (`agent_snippet_des.so`, built from `src/agent/modules/des_endpoint.cpp`),
@@ -1559,7 +1579,9 @@ their state. A new dance continues the handed-over act, cycle and form timer
 from where they are; setting them anew would restart the timer. The stage
 switches the orbit and the ring on and off through their menu actions, as the
 party state's scene effect asks, and when the stage is released it sets those
-actions back to their state before it took control. A stage refuses to run
+actions back to their state before it took control. The song orbits read
+their bit of the scene effect themselves, so their handover holds only the
+state file and the bodies' phases. A stage refuses to run
 beside a live stage of another generation, as the dance does, and releasing a
 generation that has no stage installed answers `{"removed": false}`.
 
@@ -1733,22 +1755,41 @@ cube and without writing depth, so every actor, the other scene geometry and
 the stage's panels are drawn over it. The tags and the rings' labels are
 scene actors in fade groups.
 
-The system is not one of the effects in `scene.effect`. Loading the module
-adds a checkable **Song orbits** entry to the Cube menu (`actionSongOrbits`,
-Ctrl+Shift+Q). A run request switches the system on, `{"restore": true}` or
-`{"remove": true}` switches it off, `{"toggle": true}` switches it over, and
-`{"stateFile": path}` sets the state file; the system comes and goes at
-`scene::Fade`'s pace. The manifest starts the module with the system off,
-and a reload or a recovery from the stash keeps it as it was. A run with
-`{"status": true}` only reports: `installed`, `shown`, `stateError`, `sun`,
-`planets` (each with `startsInMs`, `radius`, `periodSeconds`, `angle`,
-`arrived` and its place on the screen), `comets`, `rings`, `actors`,
-`covers`, `prepareMs` and `drawMs`.
+The system is one of the scene's effects: it is on while the party state's
+`scene.effect` has its bit, 8 (see [State file](#state-file)), so `/efekt
+orbite` switches it on and `/efekt ništa` switches it off, and it comes and
+goes at `scene::Fade`'s pace. The state is the only record of whether the
+system is on. The module reads the bit with the rest of the state, from its
+first run until its release, also while the system is off, so the songs and
+their covers are ready when it comes on. The city and waterfall audio styles
+leave the bit as it is. Loading the module adds a checkable **Song orbits**
+entry to the Cube menu (`actionSongOrbits`, Ctrl+Shift+Q), checked while the
+system is on. The entry does not switch the system itself: the stage turns a
+user's activation of the entry into a change of `scene.effect`, by `/efekt`'s
+request, and without the stage the entry shows the state again in the next
+frame.
+
+A run with `{"stateFile": path}` sets the state file. The first generation
+reads the state in its run and fades the system in when the bit is set; a
+generation that takes over from a previous one (a reload, or a recovery from
+the stash file) shows a system that is on at once, with every body where the
+previous generation left it. The handover holds only the state file and the
+bodies' phases. A run with `{"restore": true}`, `{"remove": true}` or
+`{"toggle": true}` is refused, because the party state switches the system. A
+run with `{"status": true}` only reports: `installed`, `on`, `effectBit`,
+`shown`, `stateError`, `reads`, `sun`, `planets` (each with `startsInMs`,
+`radius`, `periodSeconds`, `angle`, `arrived` and its place on the screen),
+`comets`, `rings`, `actors`, `covers`, `menuToggle`, `menuChecked`,
+`prepareMs` and `drawMs`.
 
 `python3 -m unittest discover -s booth/tests -p test_song_orbits.py -v` checks
 the radii, the periods, the comets and their tags, the capture of a request,
-the fall into the sun, the fade and the menu entry, and a reload, on a private
-host. `python3 booth/tests/capture_booth.py --orbits FOLDER` captures the
+the fall into the sun, the fade as the party state switches the system, the
+menu entry, the refused run requests, and a reload, on a private host.
+`python3 -m unittest discover -s booth/tests -p test_stage.py -k
+scene_effects_include_the_song_orbits -v` checks the stage's effect bits with
+the orbits, `/efekt`'s words and combinations, and the menu actions'
+activations. `python3 booth/tests/capture_booth.py --orbits FOLDER` captures the
 booth with the orbits, with the lyrics card open, and after a guest's request
 has entered the queue.
 

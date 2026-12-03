@@ -67,7 +67,7 @@ take commands.
 | --- | --- |
 | Govor | `/posveta <tekst>`: a robot brings the dedication and the DJ speaks it over the song. `/reci <tekst>` (`/say`): the DJ speaks the text. `/govor uključi\|isključi\|stanje` turns speech on or off, or reports whether it is on. `/vic` shows a lab joke and speaks it when speech is on; `/vic uključeno\|isključeno` turns on or off the jokes told by the stage itself after it has been quiet for a while (the service's `autoJokes`) |
 | Prizor | `/natpis <tekst>`, `/robot <ime> [poruka]`, `/dostava [poruka]`, `/odbrojavanje [sekunde] [završni tekst]` (with confetti at zero), `/slika [iduća\|prethodna\|uključi\|isključi\|stanje]` (`/foto`) and `/stihovi`. `/pravila [tekst]` lists the controller's rules, or the rules that contain the text |
-| Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 10–100` (the robots' size as a percentage of their largest size; like `/energija`, it also takes a step from the current value, such as `+5` or `-`), `/efekt ništa\|sfera\|möbius\|mreža` |
+| Izgled | `/scena roboti\|laseri\|orbita\|tiho\|auto`, `/stil grad\|slap\|prsten`, `/motiv <rekvizit>\|auto` (for the current song), `/energija 0–100`, `/paleta narančasta\|led`, `/veličina 10–100` (the robots' size as a percentage of their largest size; like `/energija`, it also takes a step from the current value, such as `+5` or `-`), `/efekt ništa\|sfera\|möbius\|mreža\|orbite…` (the whole set of effects in one command, such as `/efekt sfera orbite`; an effect left out is switched off) |
 | Ples | `/ples <ples>\|auto\|zadrži` switches to a dance, lets the dances take turns again, or holds the current dance. `/disko`, `/trake`, `/konga`, `/stadion`, `/kolo`, `/tramvaj` and `/matrica` each switch straight to one dance, and the turns continue from it. `/matrica zumiraj uključeno\|isključeno` turns on or off the enlarging of the matrix board's active part. `/konfeti` fires the confetti cannons from both bottom corners |
 | Reprodukcija | `/pauza`, `/dalje` and `/natrag` are sent the same way as Ctrl+P, Ctrl+N and Ctrl+B: only one playback command can be pending at a time, and the command's run stays open until Spotify confirms or refuses it |
 | Razgovor | `/pjesma <upit>` searches the catalogue even when the text reads like a message. `/pomoć [naredba]` lists every command in the console, or everything about one command, and completes the command's name. `/postavi` lists the modules' settings with their values, and `/postavi ključ=vrijednost` sets one of them: `govor`, `vicevi`, `slike`, `stihovi` and `zumiranje`, each `uključeno\|isključeno`. Tab completes the key and then the value |
@@ -347,19 +347,19 @@ repeated click sends the same request ID, so it does not make a second request,
 and active requests for the same URI share one queue entry.
 
 The stage's scene modes are `auto`, `orbit`, `laser`, `robots` and `quiet`.
-`energy` is a number from 0 to 1. `effect` selects which of the qtra cube's
-geometries are shown:
+`energy` is a number from 0 to 1. `effect` selects the scene's effects, one bit
+for each effect in [plugins/scene-effects.json](plugins/scene-effects.json),
+from 0 to 15, and the effects combine as the sum of their bits:
 
-| Effect | Geometry |
-| ---: | --- |
-| 0 | The cube alone, reacting to the audio |
-| 1 | Orbiting sphere |
-| 2 | Möbius ribbon |
-| 3 | Sphere and ribbon |
-| 4 | Wireframe cube |
-| 5 | Sphere and wireframe |
-| 6 | Ribbon and wireframe |
-| 7 | Sphere, ribbon and wireframe |
+| Bit | Effect | `/efekt` word |
+| ---: | --- | --- |
+| 1 | Orbiting sphere | `sfera` |
+| 2 | Möbius ribbon | `möbius` |
+| 4 | Wireframe cube | `mreža` |
+| 8 | Song orbits: the queue as planets around the playing song | `orbite` |
+
+0 leaves the cube alone, reacting to the audio, and 5 is the sphere with the
+wireframe. The service refuses a value outside the bits.
 
 `scene.audioStyle` selects the audio visual separately: `city` draws the
 spectrum as a skyline, `waterfall` draws the recent spectra as a flowing stream,
@@ -377,13 +377,17 @@ every 10 minutes. It stores when the current act started
 a change of palette or energy leaves the schedule as it is. When the service
 starts after an act's 10 minutes have passed, it switches the act once.
 Choosing another style starts a new 10-minute period. During the city and
-waterfall acts the service keeps `effect` at 0, so the sphere and the ribbon
-stay off. [docs/audio-acts.md](../docs/audio-acts.md) describes the audio
-module's controls and drawing.
+waterfall acts the service keeps the bits of the cube's effects (1, 2 and 4) at
+0, so the sphere, the ribbon and the wireframe stay off; the song orbits stay
+as they were set. `/efekt` switches to the ring style when it turns on one of
+the cube's effects, and leaves the style as it is for the orbits alone.
+[docs/audio-acts.md](../docs/audio-acts.md) describes the audio module's
+controls and drawing.
 
-With the ring style and the scene mode `auto`, the service changes the geometry
-every 75 seconds, except during a manual hold: a `scene` request holds the
-scene for its `holdSeconds`, 600 by default. While photos are on, the book
+With the ring style and the scene mode `auto`, the service changes the cube's
+effects every 75 seconds and leaves the orbits as they are, except during a
+manual hold: a `scene` request holds the scene for its `holdSeconds`, 600 by
+default. While photos are on, the book
 rotation shows a new card every 105 seconds: three original photographs, then
 one page preview. The service reads the catalog again at every turn of the
 rotation. Each caption has an ID and stays on screen long enough to be read, so

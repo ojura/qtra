@@ -30,6 +30,9 @@ booth_embed_json(song-themes.json song_themes_json.h songThemesJson)
 # The scene's default energy and the rule for how long a caption shows, read
 # in stage/scene_defaults.h.
 booth_embed_json(scene-defaults.json scene_defaults_json.h sceneDefaultsJson)
+# The scene's effects and their bits in scene.effect, read in
+# stage/scene_effects.h.
+booth_embed_json(scene-effects.json scene_effects_json.h sceneEffectsJson)
 
 add_library(agent_snippet_party_stage MODULE stage/stage.cpp stage/stage_draw.cpp)
 target_include_directories(agent_snippet_party_stage PRIVATE ${BOOTH_STAGE_INCLUDES})
