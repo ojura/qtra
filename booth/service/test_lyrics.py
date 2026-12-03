@@ -204,5 +204,21 @@ class LyricsReaderTests(unittest.TestCase):
         self.assertEqual(lyrics.validate_result(absent, TARGET), absent)
 
 
+class GenerationScriptTests(unittest.TestCase):
+    """The lyrics page script is read once per generation, as the bridge is."""
+
+    def test_a_read_sends_the_script_read_at_import(self):
+        self.assertEqual(lyrics.LYRICS_SCRIPT, lyrics.Path(lyrics.__file__).with_name('spotify_lyrics.js')
+                         .read_text(encoding='utf-8').strip().rstrip(';'))
+        client = ConnectedFixture()
+        reader = lyrics.LyricsReader(client)
+
+        def refuse(*args, **kwargs):
+            raise AssertionError('a lyrics read read a file while the service ran')
+        with patch.object(lyrics.Path, 'read_text', refuse), patch.object(lyrics, 'POLL_INTERVAL', .001):
+            reader.read(TARGET.copy(), copy.deepcopy(RECORDING))
+        self.assertIn(lyrics.LYRICS_SCRIPT, client.calls[0])
+
+
 if __name__ == '__main__':
     unittest.main()

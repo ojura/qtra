@@ -30,6 +30,9 @@ STEP_TIMEOUT = 1.0
 TRACK = re.compile(r'^spotify:track:[A-Za-z0-9]{22}$')
 MAX_LINES = 1000
 MAX_TEXT = 100000
+# The page script is read once per generation, as spotify_native.BRIDGE is, so
+# a change to spotify_lyrics.js reaches the running service through a reload.
+LYRICS_SCRIPT = Path(__file__).with_name('spotify_lyrics.js').read_text(encoding='utf-8').strip().rstrip(';')
 
 
 class LyricsReadError(RuntimeError):
@@ -228,7 +231,7 @@ class LyricsReader:
         deadline = time.monotonic() + READ_TIMEOUT
         identifier, connection, started, finished = uuid.uuid4().hex, None, False, False
         try:
-            source = Path(__file__).with_name('spotify_lyrics.js').read_text(encoding='utf-8').strip().rstrip(';')
+            source = LYRICS_SCRIPT
             # The desktop client does not have Harmony. The page script reads
             # that client's own player only when the service reaches the client
             # over Spotify's native debugging connection (the native mode).

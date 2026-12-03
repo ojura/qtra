@@ -12,6 +12,13 @@ import uuid
 
 import websocket
 
+# The page bridge is read once, when this module is imported. A reload of the
+# service (launch.py reload) starts a new interpreter that imports this module
+# again, so each generation sends the page the bridge written for its own
+# Python code, and a change to spotify_bridge.js reaches the running service
+# through a reload, as a change to this file does.
+BRIDGE = (Path(__file__).parent / 'spotify_bridge.js').read_text()
+
 
 class SpotifyError(RuntimeError):
     def __init__(self, message, dispatched=True):
@@ -233,7 +240,7 @@ class SpotifyClient:
 
     def call(self, method, *args):
         with self.lock:
-            bootstrap = (Path(__file__).parent / 'spotify_bridge.js').read_text()
+            bootstrap = BRIDGE
             ready = self.evaluate(bootstrap)
             if not isinstance(ready, dict) or not ready.get('ready'):
                 raise SpotifyError((ready or {}).get('error', 'Spotify is still loading.'))
@@ -269,7 +276,7 @@ class SpotifyClient:
         try:
             if connection is not None and connection != self._connection_key():
                 raise SpotifySearchCancelled('The catalogue connection changed before its result arrived.')
-            ready = self.evaluate((Path(__file__).parent / 'spotify_bridge.js').read_text())
+            ready = self.evaluate(BRIDGE)
             if not isinstance(ready, dict) or not ready.get('ready'):
                 detail = ready.get('error') if isinstance(ready, dict) else None
                 raise SpotifyError(detail or 'Spotify is still loading.', dispatched=False)
@@ -363,7 +370,7 @@ class SpotifyClient:
     def enqueue(self, uri, request_id):
         with self.lock:
             try:
-                bootstrap = (Path(__file__).parent / 'spotify_bridge.js').read_text()
+                bootstrap = BRIDGE
                 ready = self.evaluate(bootstrap)
                 if not isinstance(ready, dict) or not ready.get('ready'):
                     raise SpotifyError((ready or {}).get('error', 'Spotify is still loading.'), dispatched=False)
@@ -389,7 +396,7 @@ class SpotifyClient:
         # command may have been sent, so this method does not retry it.
         with self.lock:
             try:
-                bootstrap = (Path(__file__).parent / 'spotify_bridge.js').read_text()
+                bootstrap = BRIDGE
                 ready = self.evaluate(bootstrap)
                 if not isinstance(ready, dict) or not ready.get('ready'):
                     detail = ready.get('error') if isinstance(ready, dict) else None

@@ -661,5 +661,62 @@ class SpotifyCatalogueTests(unittest.TestCase):
         self.assertEqual([args[0] for method, args in daemon.calls if method == 'beginSearch'], [uri])
 
 
+class GenerationBridgeTests(unittest.TestCase):
+    """A landed change to spotify_bridge.js reaches the running service only
+    through launch.py reload: the bridge is read when the module is imported,
+    and no call reads the file again, so the page runs the bridge written for
+    the Python code of the running generation."""
+
+    def refuse_file_reads(self):
+        def refuse(*args, **kwargs):
+            raise AssertionError('a call read a file while the service ran')
+        return patch.object(native.Path, 'read_text', refuse)
+
+    def test_the_bridge_is_the_file_as_it_was_at_import(self):
+        self.assertEqual(native.BRIDGE, (native.Path(native.__file__).parent / 'spotify_bridge.js').read_text())
+
+    def test_every_page_call_sends_the_bridge_read_at_import(self):
+        uri, request_id = 'spotify:track:' + 'a' * 22, 'fixture-request'
+        calls = {
+            'call': lambda client: client.call('status'),
+            'enqueue': lambda client: client.enqueue(uri, request_id),
+            'set_paused': lambda client: client.set_paused(True, 'current-uid', 'device-id'),
+        }
+        for name, operation in calls.items():
+            with self.subTest(call=name):
+                client = native.SpotifyClient()
+                with self.refuse_file_reads(), \
+                        patch.object(client, 'evaluate', side_effect=[{'ready': True}, {}]) as evaluate:
+                    try:
+                        operation(client)
+                    except native.SpotifyError:
+                        pass  # the fixture's empty result; only the bootstrap matters here
+                self.assertEqual(evaluate.call_args_list[0].args[0], native.BRIDGE)
+
+
+class PageScriptReadsTests(unittest.TestCase):
+    """No function of the service reads a page script (a .js file) from the
+    checkout; each module reads its script once, at import."""
+
+    def test_no_function_reads_a_page_script(self):
+        import ast
+        service = native.Path(native.__file__).parent
+        found = []
+        for path in sorted(service.glob('*.py')):
+            if path.name.startswith('test_'):
+                continue
+            tree = ast.parse(path.read_text(encoding='utf-8'))
+            for function in ast.walk(tree):
+                if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(function):
+                    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                            and node.func.attr in ('read_text', 'read_bytes', 'open')
+                            and any(isinstance(part, ast.Constant) and isinstance(part.value, str)
+                                    and part.value.endswith('.js') for part in ast.walk(node.func.value))):
+                        found.append(f'{path.name}:{node.lineno} in {function.name}')
+        self.assertEqual(found, [])
+
+
 if __name__ == '__main__':
     unittest.main()

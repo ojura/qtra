@@ -29,9 +29,13 @@ rules in the repository's `AGENTS.md`.
   good enough to state in the report. The service reads its guest page files
   from the checkout on every request, so a change to the page takes effect as
   soon as it is merged into the checkout. A change to the service's Python
-  code takes effect through `booth/service/launch.py reload`: the running
-  process executes the new code with the same PID and listening socket and
-  passes its in-memory state on to the new code. `Party.HANDOVER_REBUILT` in
+  code, or to the scripts it sends to the Spotify page (`spotify_bridge.js`,
+  `spotify_lyrics.js`), takes effect through `booth/service/launch.py reload`:
+  the running process executes the new code with the same PID and listening
+  socket and passes its in-memory state on to the new code. Each generation
+  reads the page scripts once, when it imports their modules, so merging a
+  change into the checkout does not change the running service, and the page
+  always runs the scripts written for the Python code that sends them. `Party.HANDOVER_REBUILT` in
   `server.py` lists the attributes that each generation builds for itself, so
   the handover leaves them out. When a new attribute holds state that must not
   be handed over, add the attribute to that list. The handover passes only

@@ -511,12 +511,17 @@ Python fixtures also check that arguments and errors pass through unchanged and
 that calls stay serialized through the confirmation. The tests do not send
 commands to a live Spotify.
 
-Every call of `SpotifyClient` reads the bridge file again and evaluates it in
-the Spotify page, and the script keeps the bridge already in the page while
-that bridge's version equals `bridgeVersion` in the file. A change to
-`spotify_bridge.js` therefore takes effect on the next call only when the
-change also raises `bridgeVersion`; coordinate the replacement with the live
-DJ. To test a candidate before it replaces the active file, run
+Each generation of the service reads the bridge file once, when
+`spotify_native` is imported (`spotify_native.BRIDGE`), and every call of
+`SpotifyClient` evaluates that text in the Spotify page. The script keeps the
+bridge already in the page while that bridge's version equals `bridgeVersion`
+in the text. A change to `spotify_bridge.js` therefore takes effect through
+`booth/service/launch.py reload`, together with the Python code of the same
+commit, and only when the change also raises `bridgeVersion`; merging it into
+the checkout does not change the running service. Coordinate the reload with
+the live DJ. The lyrics script is read the same way (`lyrics.LYRICS_SCRIPT`),
+and `test_spotify_native.py` fails when a function of the service reads a page
+script. To test a candidate before it replaces the active file, run
 `test_spotify_bridge.py` with `SPOTIFY_BRIDGE_PATH=/path/to/candidate.js`; the
-tests read that variable, and the client always reads the `spotify_bridge.js`
-beside it.
+tests read that variable, and the client sends the `spotify_bridge.js` beside
+it.
